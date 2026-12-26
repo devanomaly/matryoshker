@@ -14,16 +14,11 @@ registry authoring into a UI flow. The output would still be a JSON snippet mean
 PR against the versioned registry; the viewer never writes it directly (section 4 of the
 data contract: "the viewer never writes it").
 
-## 2. CI freshness gate for the registries
+## 2. Done: `pipeline/check.py`
 
-A CI job that re-resolves every hop and entry-point citation in `data/<repo>/usecases.json`
-against a fresh extraction of the target repo, and fails the PR when a citation that used
-to resolve no longer does (a renamed file, a removed symbol previously verified only by
-convention). This is deliberately separate from the base pipeline: `prep_data.py` and
-`prep_extra.py` never fail on a dropped citation by default (exit code 0, `--strict`
-opts in — section 11 of the data contract) because a partially-stale registry should
-still render; a freshness gate is a stricter, opt-in check for repos that want it enforced
-on every PR.
+The gate exists, with a pre-commit hook and a GitHub action (section 10.7 of the data
+contract). What it does not do yet: tell whether the *graph* inside a published HTML is
+current, which takes a rebuild.
 
 ## 3. Per-branch generation in CI
 
@@ -34,9 +29,10 @@ reviewed, not just what already landed on `main`.
 
 ## 4. More entry-point parsers
 
-The only bundled parser is `django-drf` (`pipeline/entry_points/django_drf.py`), covering
-`router.register(...)` and `path(..., X.as_view())`. Function-based Django views,
-`include()`, and other frameworks entirely (FastAPI, Flask, Express, Rails routes, ...)
-are all open. See `docs/data-contract.md` section 6.3 for the parser interface
+The only bundled parser is `django-drf` (`pipeline/entry_points/django_drf.py`), which
+follows a Django url configuration. Other frameworks (FastAPI, Flask, Express, Rails
+routes, ...) are all open. The most useful next one may not be a framework at all: a parser
+that reads an **OpenAPI document** would serve any project that publishes one, whatever it
+is written in, and would need only a way to tie each operation to a symbol. See `docs/data-contract.md` section 6.3 for the parser interface
 (`parse(files, class_file, options) -> list[dict]`) and
 `.github/ISSUE_TEMPLATE/new-entry-point-parser.md` for what a proposal should include.

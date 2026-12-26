@@ -184,9 +184,9 @@ on Windows the paths print with backslashes):
 
 ```
 files=25 imports=33 ucs=7 hops=42 -> out/data.json (11KB)
-entry points: 4 from parsers, 6 declared, 2 fallback, 2 duplicates merged
-entry_points=10 calls: internal=49 cross=71 -> out/extra.json (6KB)
-matryoshker.html: 99KB
+entry points: 13 from parsers, 6 declared, 2 fallback, 6 duplicates merged
+entry_points=15 calls: internal=57 cross=104 -> out/extra.json (12KB)
+matryoshker.html: 133KB
 ```
 
 Read the counters against what you wrote: `ucs=7` (six plus yours), `hops=42` (38
@@ -207,7 +207,14 @@ files=25 imports=33 ucs=7 hops=42 -> out/data.json (11KB)
 
 The hop still counts (`4/4`, `hops=42`), still draws on the map with the wrong name,
 and the exit code is **0 even with `--strict`**. The only trace is that stderr line.
-Read the stderr.
+Read the stderr, or run the freshness gate, which fails on it:
+
+```
+$ python pipeline/check.py --repo examples/sample-drf --ucs examples/sample-drf/usecases.json
+UC Member renews a loan before it is due [inferred]: 1 stale
+  hop [LoanService.extend is not declared in lending/services/loan_service.py]: lending/services/loan_service.py:LoanService.extend — refuses when the title has a queue or the renewals are used up
+check: 1 of 7 use-cases no longer describe the code. Fix the citation, or set the status to "outdated" until someone does.
+```
 
 **A wrong file** — hop 2 cited as `lending/domain/renewal_policy.py:can_renew`:
 
@@ -266,7 +273,9 @@ A reviewer who has not re-read the hops does not bless. Approving the PR with
 ## 9. When the code changes
 
 The registry does not follow the code by itself. After a change that touches any file
-a use-case cites, rebuild with `--strict` and read stderr:
+a use-case cites, rebuild with `--strict` and read stderr. `pipeline/check.py` turns the
+first two rows into a failed check, and the last two as well once the registry is sealed
+(README, *Keep the registry honest in CI*):
 
 | Change | What the build says | What you do |
 |---|---|---|

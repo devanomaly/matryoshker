@@ -4,6 +4,39 @@ All notable changes to this project are documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- **A freshness gate for the registry.** `pipeline/check.py` fails when a use-case cites a
+  file or a symbol the code no longer has, whatever its status; marking it `outdated` is
+  the way out. It needs Python and git, no Node and no extraction. `.pre-commit-hooks.yaml`
+  and `action.yml` make it one line in another repository. Opt-in on top of it: `--seal`
+  fingerprints the code each verified use-case cites, and a later change to that code fails
+  the check until someone re-reads it. Data contract, section 10.7.
+- **Search finds routes and use-cases**, ranks exact names first, finds a route from a
+  pasted URL and always says how many results it left out. The entry points panel gains a
+  filter, and the routes of one view are folded under it.
+- **The Symbols scene shows who calls the file**, not only what it calls.
+- A legend for the solid and dashed edges of the stack view, and an explanation on hover.
+
+### Changed
+
+- **Python calls and imports are read from the syntax tree** (`pipeline/pyindex.py`).
+  Imports inside functions, names re-exported by `__init__`, inherited methods and classes
+  handed over as arguments (the usual way to dispatch a task) now make edges. *Called by*
+  lists callers from other files, and both ends of an edge always show it. Expect more
+  edges and different *Stars* on the same code.
+- **The `django-drf` parser follows the whole url configuration** instead of matching two
+  regular expressions: `include()`, routers under any name, function views, `@action`,
+  nested and merged routers, real mount points from `ROOT_URLCONF`. It emits one entry per
+  method and route. `files` may be empty; `route_prefix` now applies only to files the
+  project does not mount. Expect more entry points.
+- **The call tree of an entry point starts at its method.** Two actions of the same view no
+  longer draw the same tree. It opens at a readable size.
+
+### Fixed
+
+- A class declared under `if`, `try` or `with` at module level was missing from the map.
+
 ## [1.5.0] - 2026-09-18
 
 ### Added
