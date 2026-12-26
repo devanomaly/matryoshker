@@ -160,11 +160,12 @@ def build_imports(im, path_index, index=None):
     return imports
 
 
-def unverified_symbol(symbol, record):
+def unverified_symbol(symbol, record, index=None):
     """Explain why a hop symbol is not declared in the file, or None when it is.
 
     'A.b' asks for a class A with a method b; 'X' accepts a class, a function or a
-    method of any class. Line references and empty symbols are not checked.
+    method of any class. With an index, a method A inherits counts too. Line references
+    and empty symbols are not checked.
     """
     if not symbol or LINE_REF.match(symbol):
         return None
@@ -173,6 +174,9 @@ def unverified_symbol(symbol, record):
     if '.' in symbol:
         class_name, _, method = symbol.rpartition('.')
         if method in classes.get(class_name, ()):
+            return None
+        if index is not None and class_name in classes \
+                and index.find_method(record['p'], class_name, method):
             return None
     else:
         if symbol in classes or symbol in functions:
@@ -298,7 +302,7 @@ def hops_without_frame(hops, hop_raw, frames, files):
     return missing
 
 
-def build_frames(uc, resolved, files, find_file, imports, totals):
+def build_frames(uc, resolved, files, find_file, imports, totals, index=None):
     """Resolve the `frames` of one use-case, or None when it declares none.
 
     Frames whose citation does not resolve are dropped; a frame whose parent is not
@@ -343,7 +347,7 @@ def build_frames(uc, resolved, files, find_file, imports, totals):
             bent[frame_id].append('edge "entry" on a frame that has a parent')
         if LINE_REF.match(hop['s']):
             bent[frame_id].append(f'line reference "{hop["s"]}" in a frame citation')
-        note = unverified_symbol(hop['s'], files[hop['i']])
+        note = unverified_symbol(hop['s'], files[hop['i']], index)
         if note:
             notes.append((citation, note))
         citation_of[frame_id] = citation
@@ -402,7 +406,7 @@ def build_frames(uc, resolved, files, find_file, imports, totals):
 # --- end stack frames ------------------------------------------------------------
 
 
-def build_ucs(raw_ucs, files, find_file, totals, imports=()):
+def build_ucs(raw_ucs, files, find_file, totals, imports=(), index=None):
     """Resolve every use-case into the viewer's shape, reporting what did not check out."""
     ucs = []
     for uc in raw_ucs:
@@ -411,7 +415,7 @@ def build_ucs(raw_ucs, files, find_file, totals, imports=()):
 
         notes = []
         for hop, raw in zip(hops, resolved['hop_raw']):
-            note = unverified_symbol(hop['s'], files[hop['i']])
+            note = unverified_symbol(hop['s'], files[hop['i']], index)
             if note:
                 notes.append((raw, note))
 
@@ -425,7 +429,7 @@ def build_ucs(raw_ucs, files, find_file, totals, imports=()):
         record = {'name': uc['name'], 'actor': uc['actor'], 'goal': uc['goal'],
                   'seam': uc['seam_crossing'], 'rules': uc['rules'],
                   'status': uc['status'], 'hops': hops}
-        frames = build_frames(uc, resolved, files, find_file, imports, totals)
+        frames = build_frames(uc, resolved, files, find_file, imports, totals, index)
         if frames:
             record['frames'] = frames
         ucs.append(record)
@@ -454,7 +458,7 @@ def main():
     find_file = make_file_finder(path_index, config['hop_path_prefixes'])
     totals = {'hops': 0, 'dropped': 0, 'use_cases': 0, 'frames': 0, 'frames_dropped': 0,
               'unframed_hops': 0, 'frame_use_cases': 0}
-    ucs = build_ucs(raw_ucs, files, find_file, totals, imports)
+    ucs = build_ucs(raw_ucs, files, find_file, totals, imports, index)
     report_total('hops', totals['hops'], totals['dropped'], totals['use_cases'])
     report_total('frames', totals['frames'], totals['frames_dropped'],
                  totals['frame_use_cases'])

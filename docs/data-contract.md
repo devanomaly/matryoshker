@@ -522,7 +522,8 @@ Matching is case-sensitive and uses the paths exactly as the extractor wrote the
 
 After a hop resolves, `prep_data.py` checks the symbol against `files[i]`:
 `A.b` → class `A` exists and `b` is in its methods; `X` → a class `X`, a function `X`
-or a method `X` of any class exists; numeric line references and empty symbols are not
+or a method `X` of any class exists. With `--repo`, a method that `A` inherits from a class
+of the repository counts as well. Numeric line references and empty symbols are not
 checked. A miss does **not** drop the hop; it prints
 `  unverified symbol [<symbol> not declared in <path>]: <raw hop>`. The hop still appears
 on the map, so authors must fix it in the registry.
