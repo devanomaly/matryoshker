@@ -1,0 +1,14 @@
+# For repositories that keep a use-case registry. In their .pre-commit-config.yaml:
+#
+#   - repo: https://github.com/devanomaly/matryoshker
+#     rev: <a tag>
+#     hooks:
+#       - id: matryoshker-check
+#         args: [--ucs, docs/matryoshker/usecases.json]   # the default
+- id: matryoshker-check
+  name: the use-case registry still describes the code
+  description: Fails when a use-case cites a file or a symbol the code no longer has.
+  entry: pipeline/check.py
+  language: script
+  pass_filenames: false
+  always_run: true

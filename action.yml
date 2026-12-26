@@ -1,0 +1,29 @@
+# Composite action: `uses: devanomaly/matryoshker@<a tag>` after actions/checkout.
+name: Matryoshker check
+description: Fails when a use-case cites code the repository no longer has.
+inputs:
+  repo:
+    description: Repository root
+    default: .
+  ucs:
+    description: Use-case registry
+    default: docs/matryoshker/usecases.json
+  exclude:
+    description: Comma-separated patterns the map is built without
+    default: ''
+  html:
+    description: A built map to compare with the registry (optional)
+    default: ''
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      # Inputs travel as environment variables, never as text pasted into the script.
+      env:
+        MTK_REPO: ${{ inputs.repo }}
+        MTK_UCS: ${{ inputs.ucs }}
+        MTK_EXCLUDE: ${{ inputs.exclude }}
+        MTK_HTML: ${{ inputs.html }}
+      run: |
+        python3 "$GITHUB_ACTION_PATH/pipeline/check.py" --repo "$MTK_REPO" --ucs "$MTK_UCS" \
+          --exclude "$MTK_EXCLUDE" ${MTK_HTML:+--html "$MTK_HTML"}
