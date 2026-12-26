@@ -11,8 +11,10 @@ same file and symbol collapse into one that keeps the declared label, the route 
 parser observed and the names of the use-cases involved (docs/data-contract.md,
 section 6.2).
 
-Call edges: the callee is resolved against the symbols of the same file (internal) or
-against the exports of the imported files (cross-file). Builtins are skipped.
+Call edges: with --repo, the Python files are read with `ast` and every edge names the
+declaration it reaches (pyindex.py). Without it, and for other languages, the callee text
+the extractor recorded is resolved against the symbols of the same file (internal) or
+against the exports of the imported files (cross-file), and builtins are skipped.
 
 Reference: docs/data-contract.md, sections 6, 8 and 10.4.
 """
@@ -26,6 +28,8 @@ try:
     from config import load_config
     from entry_points import (get_parser, merge_entry_points, parser_drops,
                               reset_parser_drops)
+    from pyindex import PyIndex
+    from prep_data import add_missing_declarations
     from usecases import (KINDS, load_usecases, make_file_finder, report_citations,
                           report_total, resolve_use_case)
 except ImportError:  # run as a module: python -m pipeline.prep_extra
@@ -34,6 +38,8 @@ except ImportError:  # run as a module: python -m pipeline.prep_extra
     from pipeline.config import load_config
     from pipeline.entry_points import (get_parser, merge_entry_points, parser_drops,
                                        reset_parser_drops)
+    from pipeline.prep_data import add_missing_declarations
+    from pipeline.pyindex import PyIndex
     from pipeline.usecases import (KINDS, load_usecases, make_file_finder,
                                    report_citations, report_total, resolve_use_case)
 
@@ -65,7 +71,8 @@ def parse_args():
     ap.add_argument('--ucs', default=None, metavar='FILE',
                     help='versioned use-case registry (declared entry points and hops)')
     ap.add_argument('--repo', default=None, metavar='DIR',
-                    help='target repository root, joined with the files a parser declares')
+                    help='target repository root: joined with the files a parser declares, '
+                         'and read again to resolve Python calls')
     ap.add_argument('--out', required=True, metavar='FILE',
                     help='path of the extra.json to write')
     ap.add_argument('--strict', action='store_true',
@@ -88,7 +95,7 @@ def build_symbols(results):
     return symbols
 
 
-def run_parsers(config, repo_root, class_file, path_index):
+def run_parsers(config, repo_root, class_file, path_index, index=None):
     """Run the configured route parsers and return their entry points, with file indices."""
     parsers = config['entry_points']['parsers'] if config else []
     if not parsers:
@@ -109,9 +116,11 @@ def run_parsers(config, repo_root, class_file, path_index):
                 raise SystemExit(f'--config: entry_points.parsers[{n}].files: file not found: {path}')
             files.append(path)
         options = {k: v for k, v in entry.items() if k not in ('name', 'files')}
-        for parsed in module.parse(files, class_file, options):
-            index = path_index.get(parsed['path'])
-            if index is None:      # a parser only returns paths taken from class_file
+        extras = {'index': index, 'repo_root': repo_root} if index is not None and \
+            getattr(module, 'USES_INDEX', False) else {}
+        for parsed in module.parse(files, class_file, options, **extras):
+            file_index = path_index.get(parsed['path'])
+            if file_index is None:      # a parser only returns paths taken from class_file
                 continue
             kind = parsed.get('kind') or 'other'
             if kind not in KINDS:
@@ -119,8 +128,14 @@ def run_parsers(config, repo_root, class_file, path_index):
                 # would make the entry point disappear from the panel.
                 warn(f'warning: parser {entry["name"]}: unknown kind "{kind}", using "other"')
                 kind = 'other'
-            entry_points.append({'label': parsed['label'], 'kind': kind,
-                                 'i': index, 'symbol': parsed.get('symbol')})
+            entry = {'label': parsed['label'], 'kind': kind,
+                     'i': file_index, 'symbol': parsed.get('symbol')}
+            for key in ('route', 'via'):
+                if parsed.get(key):
+                    entry[key] = parsed[key]
+            if parsed.get('via_path') in path_index:
+                entry['vi'] = path_index[parsed['via_path']]
+            entry_points.append(entry)
     return entry_points
 
 
@@ -155,14 +170,34 @@ def collect_from_usecases(raw_ucs, find_file, totals):
     return declared, fallback
 
 
-def build_calls(results, symbols, imported, path_index):
+def indexed_calls(index, path, path_index):
+    """(internal, cross) edges of a Python file, resolved by a PyIndex."""
+    internal, cross = [], []
+    for caller, target, symbol, line, extra in index.calls(path):
+        tail = [extra] if extra else []
+        if target == path:
+            internal.append([caller, symbol, line] + tail)
+        elif target in path_index:
+            cross.append([caller, path_index[target], symbol, line] + tail)
+    return internal, cross
+
+
+def build_calls(results, symbols, imported, path_index, index=None):
     """Resolve the call graph into internal and cross-file edges.
 
-    Returns (calls, total_internal, total_cross).
+    A file a PyIndex parsed gets its edges from there; every other one goes through the
+    name matching below. Returns (calls, total_internal, total_cross).
     """
     calls = {}
     total_internal = total_cross = 0
     for path, result in results.items():
+        if index is not None and path in index.modules:
+            internal, cross = indexed_calls(index, path, path_index)
+            total_internal += len(internal)
+            total_cross += len(cross)
+            if internal or cross:
+                calls[path_index[path]] = {'n': internal, 'x': cross}
+            continue
         own = symbols[path]
         internal, cross, seen = [], [], set()
         for edge in (result.get('callGraph') or []):
@@ -222,13 +257,18 @@ def main():
     results = {norm_path(r['path']): r for r in es['results']}
     path_index = {p: i for i, p in enumerate(results)}
 
+    index = PyIndex(args.repo, list(results), quiet=True) if args.repo else None
+    if index is not None:
+        for result in results.values():
+            add_missing_declarations(result, index)
+
     symbols = build_symbols(results)
     class_file = {}
     for path, s in symbols.items():
         for class_name in s['classes']:
             class_file.setdefault(class_name, path)
 
-    parsed = run_parsers(config, args.repo, class_file, path_index)
+    parsed = run_parsers(config, args.repo, class_file, path_index, index)
 
     totals = {'resolved': 0, 'dropped': 0, 'use_cases': 0}
     find_file = make_file_finder(path_index, config['hop_path_prefixes'] if config else ())
@@ -249,7 +289,8 @@ def main():
     import_map = im.get('importMap', {})
     imported = {p: [d for d in map(norm_path, import_map.get(p, [])) if d in path_index]
                 for p in results}
-    calls, total_internal, total_cross = build_calls(results, symbols, imported, path_index)
+    calls, total_internal, total_cross = build_calls(results, symbols, imported, path_index,
+                                                     index)
 
     extra = {'nfiles': len(results), 'entry_points': entry_points, 'calls': calls}
     nbytes = write_text(args.out, json.dumps(extra, ensure_ascii=False, separators=(',', ':')))

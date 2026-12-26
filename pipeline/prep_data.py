@@ -2,13 +2,16 @@
 
 Usage:
   python pipeline/prep_data.py --es es-output.json --imports im-output.json \
-      --config config/<repo>.json [--ucs data/<repo>/usecases.json] --out data.json [--strict]
+      --config config/<repo>.json [--ucs data/<repo>/usecases.json] [--repo <target repo>] \
+      --out data.json [--strict]
 
 Inputs:
   --es       output of the extractor's extract-structure step (deterministic)
   --imports  output of the extractor's import-map step
   --config   repo config: {repo, commit, date, lang, categories, rules, ...}
   --ucs      versioned use-case registry (optional)
+  --repo     target repository root (optional): its Python files are read again to add the
+             imports the extractor leaves out (function bodies, package re-exports)
 Output: the JSON {meta, files, imports, ucs} the viewer reads.
 
 Use-case hops that do not resolve (unreadable citation, or a file outside the
@@ -28,6 +31,7 @@ import re
 try:
     from _common import kb, norm_path, read_json, warn, warn_python_version, write_text
     from config import load_config
+    from pyindex import PyIndex
     from usecases import (ROLE_MAX_LEN, STATUSES, canonical_status, load_usecases,
                           make_file_finder, parse_hop, report_citations, report_total,
                           resolve_use_case)
@@ -35,6 +39,7 @@ except ImportError:  # run as a module: python -m pipeline.prep_data
     from pipeline._common import (kb, norm_path, read_json, warn, warn_python_version,
                                   write_text)
     from pipeline.config import load_config
+    from pipeline.pyindex import PyIndex
     from pipeline.usecases import (ROLE_MAX_LEN, STATUSES, canonical_status,
                                    load_usecases, make_file_finder, parse_hop,
                                    report_citations, report_total, resolve_use_case)
@@ -61,6 +66,8 @@ def parse_args():
                     help='repo config: {repo, commit, date, lang, categories, rules, ...}')
     ap.add_argument('--ucs', default=None, metavar='FILE',
                     help='versioned use-case registry (optional)')
+    ap.add_argument('--repo', default=None, metavar='DIR',
+                    help='target repository root; adds the Python imports the extractor omits')
     ap.add_argument('--out', required=True, metavar='FILE',
                     help='path of the data.json to write')
     ap.add_argument('--strict', action='store_true',
@@ -86,6 +93,28 @@ def build_categorizer(config):
     return categorize
 
 
+def add_missing_declarations(result, index):
+    """Add the classes, methods and functions `ast` sees and the extraction lacks.
+
+    The extractor walks the direct children of a module, so a class declared under a
+    top-level `if` or `try` is absent from it, and with it from the map and the search.
+    What the extractor did record is never changed.
+    """
+    classes, functions = index.declarations(norm_path(result['path']))
+    known = {c['name']: c for c in (result.get('classes') or [])}
+    names = {f['name'] if isinstance(f, dict) else f for f in (result.get('functions') or [])}
+    for declared in classes:
+        record = known.get(declared['name'])
+        if record is None:
+            result.setdefault('classes', []).append(declared)
+        else:
+            have = record.setdefault('methods', [])
+            have += [m for m in declared['methods'] if m not in have]
+    for declared in functions:
+        if declared['name'] not in names:
+            result.setdefault('functions', []).append(declared)
+
+
 def build_files(es, categorize):
     """Flatten the structural extraction into file records + a path -> index map."""
     if 'results' not in es:
@@ -109,10 +138,16 @@ def build_files(es, categorize):
     return files, path_index
 
 
-def build_imports(im, path_index):
-    """Turn the import map into deduplicated [source, target] index pairs."""
+def build_imports(im, path_index, index=None):
+    """Turn the import map into deduplicated [source, target] index pairs.
+
+    With a PyIndex, the imports only `ast` resolves are appended after the extractor's.
+    """
     imports, seen = [], set()
-    for src, dsts in im.get('importMap', {}).items():
+    pairs = list(im.get('importMap', {}).items())
+    if index is not None:
+        pairs += list(index.imports().items())
+    for src, dsts in pairs:
         s = path_index.get(norm_path(src))
         if s is None:
             continue
@@ -406,8 +441,15 @@ def main():
     config = load_config(args.config, '--config')
     raw_ucs = load_usecases(args.ucs, '--ucs') if args.ucs else []
 
+    if 'results' not in es:
+        raise SystemExit("--es: JSON has no 'results' key (expected the extract-structure output)")
+    index = PyIndex(args.repo, [norm_path(r['path']) for r in es['results']]) if args.repo else None
+    if index is not None:
+        for result in es['results']:
+            add_missing_declarations(result, index)
+
     files, path_index = build_files(es, build_categorizer(config))
-    imports = build_imports(im, path_index)
+    imports = build_imports(im, path_index, index)
 
     find_file = make_file_finder(path_index, config['hop_path_prefixes'])
     totals = {'hops': 0, 'dropped': 0, 'use_cases': 0, 'frames': 0, 'frames_dropped': 0,

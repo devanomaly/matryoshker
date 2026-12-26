@@ -109,7 +109,8 @@ def main():
         run_step(1, 'extract', command)
 
     prep_data = [sys.executable, os.path.join(ROOT, 'pipeline', 'prep_data.py'),
-                 '--es', es, '--imports', imports, '--config', args.config, '--out', data]
+                 '--es', es, '--imports', imports, '--config', args.config,
+                 '--repo', args.repo, '--out', data]
     prep_extra = [sys.executable, os.path.join(ROOT, 'pipeline', 'prep_extra.py'),
                   '--es', es, '--imports', imports, '--config', args.config,
                   '--repo', args.repo, '--out', extra]
