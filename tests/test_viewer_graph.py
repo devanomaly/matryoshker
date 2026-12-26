@@ -117,6 +117,22 @@ def test_two_methods_of_one_view_have_different_trees(run):
         ['core/loans.py', ['LoanService.open'], [['core/mail.py', ['Mailer.send'], []]]]]]
 
 
+def test_routes_a_view_inherits_have_their_own_trees(run):
+    """Only what the route runs, plus the class body; never the other methods of the view."""
+    inherited = """(runs => { const files = [[0, 'Shelf', ['on_save', 'other']], [1, 'Base', ['create', 'destroy']],
+        [2, 'Row', []], [3, 'Mail', []], [4, 'Log', []]].map(([, c, m], i) => ({p: 'f' + i, c: [[c, 1, 9, m]], f: []}));
+      const index = indexCalls(files, {0: {n: [], x: [['Shelf', 2, 'Row', 1, {k: 'ref'}], ['Shelf.on_save', 3, 'Mail', 2],
+        ['Shelf.other', 4, 'Log', 3]]}, 1: {n: [], x: [['Base.destroy', 4, 'Log', 5]]}});
+      const top = buildCallTree(index, entryStarts(index, {i: 0, symbol: 'Shelf.x', via: 'Base.x', ...runs}), 1, 8);
+      return top.kids.map(k => [k.fi, k.syms]); })(%s)"""
+    create = run(inherited % "{vi: 1, runs: [[1, 'Base.create'], [0, 'Shelf.on_save']]}")
+    assert create == [[1, ['Base.create']], [2, ['Row']], [3, ['Mail']]]
+    destroy = run(inherited % "{vi: 1, runs: [[1, 'Base.destroy']]}")
+    assert destroy == [[1, ['Base.destroy']], [2, ['Row']]]
+    assert run(inherited % "{via: 'ModelViewSet'}") == [[2, ['Row']]]
+    assert run(inherited % '{vi: 1}') == [[1, ['Base.x']], [2, ['Row']]]
+
+
 def test_a_tree_says_how_many_branches_it_left_out(run):
     top = run('buildCallTree(INDEX, {i: 0, starts: null}, 6, 1)')
     assert (len(top['kids']), top['extra']) == (1, 1)

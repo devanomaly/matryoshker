@@ -135,6 +135,9 @@ def run_parsers(config, repo_root, class_file, path_index, index=None):
                     entry[key] = parsed[key]
             if parsed.get('via_path') in path_index:
                 entry['vi'] = path_index[parsed['via_path']]
+            runs = [[path_index[p], s] for p, s in parsed.get('runs', ()) if p in path_index]
+            if runs:
+                entry['runs'] = runs
             entry_points.append(entry)
     return entry_points
 

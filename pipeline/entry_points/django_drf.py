@@ -13,7 +13,7 @@ A class-based view also keeps one entry for the class itself, labelled with its 
 (`/books`). `include()` is followed into other modules, lists and routers, so a route
 carries the prefix it is really served under.
 
-What is specific to the framework is the two tables below and the names `path`,
+What is specific to the framework is the three tables below and the names `path`,
 `include`, `register`, `as_view` and `action`; resolving a name to its declaration is
 `pyindex.py`, which knows nothing about Django.
 
@@ -63,6 +63,30 @@ FRAMEWORK_BASES = {
     'TemplateView': ('get',), 'ListView': ('get',), 'DetailView': ('get',),
     'RedirectView': ('get',), 'FormView': ('get', 'post'), 'CreateView': ('get', 'post'),
     'UpdateView': ('get', 'post'), 'DeleteView': ('get', 'post'),
+}
+
+# The methods a framework method calls on `self`, so that an inherited route leads to the
+# hooks the project wrote. Read off mixins.py and generics.py of the REST framework and
+# django/views/generic; one name stands for the method in every base that has it.
+FRAMEWORK_CALLS = {
+    'list': ('get_queryset', 'filter_queryset', 'paginate_queryset', 'get_serializer',
+             'get_paginated_response'),
+    'create': ('get_serializer', 'perform_create', 'get_success_headers'),
+    'retrieve': ('get_object', 'get_serializer'),
+    'update': ('get_object', 'get_serializer', 'perform_update'),
+    'partial_update': ('update',),
+    'destroy': ('get_object', 'perform_destroy'),
+    'get_object': ('get_queryset', 'filter_queryset', 'check_object_permissions'),
+    'get_serializer': ('get_serializer_class', 'get_serializer_context'),
+    'get': ('list', 'retrieve', 'get_object', 'get_queryset', 'get_context_data',
+            'render_to_response', 'get_redirect_url'),
+    'post': ('create', 'get_object', 'get_form', 'form_valid', 'form_invalid'),
+    'put': ('update',), 'patch': ('partial_update',), 'delete': ('destroy',),
+    'get_context_data': ('get_form', 'paginate_queryset'),
+    'get_form': ('get_form_class', 'get_form_kwargs'),
+    'get_form_kwargs': ('get_initial',),
+    'form_valid': ('get_success_url',), 'form_invalid': ('get_context_data',),
+    'render_to_response': ('get_template_names',),
 }
 
 MAX_INCLUDES = 24
@@ -450,10 +474,13 @@ class Urls:
                 continue
             owner = self.index.find_method(path, name, action)
             via = {}
+            if owner != (path, name):
+                runs = self.index.runs(path, name, action,
+                                       lambda method: FRAMEWORK_CALLS.get(method, ()))
             if owner is None:
-                via = {'via': self._framework_base(path, name, action)}
+                via = {'via': self._framework_base(path, name, action), 'runs': runs}
             elif owner != (path, name):
-                via = {'via': f'{owner[1]}.{action}', 'via_path': owner[0]}
+                via = {'via': f'{owner[1]}.{action}', 'via_path': owner[0], 'runs': runs}
             self._add(chain, path, f'{name}.{action}', route.rstrip('/') + suffix
                       if suffix else route, [method], **via)
 

@@ -171,3 +171,69 @@ def test_run_parsers_turns_the_declaring_file_into_an_index(parsed):
     entries = prep_extra.run_parsers(config, FIXTURE, {}, at, index)
     exported = next(e for e in entries if e['symbol'] == 'OrderViewSet.export')
     assert exported['vi'] == at['shop/base.py']
+
+
+INHERITED = {
+    'base.py': """
+from rest_framework import viewsets
+
+class Tenant:
+    def get_queryset(self):
+        return self.narrow(super().get_queryset())
+
+    def narrow(self, rows):
+        return rows
+
+class Base(Tenant, viewsets.ModelViewSet):
+    def destroy(self, request, pk=None):
+        self.audit()
+        return super().destroy(request, pk)
+
+    def audit(self):
+        pass
+""",
+    'views.py': """
+from base import Base
+
+class Books(Base):
+    def narrow(self, rows):
+        return rows
+
+    def perform_update(self, serializer):
+        pass
+
+    def perform_destroy(self, book):
+        pass
+
+    def lend(self, request):
+        pass
+""",
+    'urls.py': """
+from rest_framework.routers import DefaultRouter
+from views import Books
+router = DefaultRouter()
+router.register("books", Books)
+urlpatterns = router.urls
+"""}
+
+
+def test_an_inherited_route_lists_what_the_project_runs_for_it(tmp_path):
+    """Hooks the framework calls, overrides found from the mounted class, `super()`."""
+    for name, text in INHERITED.items():
+        (tmp_path / name).write_text(text, encoding='utf-8')
+    entries, index = parse(str(tmp_path), ['urls.py'])
+    runs = {e['symbol']: {s for _, s in e.get('runs', [])} for e in entries}
+    reading = {'Tenant.get_queryset', 'Books.narrow'}
+    assert runs == {
+        'Books': set(), 'Books.list': reading, 'Books.create': set(),
+        'Books.retrieve': reading, 'Books.update': reading | {'Books.perform_update'},
+        'Books.partial_update': reading | {'Books.perform_update'},
+        'Books.destroy': reading | {'Base.destroy', 'Base.audit', 'Books.perform_destroy'}}
+    config = {'entry_points': {'parsers': [{'name': 'django-drf', 'files': ['urls.py']}]}}
+    at = {p: i for i, p in enumerate(sorted(index.modules))}
+    merged = merge_entry_points(
+        prep_extra.run_parsers(config, str(tmp_path), {}, at, index), [], [])
+    update = next(e for e in merged if e['symbol'] == 'Books.update')
+    assert sorted(update['runs']) == [[at['base.py'], 'Tenant.get_queryset'],
+                                      [at['views.py'], 'Books.narrow'],
+                                      [at['views.py'], 'Books.perform_update']]

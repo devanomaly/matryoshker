@@ -585,6 +585,7 @@ points and no `urls.py`. The v1 `endpoints` key no longer exists.
 | `also` | array of strings, optional | The other routes the same symbol is mounted at. Absent when there is one. |
 | `via` | string, optional | Set when `symbol` is inherited: where the behavior is really declared — `Class.method` of a file of the map, or the name of a framework class. |
 | `vi` | integer, optional | File of `via`, when it is in the map. |
+| `runs` | array of `[file, symbol]`, optional | Set when `symbol` is inherited: the methods of the project that serving it runs on the same object — its declaration and the hooks reached from it, each where it is declared. Its call tree starts there (13.4). |
 
 ### 6.2 Sources and merge (normative)
 
@@ -613,7 +614,7 @@ first. With the source precedence **declared > parsers > fallback**:
 | `kind` | the kind of the first member, in source precedence order, whose kind is not `"other"`; `"other"` when every member is `"other"`. An unprefixed declaration therefore does not demote a parser's `http`, while an explicit `command:` on the same symbol does. |
 | `route` | the route a parser gave for the key (its `route`, else its label), or — when `symbol` is `Class.method` — the one it gave for `(i, "Class")`. `null` when no parser contributed. |
 | `also` | every other route the parsers gave for the same key, in order. |
-| `via`, `vi` | those of the first member that has them. |
+| `via`, `vi`, `runs` | those of the first member that has them. |
 | `ucs` | the names of the use-cases that declared the entry point or contributed it as a fallback, in registry order, each name at most once. |
 
 The merged entry keeps the list position of its first member (parsers, then declared,
@@ -681,8 +682,9 @@ pipeline/entry_points/django_drf.py parse(files, class_file, options, index=None
     else, prints `warning: parser <name>: unknown kind "<k>", using "other"` and coerces
     it to `other` — the viewer renders only the six declared groups, so an unvalidated
     kind would silently drop the entry point from the panel.
-  - three optional keys go through to 6.1: `route` (when the label says more than the
-    route), `via` and `via_path` (a path, turned into `vi`).
+  - four optional keys go through to 6.1: `route` (when the label says more than the
+    route), `via`, `via_path` (a path, turned into `vi`) and `runs` (`(path, symbol)`
+    pairs, whose paths are turned into indices).
   - a parser reports what it could not map as
     `parser <name> (<file>): dropped [<reason>]: <what>` on stderr and continues.
 
@@ -730,6 +732,12 @@ nested (`Nested*Router`) or merged through `registry.extend`.
 - one per function view, with the verbs of `@api_view` when it has them.
 
 A regular expression is shown as a route: `(?P<pk>[^/.]+)` becomes `<pk>`.
+
+An inherited method also says what it `runs`: methods reached through `self` and `super()`,
+looked up from the mounted class, so an override counts and the version it replaces does
+not. Where the way goes through the framework, the parser holds a table of what each of its
+methods calls (`update` calls `get_object`, `get_serializer` and `perform_update`). It lists
+what may run, not what a given request does run.
 
 **What it says it left out.** A view that is not in the extraction is dropped (6.3). A
 route into an installed package (the admin, a schema view) is listed on stderr as *leading
@@ -1496,9 +1504,10 @@ if any), clears `activeEp`, makes the tree the Flow source and opens the Flow sc
 `crumb.call_tree` (label = base name, `:symbol` appended when present) clears `treeRoot`;
 Flow then falls back to the active use-case, if there is one.
 
-**The call tree follows symbols.** Its root is the entry point's `symbol` (for an inherited
-method, the method that is declared, plus the body of the mounted class) or the tree root;
-the whole file only when neither names a symbol. From a symbol it follows the calls inside
+**The call tree follows symbols.** Its root is the entry point's `symbol` or the tree root;
+the whole file only when neither names a symbol. An inherited method has no code in the
+mounted class, so its tree starts at what it `runs` (6.1), or at `via` when a parser gives
+no `runs`, plus the body of the mounted class; the other methods of that class stay out. From a symbol it follows the calls inside
 the file, collects the cross-file edges it reaches, and repeats from the symbols those
 arrive at, three levels deep. Breadth first: a file appears once, at its shortest distance,
 with the symbols it was reached through as its second line. At most 8 children per node,
@@ -1677,4 +1686,4 @@ defaulting `route` to `null` and `ucs` to `[]`.
 |---|---|
 | 2026-09 | Entry points: `route` and `ucs` added (6.1); the merge keeps every source's contribution instead of discarding all but the first, so a declared label survives a route parser (6.2); the sort gained `route` as its first text key; the panel shows the route and the declaring use-cases (13.3) with the new UI strings `ep.route` and `ep.ucs` (13.2). |
 | 2026-09 | Frames: a use-case may declare the call stack behind its hops (4.4), emitted as the optional `ucs[].frames` (7.4) with a derived depth, a status capped at the use-case's and an edge checked against the import graph in five proof states. A registry without `frames` produces the same `data.json` bytes as before. `--strict` also fails on a dropped frame and on a hop no frame cites (10.3, 11); the Flow scene gains an opt-in stack view behind a toggle (13.5) with the `flow.stack.*` and `detail.frames` UI strings (13.2). |
-| 2026-12 | Python files are read again with `ast` when `--repo` is given (8.2): imports inside functions and through `__init__`, inheritance, and classes handed over as arguments; `calls` edges may carry a trailing `extra` object. The `django-drf` parser follows the project's url configuration (6.4) and emits one entry per method; entry points may carry `also`, `via` and `vi` (6.1). New `check.py` (10.7). Viewer: call trees start at the symbol (13.4), ranked search over routes and use-cases (13.7), callers from other files, a legend for dashed edges (13.5). An `extra.json` without the new keys still loads, and a build without `--repo` resolves calls as before. |
+| 2026-12 | Python files are read again with `ast` when `--repo` is given (8.2): imports inside functions and through `__init__`, inheritance, and classes handed over as arguments; `calls` edges may carry a trailing `extra` object. The `django-drf` parser follows the project's url configuration (6.4) and emits one entry per method; entry points may carry `also`, `via` and `vi` (6.1). New `check.py` (10.7). Viewer: call trees start at the symbol (13.4), ranked search over routes and use-cases (13.7), callers from other files, a legend for dashed edges (13.5). Inherited routes carry `runs` (6.1), so each one has its own call tree. An `extra.json` without the new keys still loads, and a build without `--repo` resolves calls as before. |

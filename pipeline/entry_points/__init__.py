@@ -10,7 +10,8 @@ A parser module exposes `parse(files, class_file, options) -> list[dict]`, where
 dict is {'label', 'kind', 'path', 'symbol'} and `path` is a file of the extraction, so
 the caller can always turn it into a file index. A parser never sees or invents file
 indices. It may add `route` (when the label is more than the route), `via` (the class
-that really declares the symbol, when it is inherited) and `via_path` (its file).
+that really declares the symbol, when it is inherited), `via_path` (its file) and `runs`
+(the (path, symbol) pairs an inherited symbol leads to in the project).
 
 Reference: docs/data-contract.md, section 6.
 """
@@ -98,8 +99,8 @@ def merge_entry_points(parsed, declared, fallback):
     precedent source (declared > parsers > fallback), the first kind that is not
     'other' in that same order, the route a parser produced for it or for its class,
     the other routes it answers at (`also`), where an inherited one is declared (`via`,
-    `vi`) and the names of the use-cases it belongs to, in registry order. The result is
-    sorted by (kind, route or label, label, symbol, index).
+    `vi`, `runs`) and the names of the use-cases it belongs to, in registry order. The result
+    is sorted by (kind, route or label, label, symbol, index).
 
     `declared` and `fallback` entries carry the name of their use-case in the internal
     key 'uc' and its position in the loaded registry in the internal key 'ucpos'; both
@@ -135,7 +136,7 @@ def merge_entry_points(parsed, declared, fallback):
                     target['kind'] = kind
                     kind_rank[key] = rank
             target = merged[at[key]]
-            for extra in ('via', 'vi'):
+            for extra in ('via', 'vi', 'runs'):
                 if entry.get(extra) is not None:
                     target.setdefault(extra, entry[extra])
             mount = (entry.get('route') or entry['label']) if source == 'parsers' else None

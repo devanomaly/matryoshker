@@ -342,32 +342,32 @@ function relations(index, i, sym){
   return {calls, callers};
 }
 // The cross-file edges reached from some symbols of a file, following calls inside it.
-// `starts` null means the whole file.
-function reach(index, i, starts){
+// `starts` null means the whole file; `body` adds what a class says outside its methods.
+function reach(index, i, starts, body){
   const out = index.out[i];
   if (!starts) return out.x;
-  const seen = new Set(starts), queue = [...starts];
+  const own = out.n.filter(e => e[0] === body).map(e => e[1]);
+  const seen = new Set([...starts, ...own]), queue = [...seen];
   while (queue.length){
     const sym = queue.shift();
     for (const e of out.n) if (within(e[0], sym) && !seen.has(e[1])){ seen.add(e[1]); queue.push(e[1]); }
   }
-  return out.x.filter(e => [...seen].some(sym => within(e[0], sym)));
+  return out.x.filter(e => e[0] === body || [...seen].some(sym => within(e[0], sym)));
 }
 // Call tree from one symbol: a file appears once, at the shortest distance from the root,
 // with the symbols it was reached through. Breadth first, so a deep branch cannot take a
 // file away from a shallow one.
 function buildCallTree(index, root, depth, maxKids){
-  const top = {fi: root.i, syms: root.starts || [], d: 0, kids: [], extra: 0};
+  const top = {fi: root.i, syms: root.starts || [], body: root.body, d: 0, kids: [], extra: 0};
   const visited = new Set([root.i]);
   let level = [top];
   for (let d = 0; d < depth && level.length; d++){
     const next = [];
     for (const node of level){
       const targets = new Map();
-      for (const e of reach(index, node.fi, node.syms.length ? node.syms : null)){
-        if (visited.has(e[1])) continue;
-        (targets.get(e[1]) || targets.set(e[1], []).get(e[1])).push(e[2]);
-      }
+      const add = (fi, sym) => { if (!visited.has(fi)) (targets.get(fi) || targets.set(fi, []).get(fi)).push(sym); };
+      if (node === top) for (const [fi, sym] of root.more || []) add(fi, sym);
+      for (const e of reach(index, node.fi, node.syms.length || node.body ? node.syms : null, node.body)) add(e[1], e[2]);
       const all = [...targets.entries()];
       node.extra = Math.max(0, all.length - maxKids);
       for (const [fi, syms] of all.slice(0, maxKids)){
@@ -380,15 +380,17 @@ function buildCallTree(index, root, depth, maxKids){
   }
   return top;
 }
-// where the tree of an entry point starts: its method, plus - when the method is
-// inherited - the class that declares it and the body of the class that was mounted
+// Where the tree of an entry point starts: its method. An inherited one has no code in the
+// class that was mounted, so it starts at what the parser says it runs (`runs`: its
+// declaration and the hooks it calls, wherever they are) and at the body of that class,
+// which configures it. The other methods of the class belong to other routes.
 function entryStarts(index, ep){
   if (!ep.symbol) return {i: ep.i, starts: null};
   const own = index.out[ep.i], has = sym => own.n.concat(own.x).some(e => within(e[0], sym));
   if (!ep.via) return {i: ep.i, starts: has(ep.symbol) || ep.symbol.includes('.') ? [ep.symbol] : null};
-  const cls = ep.symbol.split('.')[0];
-  if (ep.vi === ep.i) return {i: ep.i, starts: [ep.via, cls]};
-  return {i: ep.i, starts: [cls]};
+  const runs = ep.runs || (ep.vi != null ? [[ep.vi, ep.via]] : []);
+  return {i: ep.i, body: ep.symbol.split('.')[0],
+          starts: runs.filter(r => r[0] === ep.i).map(r => r[1]), more: runs.filter(r => r[0] !== ep.i)};
 }
 
 // lower case, no accents: "sessao" finds "Sessão"
@@ -1311,9 +1313,10 @@ function callTreeSvg(root){
       draw(c);
     }
     const f = F[n.fi];
-    const more = n.syms.length > 1 ? ' +' + (n.syms.length - 1) : '';
-    const sub = n.syms.length ? clip(n.syms[0], SUBCAP - more.length) + more : '';
-    s += `<g data-i="${n.fi}" style="cursor:pointer"><title>${esc(f.p)}${n.syms.length ? '\n' + esc(n.syms.join('\n')) : ''}</title>
+    const syms = n.syms.concat(n.body || []);
+    const more = syms.length > 1 ? ' +' + (syms.length - 1) : '';
+    const sub = syms.length ? clip(syms[0], SUBCAP - more.length) + more : '';
+    s += `<g data-i="${n.fi}" style="cursor:pointer"><title>${esc(f.p)}${syms.length ? '\n' + esc(syms.join('\n')) : ''}</title>
       <rect class="flownode" x="${n.x}" y="${n.y}" width="${NODEW}" height="${NODEH}" rx="8" style="stroke:${CATCOLOR(f.g)}"/>
       <text class="flowt1" x="${n.x+10}" y="${n.y+(sub ? 16 : 23)}">${esc(clip(baseName(f.p), CAP))}</text>` +
       (sub ? `<text class="flowt2" x="${n.x+10}" y="${n.y+30}">${esc(sub)}</text>` : '') + `</g>`;

@@ -376,6 +376,31 @@ class PyIndex:
                 return owner
         return None
 
+    def runs(self, path, name, method, outside=lambda _method: ()):
+        """[(path, 'Class.method')] that calling `method` on an instance runs on that object.
+
+        The method itself comes first, wherever the MRO declares it, then every method it
+        reaches through `self` or `super()`, each looked up from the class of the instance.
+        `outside(method)` names what a method declared outside the extraction calls.
+        """
+        found, todo, seen = [], [(method, None)], set()
+        for called, after in todo:                  # grows while it is walked
+            if (called, after) in seen:
+                continue
+            seen.add((called, after))
+            owner = self.find_method(path, name, called, after)
+            if owner is None:
+                todo += [(other, None) for other in outside(called)]
+                continue
+            found.append((owner[0], f'{owner[1]}.{called}'))
+            for node in ast.walk(self.class_info(*owner).methods[called]):
+                if is_self_attr(node):
+                    todo.append((node.attr, None))
+                elif isinstance(node, ast.Attribute) and isinstance(node.value, ast.Call) \
+                        and getattr(node.value.func, 'id', '') == 'super':
+                    todo.append((node.attr, owner))
+        return found
+
     def class_values(self, path, name, attr):
         """The values assigned to a class attribute, by the nearest class of the MRO."""
         for owner in self.mro(path, name):
