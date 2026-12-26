@@ -1193,12 +1193,15 @@ substituted by the viewer. Keys and texts:
 
 | Key | en | pt-BR |
 |---|---|---|
-| `search.placeholder` | `search file, class, method…` | `buscar arquivo, classe, método…` |
+| `search.placeholder` | `search endpoint, use-case, class, method, file…` | `buscar endpoint, use-case, classe, método, arquivo…` |
 | `search.none` | `nothing found` | `nada encontrado` |
 | `search.kind.file` | `file` | `arquivo` |
 | `search.kind.class` | `class` | `classe` |
 | `search.kind.method` | `method` | `método` |
 | `search.kind.function` | `function` | `função` |
+| `search.kind.ep` | `entry point` | `ponto de entrada` |
+| `search.kind.uc` | `use-case` | `use-case` |
+| `search.more` | `+{n} more — keep typing to narrow it down` | `+{n} — continue digitando para afunilar` |
 | `toggle.stars` | `stars` | `estrelas` |
 | `panel.entry_points` | `Entry points` | `Pontos de entrada` |
 | `kind.http` | `HTTP` | `HTTP` |
@@ -1209,6 +1212,10 @@ substituted by the viewer. Keys and texts:
 | `kind.other` | `Other` | `Outros` |
 | `ep.route` | `route {route}` | `rota {route}` |
 | `ep.ucs` | `use-cases: {names}` | `use-cases: {names}` |
+| `ep.also` | `also at {routes}` | `também em {routes}` |
+| `ep.via` | `inherited: declared in {via}` | `herdado: declarado em {via}` |
+| `ep.filter` | `filter by route, method or view…` | `filtrar por rota, método ou view…` |
+| `ep.more` | `show the routes of this view` | `mostrar as rotas desta view` |
 | `panel.stars` | `Stars` | `Estrelas` |
 | `star.stats` | `UC {uc}/{total} · imp {imp} · calls {calls}` | `UC {uc}/{total} · imp {imp} · cham {calls}` |
 | `stars.none` | `No file qualifies yet — a file appears here once a use-case, an import or a call points at it.` | `Nenhum arquivo se qualifica ainda — um arquivo aparece aqui quando um use-case, um import ou uma chamada aponta para ele.` |
@@ -1238,6 +1245,8 @@ substituted by the viewer. Keys and texts:
 | `ctx.imports_title` | `{a} → {b}: {n} imports` | `{a} → {b}: {n} imports` |
 | `file.functions` | `functions` | `funções` |
 | `file.calls_other` | `calls into other files` | `chama em outros arquivos` |
+| `file.called_from` | `called from other files` | `chamado de outros arquivos` |
+| `file.more` | `+{n} files` | `+{n} arquivos` |
 | `flow.call_tree_title` | `{label} — call tree (depth {d})` | `{label} — árvore de chamadas (prof. {d})` |
 | `flow.empty` | `Select a use-case or an entry point to see the flow as a tree.` | `Selecione um use-case ou um ponto de entrada para ver o fluxo em árvore.` |
 | `flow.stack.show` | `view stack` | `ver pilha` |
@@ -1248,6 +1257,13 @@ substituted by the viewer. Keys and texts:
 | `flow.stack.edge.on_commit` | `on commit` | `no commit` |
 | `flow.stack.edge.worker` | `worker` | `worker` |
 | `flow.stack.edge.inbound` | `inbound` | `entrada externa` |
+| `flow.stack.legend.call` | `solid: a direct call, in the same process` | `contínua: chamada direta, no mesmo processo` |
+| `flow.stack.legend.handover` | `dashed: a handover — the work goes on later or elsewhere (queue, commit hook, worker, outside call)` | `tracejada: passagem de bastão — o trabalho continua depois ou em outro lugar (fila, commit, worker, chamada externa)` |
+| `flow.stack.why.queue` | `Handover: published to a queue here; nothing below runs until a worker picks it up.` | `Passagem de bastão: publicado numa fila aqui; nada abaixo roda até um worker pegar.` |
+| `flow.stack.why.on_commit` | `Handover: runs only after the database transaction commits.` | `Passagem de bastão: só roda depois do commit da transação no banco.` |
+| `flow.stack.why.worker` | `Handover: this frame runs in the worker process, started by what the frame above published.` | `Passagem de bastão: este frame roda no processo do worker, a partir do que o frame acima publicou.` |
+| `flow.stack.why.inbound` | `Handover: called from outside the code, in answer to the frame above.` | `Passagem de bastão: chamado de fora do código, em resposta ao frame acima.` |
+| `flow.stack.why.other` | `Handover: not a plain call. {note}` | `Passagem de bastão: não é uma chamada comum. {note}` |
 | `flow.stack.proof.entry` | `entry` | `entrada` |
 | `flow.stack.proof.same_file` | `same file` | `mesmo arquivo` |
 | `flow.stack.proof.import` | `the parent imports the child` | `o pai importa o filho` |
@@ -1275,6 +1291,10 @@ substituted by the viewer. Keys and texts:
 | `detail.calls` | `Calls ({n})` | `Chama ({n})` |
 | `detail.called_by` | `Called by ({n})` | `Chamado por ({n})` |
 | `detail.in` | `in` | `em` |
+| `detail.via` | `via {names}` | `via {names}` |
+| `detail.ref` | `mentioned, not called` | `citado, não chamado` |
+| `detail.module_level` | `(module level)` | `(nível do módulo)` |
+| `detail.hidden` | `+{n} in hidden categories — turn them on in the header` | `+{n} em categorias ocultas — ligue-as no topo` |
 | `detail.usecase` | `Use-case` | `Use-case` |
 | `detail.seam` | `crosses a seam` | `cruza seam` |
 | `detail.status_title` | `local draft; make it official in the repo via PR (export local statuses)` | `rascunho local; oficialize no repo via PR (exportar status locais)` |
