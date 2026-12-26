@@ -37,7 +37,6 @@
       {
         "name": "django-drf",
         "files": ["catalog/urls.py", "library/urls.py"],
-        "route_prefix": "/api",
         "ignore_views": ["Schema"]
       }
     ]

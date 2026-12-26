@@ -7,9 +7,10 @@ three sources (route parsers, use-case declarations, first-hop fallback) which
 label, the parser's route and the use-cases involved — and orders.
 
 A parser module exposes `parse(files, class_file, options) -> list[dict]`, where each
-dict is {'label', 'kind', 'path', 'symbol'} and `path` is a value taken from
-`class_file`, so the caller can always turn it into a file index. A parser never sees
-or invents file indices.
+dict is {'label', 'kind', 'path', 'symbol'} and `path` is a file of the extraction, so
+the caller can always turn it into a file index. A parser never sees or invents file
+indices. It may add `route` (when the label is more than the route), `via` (the class
+that really declares the symbol, when it is inherited) and `via_path` (its file).
 
 Reference: docs/data-contract.md, section 6.
 """
@@ -68,8 +69,9 @@ def _parser_routes(parsed):
     """Map (file index, symbol) -> the route the first parser produced for it."""
     routes = {}
     for entry in parsed:
-        if entry.get('label'):
-            routes.setdefault((entry['i'], entry.get('symbol') or ''), entry['label'])
+        route = entry.get('route') or entry.get('label')
+        if route:
+            routes.setdefault((entry['i'], entry.get('symbol') or ''), route)
     return routes
 
 
@@ -95,7 +97,8 @@ def merge_entry_points(parsed, declared, fallback):
     that keeps what every source knows about that place: the label of the most
     precedent source (declared > parsers > fallback), the first kind that is not
     'other' in that same order, the route a parser produced for it or for its class,
-    and the names of the use-cases it belongs to, in registry order. The result is
+    the other routes it answers at (`also`), where an inherited one is declared (`via`,
+    `vi`) and the names of the use-cases it belongs to, in registry order. The result is
     sorted by (kind, route or label, label, symbol, index).
 
     `declared` and `fallback` entries carry the name of their use-case in the internal
@@ -131,6 +134,14 @@ def merge_entry_points(parsed, declared, fallback):
                 if kind != 'other' and rank < kind_rank[key]:
                     target['kind'] = kind
                     kind_rank[key] = rank
+            target = merged[at[key]]
+            for extra in ('via', 'vi'):
+                if entry.get(extra) is not None:
+                    target.setdefault(extra, entry[extra])
+            mount = (entry.get('route') or entry['label']) if source == 'parsers' else None
+            if mount and mount != target['route'] and mount not in target.get('also', ()):
+                # The same view mounted twice is one place in the code and two addresses.
+                target.setdefault('also', []).append(mount)
             uc = entry.get('uc')
             if uc:
                 # The sources are walked declared-list-then-fallback-list, which is not
