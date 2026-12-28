@@ -1,4 +1,4 @@
-# Composite action: `uses: devanomaly/matryoshker@<a tag>` after actions/checkout.
+# Composite action: `uses: devanomaly/matryoshker@<commit SHA>` after actions/checkout.
 name: Matryoshker check
 description: Fails when a use-case cites code the repository no longer has.
 inputs:
@@ -6,24 +6,33 @@ inputs:
     description: Repository root
     default: .
   ucs:
-    description: Use-case registry
-    default: docs/matryoshker/usecases.json
+    description: Use-case registry (default - docs/matryoshker/usecases.json inside repo)
+    default: ''
   exclude:
-    description: Comma-separated patterns the map is built without
+    description: Comma-separated gitignore patterns the map is built without
     default: ''
   html:
     description: A built map to compare with the registry (optional)
     default: ''
+  require-lock:
+    description: "'true' fails when the repository has no lock file"
+    default: 'false'
 runs:
   using: composite
   steps:
     - shell: bash
       # Inputs travel as environment variables, never as text pasted into the script.
+      # An empty one is left out, so the script itself decides the default.
       env:
         MTK_REPO: ${{ inputs.repo }}
         MTK_UCS: ${{ inputs.ucs }}
         MTK_EXCLUDE: ${{ inputs.exclude }}
         MTK_HTML: ${{ inputs.html }}
+        MTK_REQUIRE_LOCK: ${{ inputs.require-lock }}
       run: |
-        python3 "$GITHUB_ACTION_PATH/pipeline/check.py" --repo "$MTK_REPO" --ucs "$MTK_UCS" \
-          --exclude "$MTK_EXCLUDE" ${MTK_HTML:+--html "$MTK_HTML"}
+        set -- --repo "$MTK_REPO"
+        if [ -n "$MTK_UCS" ]; then set -- "$@" --ucs "$MTK_UCS"; fi
+        if [ -n "$MTK_EXCLUDE" ]; then set -- "$@" --exclude "$MTK_EXCLUDE"; fi
+        if [ -n "$MTK_HTML" ]; then set -- "$@" --html "$MTK_HTML"; fi
+        if [ "$MTK_REQUIRE_LOCK" = true ]; then set -- "$@" --require-lock; fi
+        python3 "$GITHUB_ACTION_PATH/pipeline/check.py" "$@"

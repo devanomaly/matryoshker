@@ -88,6 +88,7 @@ def test_a_diamond_follows_pythons_own_order(project):
         class D(B, C): pass
         '''})
     assert [name for _, name in index.mro('d.py', 'D')] == ['D', 'B', 'C', 'A']
+    assert index.find_method('d.py', 'D', 'who') == ('d.py', 'C')
 
 
 def test_a_class_handed_over_is_a_reference(project):
@@ -172,7 +173,9 @@ def test_the_answer_does_not_depend_on_the_order_of_the_files(project, tmp_path)
     files = {**BOOKS, 'desk.py': 'from shop import lend\ndef start(): lend(1)\n'}
     one = project(files)
     other = PyIndex(str(tmp_path), sorted(files, reverse=True), quiet=True)
-    assert [one.calls(p) for p in sorted(files)] == [other.calls(p) for p in sorted(files)]
+    said = [one.calls(p) for p in sorted(files)]
+    assert said == [other.calls(p) for p in sorted(files)]
+    assert ('start', 'lend') in {(edge[0], edge[2]) for edges in said for edge in edges}
 
 
 def test_an_inherited_method_verifies_a_hop(project):

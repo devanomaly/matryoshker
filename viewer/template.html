@@ -386,15 +386,17 @@ function indexCalls(files, calls){
       into[e[1]].push([i, edge[0], edge[2], edge[3], edge[4]]);
     }
   }
-  return {out, into};
+  const known = files.map(f => new Set([].concat(f.f.map(x=>x[0]), ...f.c.map(c=>[c[0], ...c[3].map(m=>c[0] + '.' + m)]))));
+  return {out, into, classes: files.map(f => new Set(f.c.map(c=>c[0]))),
+          has: (i, sym) => known[i].has(sym) || out[i].n.concat(out[i].x).some(e => within(e[0], sym))};
 }
 // a class stands for itself and for its methods
 const within = (name, sym) => name === sym || name.startsWith(sym + '.');
 // Both directions of one symbol, read off the same edges: "I call X" and "Y calls me"
-// can never disagree. Each item is {i, s, line, k, via}; `own` is the symbol of this
+// can never disagree. Each item is {i, s, line, k, via, on}; `own` is the symbol of this
 // file the edge touches, which differs from `sym` when `sym` is a class.
 function relations(index, i, sym){
-  const item = (file, s, own, line, x) => ({i: file, s, own, line, k: x.k || null, via: x.via || []});
+  const item = (file, s, own, line, x) => ({i: file, s, own, line, k: x.k || null, via: x.via || [], on: x.on || []});
   const calls = [], callers = [];
   for (const e of index.out[i].n){
     const from = within(e[0], sym), to = within(e[1], sym);
@@ -405,55 +407,78 @@ function relations(index, i, sym){
   for (const e of index.into[i]) if (within(e[2], sym)) callers.push(item(e[0], e[1], e[2], e[3], e[4]));
   return {calls, callers};
 }
-// The cross-file edges reached from some symbols of a file, following calls inside it.
-// `starts` null means the whole file; `body` adds what a class says outside its methods.
-function reach(index, i, starts, body){
-  const out = index.out[i];
-  if (!starts) return out.x;
-  const own = out.n.filter(e => e[0] === body).map(e => e[1]);
-  const seen = new Set([...starts, ...own]), queue = [...seen];
-  while (queue.length){
-    const sym = queue.shift();
-    for (const e of out.n) if (within(e[0], sym) && !seen.has(e[1])){ seen.add(e[1]); queue.push(e[1]); }
-  }
-  return out.x.filter(e => e[0] === body || [...seen].some(sym => within(e[0], sym)));
+// `super()` leads to a different class depending on what the object is, and its edges say
+// for which ones (`on`). When one of them is the class the tree is about, the others are
+// not what runs.
+function onReceiver(edges, cls){
+  const site = e => e[0] + ':' + (e.length > 4 ? e[3] : e[2]), extra = e => e[e.length - 1];
+  const settled = new Set(edges.filter(e => (extra(e).on || []).includes(cls)).map(site));
+  return edges.filter(e => !extra(e).on || !settled.has(site(e)) || extra(e).on.includes(cls));
 }
-// Call tree from one symbol: a file appears once, at the shortest distance from the root,
-// with the symbols it was reached through. Breadth first, so a deep branch cannot take a
-// file away from a shallow one.
+// What runs in a file from some of its symbols, following the calls inside it, and the
+// edges that leave it. A symbol the tree was opened at stands for all it holds; a class
+// that was merely called runs its constructor, not every method. A mention (`ref`) is no
+// call: it is kept apart and nothing is followed through it. `starts` null means the whole
+// file; `body` adds what a class says outside its methods.
+const CONSTRUCTORS = ['__new__', '__init__', '__post_init__', 'constructor'];
+function reach(index, i, starts, body, isRoot, cls){
+  const out = {n: onReceiver(index.out[i].n, cls), x: onReceiver(index.out[i].x, cls)};
+  const leaves = edges => ({calls: edges.filter(e => e[4].k !== 'ref'), refs: edges.filter(e => e[4].k === 'ref')});
+  if (!starts) return Object.assign({seen: null}, leaves(out.x));
+  const runs = new Map(starts.map(sym => [sym, isRoot])), queue = [...starts];
+  const covers = (name, sym) => runs.get(sym) ? within(name, sym)
+    : index.classes[i].has(sym) ? CONSTRUCTORS.some(c => name === sym + '.' + c) : name === sym;
+  const follow = from => { for (const e of out.n) if (e[3].k !== 'ref' && !runs.has(e[1]) && from(e[0])){ runs.set(e[1], false); queue.push(e[1]); } };
+  if (body) follow(name => name === body);
+  while (queue.length){ const sym = queue.shift(); follow(name => covers(name, sym)); }
+  return Object.assign({seen: [...runs.keys()]},
+    leaves(out.x.filter(e => e[0] === body || [...runs.keys()].some(sym => covers(e[0], sym)))));
+}
+// Call tree from one symbol. A box is a file with the symbols it was reached through from
+// the box above, so a file called from two places is there twice, but each of its symbols
+// is opened once, at the shortest distance from the root. Breadth first, so a deep branch
+// cannot take a symbol away from a shallow one. A file that is only mentioned is a leaf
+// (`ref`): nothing in it runs because of that. `extra` counts the files left out.
 function buildCallTree(index, root, depth, maxKids){
-  const top = {fi: root.i, syms: root.starts || [], body: root.body, d: 0, kids: [], extra: 0};
-  const visited = new Set([root.i]);
+  const top = {fi: root.i, syms: root.starts || [], body: root.body, d: 0, kids: [], extra: 0, ref: false};
+  const opened = new Set(), key = (fi, sym) => fi + ':' + sym, whole = new Set(root.starts ? [] : [root.i]);
+  const isOpen = (fi, sym) => whole.has(fi) || opened.has(key(fi, sym));
   let level = [top];
   for (let d = 0; d < depth && level.length; d++){
     const next = [];
     for (const node of level){
-      const targets = new Map();
-      const add = (fi, sym) => { if (!visited.has(fi)) (targets.get(fi) || targets.set(fi, []).get(fi)).push(sym); };
-      if (node === top) for (const [fi, sym] of root.more || []) add(fi, sym);
-      for (const e of reach(index, node.fi, node.syms.length || node.body ? node.syms : null, node.body)) add(e[1], e[2]);
-      const all = [...targets.entries()];
+      const isTop = node === top, targets = new Map(), mentions = new Map();
+      const add = (into, fi, sym) => { if (!isOpen(fi, sym)) (into.get(fi) || into.set(fi, new Set()).get(fi)).add(sym); };
+      const found = reach(index, node.fi, isTop && !root.starts ? null : node.syms, node.body, isTop, root.cls);
+      for (const sym of found.seen || []) opened.add(key(node.fi, sym));
+      if (isTop) for (const [fi, sym] of root.more || []) add(targets, fi, sym);
+      for (const e of found.calls) add(targets, e[1], e[2]);
+      for (const e of found.refs) if (e[1] !== node.fi && !targets.has(e[1])) add(mentions, e[1], e[2]);
+      const all = [...targets].map(t => [...t, false]).concat([...mentions].map(t => [...t, true]));
       node.extra = Math.max(0, all.length - maxKids);
-      for (const [fi, syms] of all.slice(0, maxKids)){
-        visited.add(fi);
-        const kid = {fi, syms: [...new Set(syms)], d: d + 1, kids: [], extra: 0};
-        node.kids.push(kid); next.push(kid);
+      for (const [fi, syms, ref] of all.slice(0, maxKids)){
+        const kid = {fi, syms: [...syms], d: d + 1, kids: [], extra: 0, ref};
+        node.kids.push(kid);
+        if (ref) continue;
+        for (const sym of syms) opened.add(key(fi, sym));
+        next.push(kid);
       }
     }
     level = next;
   }
   return top;
 }
-// Where the tree of an entry point starts: its method. An inherited one has no code in the
-// class that was mounted, so it starts at what the parser says it runs (`runs`: its
-// declaration and the hooks it calls, wherever they are) and at the body of that class,
-// which configures it. The other methods of the class belong to other routes.
+// Where the tree of an entry point starts: its symbol, even when it calls nothing, and the
+// whole file only when there is no symbol or the file does not have it. An inherited method
+// has no code in the class that was mounted, so it starts at what the parser says it runs
+// (`runs`: its declaration and the hooks it calls, wherever they are) and at the body of
+// that class, which configures it. The other methods of the class belong to other routes.
 function entryStarts(index, ep){
   if (!ep.symbol) return {i: ep.i, starts: null};
-  const own = index.out[ep.i], has = sym => own.n.concat(own.x).some(e => within(e[0], sym));
-  if (!ep.via) return {i: ep.i, starts: has(ep.symbol) || ep.symbol.includes('.') ? [ep.symbol] : null};
+  const cls = ep.symbol.split('.')[0];
+  if (!ep.via) return {i: ep.i, cls, starts: index.has(ep.i, ep.symbol) || ep.symbol.includes('.') ? [ep.symbol] : null};
   const runs = ep.runs || (ep.vi != null ? [[ep.vi, ep.via]] : []);
-  return {i: ep.i, body: ep.symbol.split('.')[0],
+  return {i: ep.i, cls, body: cls,
           starts: runs.filter(r => r[0] === ep.i).map(r => r[1]), more: runs.filter(r => r[0] !== ep.i)};
 }
 
@@ -468,8 +493,10 @@ function searchEntries(files, eps, ucs, isMuted){
     {k, label, i, names: names.map(fold), words: names.flatMap(wordsOf),
      path: i == null ? '' : fold(files[i].p), muted: i != null && isMuted(i), sym: null}, more));
   eps.forEach((ep, j) => {
-    const routes = [ep.route].concat(ep.also || []).filter(Boolean);
-    add('ep', ep.label, [ep.label].concat(routes, ep.symbol ? [ep.symbol, ep.symbol.split('.').pop()] : []),
+    // [place in the resolver, address, verbs]; a parser that gives no order leaves it open
+    const routes = (ep.routes || [ep.route].concat(ep.also || []).filter(Boolean).map(r => [null, r, null]))
+      .map(([at, route, verbs]) => ({at, verbs, ...routePattern(route)}));
+    add('ep', ep.label, [ep.label].concat([ep.route].concat(ep.also || []).filter(Boolean), ep.symbol ? [ep.symbol, ep.symbol.split('.').pop()] : []),
         ep.i, {j, routes});
   });
   ucs.forEach((u, j) => add('uc', u.name, [u.name, u.actor || ''].filter(Boolean),
@@ -496,17 +523,56 @@ function tokenScore(entry, token){
   if (entry.names.some(n => n.includes(token))) return 3;
   return entry.path.includes(token) ? 4 : -1;
 }
-// A pasted address against a route pattern: /api/books/12/borrow/ is /api/books/<pk>/borrow
-function routeScore(route, query){
-  const cut = s => s.split('/').filter(Boolean);
-  const want = cut(query), have = cut(fold(route));
+// A route of the map as something to match an address with: `whole` takes the complete
+// address, `parts` its segments, and `words` says how many segments are literal text.
+// `<pk>` and `{id}` take one segment, `<int:pk>` digits only, `<path:rest>` any number of
+// them, `(en|pt)` one of the two, and `<[0-9]+>` is the regular expression it shows.
+const CONVERTERS = {int: '[0-9]+', slug: '[-\\w]+', uuid: '[0-9a-f-]{36}', path: '.+'};
+function routePattern(route){
+  const literal = text => fold(text).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const slot = inside => {
+    const named = /^(?:(\w+):)?\w+$/.exec(inside);
+    if (named) return CONVERTERS[named[1]] || '[^/]+';
+    try { new RegExp(inside); return `(?:${inside})`; } catch { return '[^/]+'; }
+  };
+  const parts = [''];
+  let choice = 0, words = 0, plain = true;
+  const close = () => { if (parts[parts.length - 1]){ words += plain; parts.push(''); } plain = true; };
+  for (let at = 0; at < route.length; at++){
+    const end = route[at] === '<' ? route.indexOf('>', at) : route[at] === '{' ? route.indexOf('}', at) : -1;
+    if (end > 0){ parts[parts.length - 1] += slot(route.slice(at + 1, end)); at = end; plain = false; }
+    else if (route[at] === '(' && /^[^()]*\|[^()]*\)/.test(route.slice(at + 1))){ parts[parts.length - 1] += '(?:'; choice++; plain = false; }
+    else if (choice && route[at] === '|') parts[parts.length - 1] += '|';
+    else if (choice && route[at] === ')'){ parts[parts.length - 1] += ')'; choice--; }
+    else if (route[at] === '/' && !choice) close();
+    else parts[parts.length - 1] += literal(route[at]);
+  }
+  close();
+  parts.pop();
+  return {address: parts.join('/'), parts, words, whole: new RegExp(`^/*${parts.join('/')}/*$`, 'i')};
+}
+// 0 the whole address, 1 the address is the beginning of the route, -1 neither
+function routeScore(pattern, query){
+  if (pattern.parts.length && pattern.whole.test(query)) return 0;
+  const want = query.split('/').filter(Boolean), have = pattern.parts;
   if (!want.length || want.length > have.length) return -1;
   for (let n = 0; n < want.length; n++){
-    const slot = /[<{]/.test(have[n]);
     const last = n === want.length - 1 && !query.endsWith('/');
-    if (!(have[n] === want[n] || slot || (last && have[n].startsWith(want[n])))) return -1;
+    if (!(new RegExp(`^(?:${have[n]})$`, 'i').test(want[n]) || (last && have[n].startsWith(want[n])))) return -1;
   }
-  return want.length === have.length ? 0 : 1;
+  return 1;
+}
+// The address that answers a complete one: the first the framework would try, else the one
+// with more literal text. Returns null when nothing takes the address.
+function routeThatAnswers(entries, query){
+  let best = null;
+  const rank = r => [r.at == null ? Infinity : r.at, -r.words];
+  for (const e of entries) for (const r of e.routes || []){
+    if (routeScore(r, query) !== 0) continue;
+    const a = rank(r), b = best && rank(best);
+    if (!best || a[0] < b[0] || (a[0] === b[0] && a[1] < b[1])) best = r;
+  }
+  return best && best.address;
 }
 // Every entry matching ALL the words of the query, best first. Muted files (tests) lose
 // to an equally good match elsewhere, and only to that.
@@ -517,18 +583,27 @@ function rankSearch(entries, raw){
   q = q.replace(/^https?:\/\/[^/]+/, '').replace(/[?#].*$/, '');
   const tokens = q.split(/\s+/).filter(Boolean), hits = [];
   if (!tokens.length) return hits;
+  const answers = new Map(tokens.filter(x => x.includes('/')).map(x => [x, routeThatAnswers(entries, x)]));
   entries.forEach((e, order) => {
-    let score = 0;
+    let score = 0, verbs = null;
     for (const token of tokens){
       let s = tokenScore(e, token);
       if (token.includes('/') && e.routes){
-        const r = Math.min(...e.routes.map(x => routeScore(x, token)).filter(x => x >= 0));
-        if (r < Infinity) s = s < 0 ? r : Math.min(s, r);
+        for (const route of e.routes){
+          let r = routeScore(route, token);
+          if (r < 0) continue;
+          // a route the framework never gets to for this address comes after the one it does
+          if (r === 0 && route.address !== answers.get(token)) r = 0.5;
+          if (r === 0) verbs = (verbs || []).concat(route.verbs || []);
+          s = s < 0 ? r : Math.min(s, r);
+        }
       }
       if (s < 0) return;
       score += s;
     }
-    if (verb && !(e.k === 'ep' && e.words.includes(verb[1]))) score += 1;
+    // the verbs are the ones of the route that matched; a view with none answers for itself
+    if (verb && !(e.k === 'ep' && (verbs && verbs.length ? verbs.map(fold) : e.words).includes(verb[1])))
+      score += verbs && !verbs.length ? 0.25 : 1;
     hits.push({e, score: score + (e.muted ? 1.5 : 0), order});
   });
   hits.sort((a, b) => a.score - b.score || SEARCH_KINDS.indexOf(a.e.k) - SEARCH_KINDS.indexOf(b.e.k)
@@ -645,6 +720,7 @@ const UI_STRINGS = {
     'detail.called_by': 'Called by ({n})',
     'detail.in': 'in',
     'detail.via': 'via {names}',
+    'detail.on': 'when the object is a {names}',
     'detail.ref': 'mentioned, not called',
     'detail.module_level': '(module level)',
     'detail.hidden': '+{n} in hidden categories — turn them on in the header',
@@ -811,6 +887,7 @@ const UI_STRINGS = {
     'detail.called_by': 'Chamado por ({n})',
     'detail.in': 'em',
     'detail.via': 'via {names}',
+    'detail.on': 'quando o objeto é um {names}',
     'detail.ref': 'citado, não chamado',
     'detail.module_level': '(nível do módulo)',
     'detail.hidden': '+{n} em categorias ocultas — ligue-as no topo',
@@ -1089,23 +1166,30 @@ function packClusters(entries){
 const TREE = {H: 40, MINW: 120, MAXW: 240, PADX: 12, T1: 6.7, T2: 5.8, LEVEL: 112, GAPX: 20, GAPY: 14,
               COLGAP: 76, FANOUT: 8, BUDGET: 14, HEAD: [10, 14, 18, 22]};
 
-// Breadth first from the root: every node once, at its shortest distance.
+// Breadth first from the root: every node once, at its shortest distance. A link with
+// `leaf` shows its target and stops there; when another link leads to the same node, the
+// node moves to that one and opens.
 function spanTree(graph, root, limit = 5000){
-  const parent = new Map([[root, null]]), kids = new Map(), ids = [root];
-  for (let at = 0; at < ids.length && ids.length < limit; at++){
-    const mine = [];
-    for (const link of graph.links(ids[at])){
-      if (parent.has(link.to)) continue;
-      parent.set(link.to, ids[at]); mine.push(link); ids.push(link.to);
+  const parent = new Map([[root, null]]), kids = new Map(), queue = [root], leaves = new Set();
+  for (let at = 0; at < queue.length && parent.size < limit; at++){
+    const id = queue[at], mine = [];
+    kids.set(id, mine);
+    for (const link of graph.links(id)){
+      if (parent.has(link.to)){
+        if (link.leaf || !leaves.delete(link.to)) continue;
+        const old = kids.get(parent.get(link.to));
+        old.splice(old.findIndex(l => l.to === link.to), 1);
+      } else if (link.leaf) leaves.add(link.to);
+      parent.set(link.to, id); mine.push(link);
+      if (!link.leaf) queue.push(link.to);
     }
-    kids.set(ids[at], mine);
   }
-  return {root, parent, kids, ids};
+  return {root, parent, kids, leaves, ids: [...parent.keys()]};
 }
 // Links among reached nodes that the tree does not draw; `cycle` when one leads back up.
 function hiddenLinks(graph, tree){
   const out = [];
-  for (const id of tree.ids) for (const link of graph.links(id)){
+  for (const id of tree.ids) for (const link of tree.leaves.has(id) ? [] : graph.links(id)){
     if (link.to === id || !tree.parent.has(link.to) || tree.parent.get(link.to) === id) continue;
     let up = id;
     while (up !== null && up !== link.to) up = tree.parent.get(up);
@@ -1248,16 +1332,21 @@ function symbolLinks(index, isShown){
   });
   const add = (map, from, to, line, x) => {
     const row = map.get(from) || map.set(from, new Map()).get(from), had = row.get(to);
-    if (had) had.n++; else row.set(to, {to, n: 1, line, k: x.k || null, via: x.via || []});
+    if (!had){ row.set(to, {to, n: 1, line, k: x.k || null, via: x.via || [], on: x.on || null}); return; }
+    had.n++;
+    if (had.k === 'ref' && x.k !== 'ref') Object.assign(had, {k: x.k || null, line, via: x.via || []});
+    if (had.on) had.on = x.on ? had.on.concat(x.on) : null;
   };
   for (const [a, b, line, x] of raw){ add(out, a, b, line, x); add(into, b, a, line, x); }
   const list = (map, id) => [...(map.get(id) || new Map()).values()];
   return {out: id => list(out, id), into: id => list(into, id)};
 }
-// `start` is {i, symbol}, or an entry point. The file or the class a tree starts at lists what
+// `start` is {i, symbol, cls}, or an entry point. `cls` is the class of the object, when the
+// tree is about one: it settles where `super()` leads (8.2). The file or the class a tree starts at lists what
 // it contains. A class whose inherited method was called (a task that is dispatched) goes on
 // to its own methods: its base class will run them. An inherited route has no code of its
 // own: it goes on to what it `runs` (6.1), then to what the class it was mounted on sets.
+// Any other class was called, and runs its constructor; a mention runs nothing.
 function symbolGraph(files, sym, dir, start){
   const root = symId(start.i, start.symbol);
   const members = (i, s) => {
@@ -1265,23 +1354,34 @@ function symbolGraph(files, sym, dir, start){
     const names = s ? (c ? c[3].map(m => s + '.' + m) : []) : f.c.map(x => x[0]).concat(f.f.map(x => x[0]));
     return names.map(name => ({to: symId(i, name), n: 1, k: 'has'}));
   };
+  const settled = rows => {
+    const mine = new Set(rows.filter(l => l.on && l.on.includes(start.cls)).map(l => l.line));
+    return rows.filter(l => !l.on || !mine.has(l.line) || l.on.includes(start.cls));
+  };
+  const builds = (i, s) => CONSTRUCTORS.map(c => symId(i, s + '.' + c));
   const dispatched = id => sym.into(id).some(e => e.via.some(v => !v.includes('.')
     && sym.out(e.to).some(x => x.line === e.line && x.to.endsWith('.' + v))));
   const links = id => {
-    const {i, s} = symOf(id), has = dir === 'out' ? sym.out(id) : sym.into(id);
+    const {i, s} = symOf(id), isClass = files[i].c.some(c => c[0] === s);
+    const has = dir === 'out' ? settled(sym.out(id)) : sym.into(id);
     if (id === root && start.via)
       return (start.runs || (start.vi != null ? [[start.vi, start.via]] : []))
         .map(([j, x]) => ({to: symId(j, x), n: 1, k: 'runs'})).concat(sym.out(symId(i, s.split('.')[0])));
     if (!s) return members(i, '').concat(dir === 'out' ? sym.out(symId(i, '<module>')) : []);
-    if (i === start.i && files[i].c.some(c => c[0] === s) && (id === root || !start.symbol)) return members(i, s).concat(has);
-    if (dir === 'out' && dispatched(id)) return members(i, s).filter(m => sym.out(m.to).length).concat(has);
-    return has;
+    if (i === start.i && isClass && (id === root || !start.symbol)) return members(i, s).concat(has);
+    if (dir === 'out' && isClass){
+      const own = members(i, s).filter(m => sym.out(m.to).length);
+      return dispatched(id) ? own.concat(has) : own.filter(m => builds(i, s).includes(m.to)).map(m => ({...m, k: 'runs'}));
+    }
+    const cls = s.split('.')[0];
+    return dir === 'in' && builds(i, cls).includes(id) ? [{to: symId(i, cls), n: 1, k: 'runs'}].concat(has) : has;
   };
   const cache = new Map();       // one link per target, the first kind wins
   return {root, links: id => {
     if (!cache.has(id)){
       const once = new Map();
-      for (const l of links(id)) if (l.to !== id && !once.has(l.to)) once.set(l.to, l);
+      for (const l of links(id)) if (l.to !== id && !once.has(l.to))
+        once.set(l.to, dir === 'out' && l.k === 'ref' && !dispatched(l.to) ? {...l, leaf: true} : l);
       cache.set(id, [...once.values()]);
     }
     return cache.get(id);
@@ -1731,14 +1831,14 @@ function callTreeSvg(root){
   let s = '';
   (function draw(n){
     for (const c of n.kids){
-      s += `<path class="calledge" marker-end="url(#arrg)" d="M${n.x+NODEW/2},${n.y+NODEH} C${n.x+NODEW/2},${n.y+NODEH+34} ${c.x+NODEW/2},${c.y-34} ${c.x+NODEW/2},${c.y}" style="opacity:.7"/>`;
+      s += `<path class="calledge" marker-end="url(#arrg)" d="M${n.x+NODEW/2},${n.y+NODEH} C${n.x+NODEW/2},${n.y+NODEH+34} ${c.x+NODEW/2},${c.y-34} ${c.x+NODEW/2},${c.y}" style="opacity:.7"${c.ref ? ' stroke-dasharray="4 4"' : ''}/>`;
       draw(c);
     }
     const f = F[n.fi];
     const syms = n.syms.concat(n.body || []);
     const more = syms.length > 1 ? ' +' + (syms.length - 1) : '';
     const sub = syms.length ? clip(syms[0], SUBCAP - more.length) + more : '';
-    s += `<g data-i="${n.fi}" style="cursor:pointer"><title>${esc(f.p)}${syms.length ? '\n' + esc(syms.join('\n')) : ''}</title>
+    s += `<g data-i="${n.fi}" style="cursor:pointer"><title>${esc(f.p)}${syms.length ? '\n' + esc(syms.join('\n')) : ''}${n.ref ? '\n(' + esc(t('detail.ref')) + ')' : ''}</title>
       <rect class="flownode" x="${n.x}" y="${n.y}" width="${NODEW}" height="${NODEH}" rx="8" style="stroke:${CATCOLOR(f.g)}"/>
       <text class="flowt1" x="${n.x+10}" y="${n.y+(sub ? 16 : 23)}">${esc(clip(baseName(f.p), CAP))}</text>` +
       (sub ? `<text class="flowt2" x="${n.x+10}" y="${n.y+30}">${esc(sub)}</text>` : '') + `</g>`;
@@ -1985,7 +2085,7 @@ function symbolBox(id){
 }
 // an entry point whose symbol the extractor never saw starts at its file
 const epStart = ep => ep.via || (ep.symbol && (F[ep.i].f.some(x => x[0] === ep.symbol)
-  || F[ep.i].c.some(c => c[0] === ep.symbol.split('.')[0]))) ? ep : {i: ep.i, symbol: null};
+  || F[ep.i].c.some(c => c[0] === ep.symbol.split('.')[0]))) ? {...ep, cls: ep.symbol && ep.symbol.split('.')[0]} : {i: ep.i, symbol: null};
 // The graph of the scene, its root and its boxes. `sig` changes when it is another tree.
 function treeSource(){
   if (scene === 'ctx' || scene === 'pac'){
@@ -2212,10 +2312,13 @@ function boxDetail(id){
   else if (src.usecase){ if (id === 'uc') setUC(activeUC); else selectFile(src.step(id).i, false); return; }
   else { const {i, s} = symOf(id); if (s && s !== '<module>') symDetail(i, s); else selectFile(i, false); }
   if (id !== src.root) dbody.insertAdjacentHTML('afterbegin', `<button class="opensym troot" data-troot>${esc(t('tree.as_root'))}</button>`);
+  const at = scene, panel = refreshDetail;
+  refreshDetail = () => { if (asTree && scene === at && treeNow.tree.parent.has(id)) boxDetail(id); else if (panel) panel(); };
 }
 function folderDetail(c){
   const files = treeNow.src.groups.get(c);
   dtitle.textContent = t('detail.folder');
+  refreshDetail = null;
   dbody.innerHTML = `<div class="path">${esc(c)}</div><h3>${esc(t('detail.files', {n: files.length}))}</h3><ul>` +
     files.map(i => `<li class="sym">${fileLink(i)}</li>`).join('') + `</ul>`;
 }
@@ -2252,6 +2355,7 @@ function linkDetail(l){
   }
   const {cross, both} = usecasesOn(UCS, pairs);
   dtitle.textContent = t('link.title');
+  refreshDetail = null;
   dbody.innerHTML = `<strong>${esc(t(verb, {a: name(a), b: name(b)}))}</strong>` + body +
     ucs('link.ucs_cross', cross) + ucs('link.ucs_both', both, 'link.ucs_both_note');
 }
@@ -2487,11 +2591,15 @@ svg.addEventListener('dblclick', e=>{
 svg.addEventListener('pointerleave', ()=> tip.style.opacity = 0);
 
 // ==================== detail panel (file / symbol / entry point) ====================
+// Redraws what the panel shows when a toggle changes what is visible; null when the panel
+// shows something no toggle touches.
+let refreshDetail = null;
 function fileLink(i){ return `<a class="filelink" data-go="${i}">${esc(baseName(F[i].p))}</a>`; }
 function selectFile(i, reroot = true){
   if (reroot){ selected = i; paintState(); }   // a box of a tree opens its panel and stays where it is
   const f = F[i];
   dtitle.textContent = t('detail.file');
+  refreshDetail = () => selectFile(i, false);
   // the way back: a file opened from a use-case's Flow (a frame-only file above all,
   // which no reverse index lists) must not strand the reader in the file panel
   let h = (activeUC >= 0 ? `<div class="muted" style="font-size:.72rem">${esc(t('detail.usecase'))}: <a class="filelink" data-setuc="${activeUC}">${esc(UCS[activeUC].name)}</a></div>` : '') +
@@ -2528,6 +2636,7 @@ function fileDetail(){
   const cd = callsOf(fileFocus);
   const f = F[fileFocus];
   dtitle.textContent = t('detail.symbols');
+  refreshDetail = null;
   dbody.innerHTML = `<div class="path">${esc(f.p)}</div>
     <div class="muted">${esc(t('detail.symbols_stats', {c:f.c.length, f:f.f.length, n:cd.n.length, x:cd.x.length}))}</div>
     <button class="opensym" data-tree="file">${esc(t('detail.call_tree_here'))}</button>
@@ -2538,7 +2647,8 @@ function fileDetail(){
 function relRow(r){
   const name = r.s === '<module>' ? t('detail.module_level') : r.s;
   const notes = (r.k === 'ref' ? [t('detail.ref')] : []).concat(
-    r.via.length ? [t('detail.via', {names: r.via.join(', ')})] : []);
+    r.via.length ? [t('detail.via', {names: r.via.join(', ')})] : [],
+    r.on.length ? [t('detail.on', {names: r.on.join(', ')})] : []);
   const where = scene === 'file' && r.i === fileFocus
     ? `<a class="symlink" data-selsym="${esc(r.s)}">${esc(name)}</a>`
     : `<a class="symlink" data-opensym="${r.i}" data-sym="${esc(r.s)}">${esc(name)}</a> <span class="muted">${esc(t('detail.in'))}</span> <a class="filelink" data-openfile="${r.i}">${esc(baseName(F[r.i].p))}</a>`;
@@ -2550,6 +2660,7 @@ function symDetail(i = fileFocus, sym = selSym){
   // a caller in a hidden category (tests) is counted, and listed once the toggle shows it
   const seen = callers.filter(r=>visible(r.i)), hidden = callers.length - seen.length;
   dtitle.textContent = t('detail.symbol');
+  refreshDetail = () => symDetail(i, sym);
   dbody.innerHTML = `<div class="path">${esc(F[i].p)}</div>
     <strong class="sym">${esc(sym)}</strong>
     <div><button class="opensym" data-tree="sym" data-of="${i}" data-sym="${esc(sym)}">${esc(t('detail.call_tree_here'))}</button></div>
@@ -2560,6 +2671,7 @@ function symDetail(i = fileFocus, sym = selSym){
 function entryDetail(j){
   const ep = ENTRY_POINTS[j], f = F[ep.i], names = ep.ucs || [];
   dtitle.textContent = t('detail.entry_point');
+  refreshDetail = null;
   dbody.innerHTML = `<strong>${esc(ep.label)}</strong>
     <div class="muted">${esc(t('kind.' + ep.kind))}</div>` +
     (epRoute(ep) ? `<div class="muted">${esc(t('ep.route', {route: epRoute(ep)}))}</div>` : '') +
@@ -2656,6 +2768,7 @@ function setUC(j, opts={}){
     if (asTree && opts.pick !== false) go('flow'); else if (scene === 'file') go('pac');
     const u = UCS[j];
     dtitle.textContent = t('detail.usecase');
+    refreshDetail = null;
     const order = new Map();
     u.hops.forEach(h=>{ if(pos[h.i] && !order.has(h.i)) order.set(h.i, order.size+1); });
     const st = ucStatus(u);
@@ -2678,6 +2791,7 @@ function setUC(j, opts={}){
       (u.rules.length ? `<h3>${esc(t('detail.rules'))}</h3><div class="sym muted">${esc(u.rules.join(', '))}</div>` : '');
   } else if (selected < 0){
     dtitle.textContent = t('detail.title');
+    refreshDetail = null;
     dbody.innerHTML = `<div class="empty">${esc(t('detail.empty_short'))}</div>`;
   }
   render();
@@ -2687,6 +2801,7 @@ function exportStatus(){
   const eff = {};
   UCS.forEach(u=>{ if (stOverrides[u.name]) eff[u.name] = stOverrides[u.name]; });
   dtitle.textContent = t('export.title');
+  refreshDetail = null;
   dbody.innerHTML = `<p style="font-size:.78rem">${esc(t('export.body', {n: Object.keys(eff).length}))}</p>
     <textarea readonly style="width:100%;height:220px;background:var(--panel-2);color:var(--ink);border:1px solid var(--line);border-radius:8px;font-family:'IBM Plex Mono',monospace;font-size:.68rem;padding:8px">${esc(JSON.stringify(eff, null, 1))}</textarea>`;
   const ta = dbody.querySelector('textarea'); if (ta){ ta.focus(); ta.select(); }
@@ -2886,6 +3001,7 @@ if (mutedCats.length){
 }
 document.getElementById('tgtests').addEventListener('change', e=>{
   showMuted = e.target.checked; render(); fitScene();
+  if (refreshDetail) refreshDetail();
 });
 document.getElementById('tgstars').addEventListener('change', e=>{
   showStars = e.target.checked;

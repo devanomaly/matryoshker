@@ -159,6 +159,52 @@ def test_an_inherited_route_starts_at_what_it_runs(run):
     assert links[0] == ['3|Desk.create', ['1|Job.run', '3|Desk.close']]
 
 
+def test_a_box_that_was_only_mentioned_is_a_leaf_until_something_calls_it(run):
+    """a mentions b and calls c. Nothing of b runs because of a; once c calls b, it does."""
+    graph = """({links: id => ({a: [{to: 'b', n: 1, leaf: true}, {to: 'c', n: 1}], b: [{to: 'd', n: 1}], c: %s})[id] || []})"""
+    tree = '(g => { const t = spanTree(g, "a"); return [t.ids, [...t.parent], hiddenLinks(g, t).map(h => h.from + h.to)]; })(%s)'
+    ids, parent, left = run(tree % (graph % '[]'))
+    assert (ids, left) == (['a', 'b', 'c'], [])
+    ids, parent, left = run(tree % (graph % "[{to: 'b', n: 1}]"))
+    assert sorted(ids) == ['a', 'b', 'c', 'd'] and len(ids) == 4
+    assert dict(parent)['b'] == 'c' and dict(parent)['d'] == 'b'
+    assert left == ['ab']
+
+
+KINDS = """(start => { const files = [file('web/views.py', [], ['close', 'open']),
+    file('core/loan.py', [['Loan', ['__init__', 'settle']], ['Base', ['settle']], ['Other', ['settle']]], ['tariff', 'audit', 'fine'])];
+  const index = indexCalls(files, {
+    0: {n: [], x: [['close', 1, 'Loan', 3], ['close', 1, 'audit', 4, {k: 'ref'}], ['open', 1, 'Loan.settle', 9]]},
+    1: {n: [['Loan', 'tariff', 2], ['Loan.__init__', 'fine', 5], ['Loan.settle', 'tariff', 8], ['audit', 'fine', 30],
+            ['Loan.settle', 'Base.settle', 9, {on: ['Loan']}], ['Loan.settle', 'Other.settle', 9, {on: ['Child']}]], x: []}});
+  const graph = symbolGraph(files, symbolLinks(index, () => true), start.dir || 'out', start);
+  const tree = spanTree(graph, graph.root);
+  return tree.ids.map(id => [id, (tree.kids.get(id) || []).map(l => l.to)]); })(%s)"""
+
+
+def test_a_class_that_was_called_runs_its_constructor_and_nothing_else(run):
+    tree = dict(run(KINDS % "{i: 0, symbol: 'close'}"))
+    assert tree['1|Loan'] == ['1|Loan.__init__']
+    assert tree['1|Loan.__init__'] == ['1|fine']
+    assert '1|Loan.settle' not in tree and '1|tariff' not in tree
+
+
+def test_a_mentioned_function_does_not_open_what_it_calls(run):
+    tree = dict(run(KINDS % "{i: 0, symbol: 'close'}"))
+    assert tree['0|close'] == ['1|Loan', '1|audit'] and tree['1|audit'] == []
+
+
+def test_who_uses_a_constructor_are_the_callers_of_its_class(run):
+    tree = dict(run(KINDS % "{i: 1, symbol: 'Loan.__init__', dir: 'in'}"))
+    assert tree['1|Loan.__init__'] == ['1|Loan'] and tree['1|Loan'] == ['0|close']
+
+
+def test_super_follows_the_class_the_tree_is_about(run):
+    both = ['1|tariff', '1|Base.settle', '1|Other.settle']
+    assert dict(run(KINDS % "{i: 1, symbol: 'Loan.settle'}"))['1|Loan.settle'] == both
+    assert dict(run(KINDS % "{i: 1, symbol: 'Loan.settle', cls: 'Loan'}"))['1|Loan.settle'] == both[:2]
+
+
 def test_a_usecase_with_frames_is_its_own_tree(run):
     graph = '''(u => { const g = usecaseGraph(u), tree = spanTree(g, g.root);
       return [tree.ids, tree.ids.slice(1).map(id => g.step(id).s), hiddenLinks(g, tree).length]; })'''

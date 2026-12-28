@@ -172,6 +172,25 @@ def test_injected_html_keeps_the_charset_declaration(
     assert 'Â·' not in out_path.read_text(encoding='utf-8')
 
 
+def test_nothing_in_the_data_can_end_or_swallow_the_script(tmp_path, repo_root, viewer_template):
+    """`<!--<script>` in a route would make a browser read the rest of the page as data."""
+    nasty = '/a/<!--<script>/</script>/<pk>/'
+    data_path, extra_path = tmp_path / 'data.json', tmp_path / 'extra.json'
+    data_path.write_text(json.dumps({'meta': {'nfiles': 1}, 'files': [{'p': 'a.py'}]}),
+                         encoding='utf-8')
+    extra_path.write_text(json.dumps({'nfiles': 1, 'calls': {}, 'entry_points': [
+        {'label': nasty}]}), encoding='utf-8')
+    out_path = tmp_path / 'map.html'
+    done = run_pipeline_script(repo_root, 'inject.py', [
+        '--template', viewer_template, '--data', str(data_path), '--extra', str(extra_path),
+        '--out', str(out_path)])
+    assert done.returncode == 0, done.stderr
+    html = out_path.read_text(encoding='utf-8')
+    payload = html.split('<script type="application/json" id="data">', 1)[1].split('</script>')[0]
+    assert '<' not in payload
+    assert json.loads(payload)['entry_points'][0]['label'] == nasty
+
+
 def test_last_script_of_injected_html_is_valid_javascript(
         tmp_path, repo_root, golden_dir, config_dir, example_usecases, viewer_template):
     """The template's second <script> (the viewer app) must still be syntactically
