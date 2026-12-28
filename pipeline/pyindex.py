@@ -1293,9 +1293,12 @@ class PyIndex:
         if entity.kind == 'module':
             return self._member(entity.path, attr) or entity.with_rest(attr)
         if entity.kind == 'super':
-            found = list(self.super_targets(entity.path, entity.name, attr))
-            return Entity('method', *found[0], attr) if len(found) == 1 \
-                else entity.with_rest(attr)
+            # one method, whatever the object: a mixin's `super()` may reach it in one class
+            # that uses the mixin and leave the project in another
+            found = self.super_targets(entity.path, entity.name, attr)
+            sure = len(found) == 1 and len(next(iter(found.values()))) == \
+                1 + len(self.descendants(entity.path, entity.name))
+            return Entity('method', *next(iter(found)), attr) if sure else entity.with_rest(attr)
         if entity.kind in ('class', 'instance'):
             owner = self.find_method(entity.path, entity.name, attr)
             if owner is not None:

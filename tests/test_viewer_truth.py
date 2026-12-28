@@ -356,6 +356,20 @@ class More(Base):
     def other(self): return good()
 def go(): return More().list()
 '''},
+    'super() of a mixin leaves the project for this class and not for another': {'base.py': '''
+from tools import bad, good
+class Mix:
+    def copy(self):
+        good()
+        return super().copy()
+class Fake:
+    def copy(self): return bad()
+class Other(Mix, Fake): pass
+''', 'app.py': '''
+from base import Mix
+class Real(Mix, dict): pass
+def go(): return Real().copy()
+'''},
     'an object nobody declared': {'base.py': BASE, 'app.py': SUB + '''
 def use(thing): return thing.list()
 def go(): return use(Sub())

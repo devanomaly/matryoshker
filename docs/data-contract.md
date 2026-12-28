@@ -1145,7 +1145,7 @@ on the object the caller itself runs on, so the class of that object decides whi
 runs: `true` through `self` or `cls`, `"super"` when one of them goes through `super()` or a
 base class that is named and given `self`; `on` names the classes of the object for which
 the call leads there. On an edge with `self` they are classes of the caller's own object,
-listed when other classes make the call lead somewhere else. On any other edge they are the
+listed when other classes make the call lead somewhere else, or out of the map. On any other edge they are the
 classes of the object the method was called on, listed when one of them is not the class
 that declares it. `k` and `via` together say that what ran was the attribute and not the
 symbol: `target.__name__.upper()` names `target` and runs `str.upper`, and `tool.run()`
@@ -1953,8 +1953,9 @@ it holds for.
 Where the class is not really known, the tree draws what the code says without one: a
 `self.go()` leads to the `go` of the class that declares the caller, or nowhere when that
 class has none (a mixin), and a `super()` with several targets keeps them all. That is the
-case of a tree of a whole file, where each method is read on its own class, and of a
-`super()` none of whose edges is for the class at hand.
+case of a tree of a whole file, where each method is read on its own class, and of one opened
+at a method, which may belong to a mixin. An entry point says its class, and so does a call
+on an object: there, a `super()` none of whose edges is for that class leaves the map.
 
 The Esc order does not depend on the Flow source and stays: search results → selected
 symbol → Symbols/Flow scene → entry point or tree root → selected file → active use-case →
@@ -2135,7 +2136,9 @@ and keeps the scene and the selection. The choice is not persisted.
   tree carries that class from call to call. A method that runs on an object of another class
   than its own says so (`tree.object`), and is another box: the same code goes elsewhere
   there. In the tree of a whole file nothing says what the objects are, so each of its methods
-  is one box and the alternatives of a `super()` are all drawn; read backwards, a symbol has all its callers. Files of a muted
+  is one box and the alternatives of a `super()` are all drawn, as they are from a method that
+  was picked, which may belong to a mixin; read backwards, a symbol has all its callers.
+  Files of a muted
   category and, in Context, hidden folders stay out.
 - A use-case with `frames` (7.4) is drawn as they are declared, handovers dashed and named.
   Without them its hops go level by level (5.1).
