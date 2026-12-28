@@ -189,6 +189,7 @@
   #results button.on{box-shadow:inset 3px 0 0 var(--accent);}
   #results .p{display:block; color:var(--ink-3); font-size:.64rem;}
   #results .k{color:var(--ink-3); margin-right:6px;}
+  #results button.note{cursor:default; color:var(--ink-2);}
 
   /* ---------- detail panel ---------- */
   #detail .body{padding:10px 14px 30px; font-size:.8rem;}
@@ -345,60 +346,98 @@ function relations(index, i, sym){
   for (const e of index.into[i]) if (within(e[2], sym)) callers.push(item(e[0], e[1], e[2], e[3], e[4]));
   return {calls, callers};
 }
-// `super()` leads to a different class depending on what the object is, and its edges say
-// for which ones (`on`). When one of them is the class the tree is about, the others are
-// not what runs.
-function onReceiver(edges, cls){
-  const site = e => e[0] + ':' + (e.length > 4 ? e[3] : e[2]), extra = e => e[e.length - 1];
-  const settled = new Set(edges.filter(e => (extra(e).on || []).includes(cls)).map(site));
-  return edges.filter(e => !extra(e).on || !settled.has(site(e)) || extra(e).on.includes(cls));
+// The class of the object a symbol runs on when nothing says more: the one that declares
+// it. A function runs on none.
+const classOf = (index, i, sym) => sym.includes('.') ? sym.split('.')[0] : index.classes[i].has(sym) ? sym : null;
+// A call made on the object the caller itself runs on (`self`) leads to a different method
+// depending on the class of that object, and its edges say for which classes (`on`). The
+// ones for `cls` are what runs. The alternatives of a `super()` are all kept when none of
+// them is for `cls`, or when `cls` is only a guess (`known` false). `edges` are
+// [caller, file, symbol, line, extra], the ones inside the file and the ones that leave it
+// together: one call can have a target on each side.
+function onReceiver(edges, cls, known = true){
+  const own = e => e[4].self && e[4].on, site = e => e[0] + ':' + e[3] + ':' + e[2].split('.').pop();
+  const settled = new Set(edges.filter(e => own(e) && known && e[4].on.includes(cls)).map(site));
+  return edges.filter(e => !own(e) || e[4].on.includes(cls) || (e[4].self === 'super' && !settled.has(site(e))));
 }
-// What runs in a file from some of its symbols, following the calls inside it, and the
-// edges that leave it. A symbol the tree was opened at stands for all it holds; a class
-// that was merely called runs its constructor, not every method. A mention (`ref`) is no
-// call: it is kept apart and nothing is followed through it. `starts` null means the whole
-// file; `body` adds what a class says outside its methods.
+// What runs in a file from some of its symbols when they run on an object of class `cls`,
+// following the calls inside it, and the edges that leave it, each with the class its
+// target runs on as a sixth item. A symbol the tree was opened at stands for all it holds; a
+// class that was merely called runs its constructor, not every method. A call on the same
+// object keeps the class; one on another object starts from the class it was made on (`on`
+// of an edge without `self`), else from the one that declares the method. A mention (`ref`)
+// is no call: it is kept apart and nothing is followed through it. `starts` null means the
+// whole file: nothing says what the objects are, so each method is read on its own class;
+// `body` adds what a class says outside its methods.
 const CONSTRUCTORS = ['__new__', '__init__', '__post_init__', 'constructor'];
 function reach(index, i, starts, body, isRoot, cls){
-  const out = {n: onReceiver(index.out[i].n, cls), x: onReceiver(index.out[i].x, cls)};
-  const leaves = edges => ({calls: edges.filter(e => e[4].k !== 'ref'), refs: edges.filter(e => e[4].k === 'ref')});
-  if (!starts) return Object.assign({seen: null}, leaves(out.x));
-  const runs = new Map(starts.map(sym => [sym, isRoot])), queue = [...starts];
-  const covers = (name, sym) => runs.get(sym) ? within(name, sym)
-    : index.classes[i].has(sym) ? CONSTRUCTORS.some(c => name === sym + '.' + c) : name === sym;
-  const follow = from => { for (const e of out.n) if (e[3].k !== 'ref' && !runs.has(e[1]) && from(e[0])){ runs.set(e[1], false); queue.push(e[1]); } };
-  if (body) follow(name => name === body);
-  while (queue.length){ const sym = queue.shift(); follow(name => covers(name, sym)); }
-  return Object.assign({seen: [...runs.keys()]},
-    leaves(out.x.filter(e => e[0] === body || [...runs.keys()].some(sym => covers(e[0], sym)))));
+  const all = index.out[i].n.map(e => [e[0], i, e[1], e[2], e[3]]).concat(index.out[i].x);
+  const states = new Map(), queue = [], calls = [], refs = [], sent = new Set();
+  const open = (sym, on, root) => {
+    on = classOf(index, i, sym) === null ? null : on || classOf(index, i, sym);
+    if (!states.has(sym + '@' + on)){ states.set(sym + '@' + on, [sym, on]); queue.push({sym, on, root}); }
+  };
+  const step = (edges, on, inside) => {
+    for (const e of onReceiver(edges, on, inside)){
+      const there = classOf(index, e[1], e[2]);
+      for (const to of e[4].self ? [on] : e[4].on && e[4].on.length ? e[4].on : [there]){
+        const key = e[0] + '>' + e[1] + ':' + e[2] + '@' + to;
+        if (e[1] === i){ if (inside && e[4].k !== 'ref') open(e[2], to, false); }
+        else if (!sent.has(key)){ sent.add(key); (e[4].k === 'ref' ? refs : calls).push([...e, there === null ? null : to || there]); }
+      }
+    }
+  };
+  if (!starts){
+    for (const name of new Set(all.map(e => e[0]))) step(all.filter(e => e[0] === name), classOf(index, i, name), false);
+    return {seen: null, states: null, calls, refs};
+  }
+  for (const sym of starts) open(sym, cls, isRoot);
+  if (body) step(all.filter(e => e[0] === body), cls, true);
+  while (queue.length){
+    const at = queue.shift();
+    const covers = name => at.root ? within(name, at.sym)
+      : index.classes[i].has(at.sym) ? CONSTRUCTORS.some(c => name === at.sym + '.' + c) : name === at.sym;
+    step(all.filter(e => covers(e[0])), at.on, true);
+  }
+  return {seen: [...new Set([...states.values()].map(s => s[0]))], states: [...states.values()], calls, refs};
 }
 // Call tree from one symbol. A box is a file with the symbols it was reached through from
 // the box above, so a file called from two places is there twice, but each of its symbols
-// is opened once, at the shortest distance from the root. Breadth first, so a deep branch
-// cannot take a symbol away from a shallow one. A file that is only mentioned is a leaf
-// (`ref`): nothing in it runs because of that. `extra` counts the files left out.
+// is opened once for each class of object it runs on, at the shortest distance from the
+// root. Breadth first, so a deep branch cannot take a symbol away from a shallow one. A file
+// that is only mentioned is a leaf (`ref`): nothing in it runs because of that. `on` pairs
+// each symbol of a box with that class, and `extra` counts the files left out.
 function buildCallTree(index, root, depth, maxKids){
-  const top = {fi: root.i, syms: root.starts || [], body: root.body, d: 0, kids: [], extra: 0, ref: false};
-  const opened = new Set(), key = (fi, sym) => fi + ':' + sym, whole = new Set(root.starts ? [] : [root.i]);
-  const isOpen = (fi, sym) => whole.has(fi) || opened.has(key(fi, sym));
+  const known = (fi, sym, cls) => classOf(index, fi, sym) === null ? null : cls || classOf(index, fi, sym);
+  const top = {fi: root.i, syms: root.starts || [], body: root.body, d: 0, kids: [], extra: 0, ref: false,
+               on: (root.starts || []).map(sym => [sym, known(root.i, sym, root.cls)])};
+  const opened = new Set(), key = (fi, sym, cls) => fi + ':' + sym + '@' + cls, whole = new Set(root.starts ? [] : [root.i]);
+  const isOpen = (fi, sym, cls) => whole.has(fi) || opened.has(key(fi, sym, cls));
   let level = [top];
   for (let d = 0; d < depth && level.length; d++){
     const next = [];
     for (const node of level){
       const isTop = node === top, targets = new Map(), mentions = new Map();
-      const add = (into, fi, sym) => { if (!isOpen(fi, sym)) (into.get(fi) || into.set(fi, new Set()).get(fi)).add(sym); };
-      const found = reach(index, node.fi, isTop && !root.starts ? null : node.syms, node.body, isTop, root.cls);
-      for (const sym of found.seen || []) opened.add(key(node.fi, sym));
-      if (isTop) for (const [fi, sym] of root.more || []) add(targets, fi, sym);
-      for (const e of found.calls) add(targets, e[1], e[2]);
-      for (const e of found.refs) if (e[1] !== node.fi && !targets.has(e[1])) add(mentions, e[1], e[2]);
+      const add = (into, fi, sym, cls) => {
+        if (!isOpen(fi, sym, cls)) (into.get(fi) || into.set(fi, new Map()).get(fi)).set(sym + '@' + cls, [sym, cls]);
+      };
+      // one walk for each class of object the symbols of the box run on
+      const classes = new Map(isTop && node.body ? [[root.cls, []]] : []);
+      for (const [sym, cls] of node.on) (classes.get(cls) || classes.set(cls, []).get(cls)).push(sym);
+      const found = isTop && !root.starts ? [reach(index, node.fi, null, node.body, true, root.cls)]
+        : [...classes].map(([cls, syms]) => reach(index, node.fi, syms, isTop && cls === root.cls ? node.body : undefined, isTop, cls));
+      for (const one of found) for (const [sym, cls] of one.states || []) opened.add(key(node.fi, sym, cls));
+      if (isTop) for (const [fi, sym] of root.more || []) add(targets, fi, sym, known(fi, sym, root.cls));
+      for (const one of found) for (const e of one.calls) add(targets, e[1], e[2], e[5]);
+      for (const one of found) for (const e of one.refs) if (e[1] !== node.fi && !targets.has(e[1])) add(mentions, e[1], e[2], e[5]);
       const all = [...targets].map(t => [...t, false]).concat([...mentions].map(t => [...t, true]));
       node.extra = Math.max(0, all.length - maxKids);
-      for (const [fi, syms, ref] of all.slice(0, maxKids)){
-        const kid = {fi, syms: [...syms], d: d + 1, kids: [], extra: 0, ref};
+      for (const [fi, reached, ref] of all.slice(0, maxKids)){
+        const on = [...reached.values()];
+        const kid = {fi, syms: [...new Set(on.map(o => o[0]))], d: d + 1, kids: [], extra: 0, ref, on};
         node.kids.push(kid);
         if (ref) continue;
-        for (const sym of syms) opened.add(key(fi, sym));
+        for (const [sym, cls] of on) opened.add(key(fi, sym, cls));
         next.push(kid);
       }
     }
@@ -425,18 +464,21 @@ const fold = s => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase
 const wordsOf = s => s.replace(/([a-z0-9])([A-Z])/g, '$1 $2').replace(/([A-Z])([A-Z][a-z])/g, '$1 $2')
   .split(/[^\p{L}\p{N}]+/u).filter(Boolean).map(fold);
 const SEARCH_KINDS = ['ep', 'uc', 'class', 'function', 'file', 'method'];
-function searchEntries(files, eps, ucs, isMuted){
+// `outside` lists the addresses that code outside the map answers. They are no result of
+// their own (`out`): they only keep their place in the order the framework tries routes.
+function searchEntries(files, eps, ucs, isMuted, outside){
   const out = [];
   const add = (k, label, names, i, more) => out.push(Object.assign(
     {k, label, i, names: names.map(fold), words: names.flatMap(wordsOf),
      path: i == null ? '' : fold(files[i].p), muted: i != null && isMuted(i), sym: null}, more));
+  // [place in the resolver, address, verbs, rule]; a parser that gives no order leaves it open
+  const routed = ([at, route, verbs, rx]) => ({at, verbs, ...routePattern(route, rx)});
   eps.forEach((ep, j) => {
-    // [place in the resolver, address, verbs]; a parser that gives no order leaves it open
-    const routes = (ep.routes || [ep.route].concat(ep.also || []).filter(Boolean).map(r => [null, r, null]))
-      .map(([at, route, verbs]) => ({at, verbs, ...routePattern(route)}));
+    const routes = (ep.routes || [ep.route].concat(ep.also || []).filter(Boolean).map(r => [null, r, null])).map(routed);
     add('ep', ep.label, [ep.label].concat([ep.route].concat(ep.also || []).filter(Boolean), ep.symbol ? [ep.symbol, ep.symbol.split('.').pop()] : []),
         ep.i, {j, routes});
   });
+  if (outside && outside.length) add('out', '', [], null, {routes: outside.map(routed)});
   ucs.forEach((u, j) => add('uc', u.name, [u.name, u.actor || ''].filter(Boolean),
                             u.hops.length ? u.hops[0].i : null, {j, muted: false}));
   files.forEach((f, i) => {
@@ -465,8 +507,13 @@ function tokenScore(entry, token){
 // address, `parts` its segments, and `words` says how many segments are literal text.
 // `<pk>` and `{id}` take one segment, `<int:pk>` digits only, `<path:rest>` any number of
 // them, `(en|pt)` one of the two, and `<[0-9]+>` is the regular expression it shows.
+// When the text does not say what the route accepts, the parser adds the rule: `rx` is the
+// regular expression the address must match from end to end, after its first slash and as
+// it was typed, or null when the rule could not be written down (given as "").
 const CONVERTERS = {int: '[0-9]+', slug: '[-\\w]+', uuid: '[0-9a-f-]{36}', path: '.+'};
-function routePattern(route){
+function routePattern(route, rule){
+  let rx;
+  if (rule != null) try { rx = rule ? new RegExp(`^(?:${rule})$`) : null; } catch { rx = null; }
   const literal = text => fold(text).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const slot = inside => {
     const named = /^(?:(\w+):)?\w+$/.exec(inside);
@@ -487,51 +534,69 @@ function routePattern(route){
   }
   close();
   parts.pop();
-  return {address: parts.join('/'), parts, words, whole: new RegExp(`^/*${parts.join('/')}/*$`, 'i')};
+  // two routes are the same one when they show the same text and follow the same rule
+  return {address: parts.join('/') + (rule == null ? '' : '\n' + rule), text: route, rx, parts, words,
+          whole: new RegExp(`^/*${parts.join('/')}/*$`, 'i')};
 }
-// 0 the whole address, 1 the address is the beginning of the route, -1 neither
-function routeScore(pattern, query){
-  if (pattern.parts.length && pattern.whole.test(query)) return 0;
+// Whether a route takes a complete address: true, false, or null when only its text says
+// so and its own rule is not known. `typed` is the address before any folding. A missing
+// slash at the end is forgiven, as it is for a route read by its text.
+function routeTakes(pattern, query, typed){
+  if (!pattern.rx) return pattern.parts.length > 0 && pattern.whole.test(query) && (pattern.rx === null ? null : true);
+  const path = typed.replace(/^\//, '');
+  return pattern.rx.test(path) || (!path.endsWith('/') && pattern.rx.test(path + '/'));
+}
+// 0 the whole address, 1 the address is the beginning of the route, -1 neither. With the
+// address as it was typed, a route that has a rule of its own takes what the rule takes.
+function routeScore(pattern, query, typed){
+  if (typed == null || !pattern.rx ? pattern.parts.length && pattern.whole.test(query) : routeTakes(pattern, query, typed)) return 0;
   const want = query.split('/').filter(Boolean), have = pattern.parts;
   if (!want.length || want.length > have.length) return -1;
   for (let n = 0; n < want.length; n++){
     const last = n === want.length - 1 && !query.endsWith('/');
     if (!(new RegExp(`^(?:${have[n]})$`, 'i').test(want[n]) || (last && have[n].startsWith(want[n])))) return -1;
   }
-  return 1;
+  // every segment fits the text and the rule still refuses: a complete address, not a start
+  return typed != null && pattern.rx && want.length === have.length && query.endsWith('/') ? -1 : 1;
 }
-// The address that answers a complete one: the first the framework would try, else the one
-// with more literal text. Returns null when nothing takes the address.
-function routeThatAnswers(entries, query){
+// What answers a complete address: the first route that takes it, in the order the
+// framework tries them, else the one with more literal text. {route, entry, unsure}, where
+// `unsure` says that the route may take it or not; null when nothing does. A route of code
+// outside the map answers like any other: its entry is of kind `out`.
+function routeThatAnswers(entries, query, typed = query){
   let best = null;
   const rank = r => [r.at == null ? Infinity : r.at, -r.words];
   for (const e of entries) for (const r of e.routes || []){
-    if (routeScore(r, query) !== 0) continue;
-    const a = rank(r), b = best && rank(best);
-    if (!best || a[0] < b[0] || (a[0] === b[0] && a[1] < b[1])) best = r;
+    const takes = routeTakes(r, query, typed);
+    if (takes === false) continue;
+    const a = rank(r), b = best && rank(best.route);
+    if (!best || a[0] < b[0] || (a[0] === b[0] && a[1] < b[1])) best = {route: r, entry: e, unsure: takes === null};
   }
-  return best && best.address;
+  return best;
 }
 // Every entry matching ALL the words of the query, best first. Muted files (tests) lose
 // to an equally good match elsewhere, and only to that.
+// An address that code outside the map answers, or one whose first taker is not certain,
+// puts a line that says so (`note`) before the results: it opens nothing.
 function rankSearch(entries, raw){
-  let q = fold(raw.trim());
-  const verb = /^(get|post|put|patch|delete)\s+(?=\/|https?:)/.exec(q);
+  let q = raw.trim();
+  const verb = /^(get|post|put|patch|delete)\s+(?=\/|https?:)/i.exec(q);
   if (verb) q = q.slice(verb[0].length);
-  q = q.replace(/^https?:\/\/[^/]+/, '').replace(/[?#].*$/, '');
-  const tokens = q.split(/\s+/).filter(Boolean), hits = [];
+  q = q.replace(/^https?:\/\/[^/]+/i, '').replace(/[?#].*$/, '');
+  const typed = q.split(/\s+/).filter(Boolean), tokens = typed.map(fold), hits = [];
   if (!tokens.length) return hits;
-  const answers = new Map(tokens.filter(x => x.includes('/')).map(x => [x, routeThatAnswers(entries, x)]));
+  const answers = tokens.map((x, n) => x.includes('/') ? routeThatAnswers(entries, x, typed[n]) : null);
   entries.forEach((e, order) => {
+    if (e.k === 'out') return;
     let score = 0, verbs = null;
-    for (const token of tokens){
+    for (const [n, token] of tokens.entries()){
       let s = tokenScore(e, token);
       if (token.includes('/') && e.routes){
         for (const route of e.routes){
-          let r = routeScore(route, token);
+          let r = routeScore(route, token, typed[n]);
           if (r < 0) continue;
           // a route the framework never gets to for this address comes after the one it does
-          if (r === 0 && route.address !== answers.get(token)) r = 0.5;
+          if (r === 0 && route.address !== (answers[n] && answers[n].route.address)) r = 0.5;
           if (r === 0) verbs = (verbs || []).concat(route.verbs || []);
           s = s < 0 ? r : Math.min(s, r);
         }
@@ -540,13 +605,15 @@ function rankSearch(entries, raw){
       score += s;
     }
     // the verbs are the ones of the route that matched; a view with none answers for itself
-    if (verb && !(e.k === 'ep' && (verbs && verbs.length ? verbs.map(fold) : e.words).includes(verb[1])))
+    if (verb && !(e.k === 'ep' && (verbs && verbs.length ? verbs.map(fold) : e.words).includes(verb[1].toLowerCase())))
       score += verbs && !verbs.length ? 0.25 : 1;
     hits.push({e, score: score + (e.muted ? 1.5 : 0), order});
   });
   hits.sort((a, b) => a.score - b.score || SEARCH_KINDS.indexOf(a.e.k) - SEARCH_KINDS.indexOf(b.e.k)
                       || a.e.label.length - b.e.label.length || a.order - b.order);
-  return hits.map(h => h.e);
+  const notes = answers.filter(a => a && (a.unsure || a.entry.k === 'out')).map(a => (
+    {k: 'note', why: a.unsure ? 'unsure' : 'outside', label: a.route.text, of: a.entry.label || a.route.text, i: null, sym: null}));
+  return notes.concat(hits.map(h => h.e));
 }
 // --- end graph core ---
 const GRAPH = indexCalls(F, CALLS);
@@ -568,6 +635,8 @@ const UI_STRINGS = {
     'search.kind.ep': 'entry point',
     'search.kind.uc': 'use-case',
     'search.more': '+{n} more — keep typing to narrow it down',
+    'search.outside': '{route} is answered by code outside this map',
+    'search.unsure': '{label} may answer this address first: its pattern could not be read',
     'toggle.stars': 'stars',
     'panel.entry_points': 'Entry points',
     'kind.http': 'HTTP',
@@ -693,6 +762,8 @@ const UI_STRINGS = {
     'search.kind.ep': 'ponto de entrada',
     'search.kind.uc': 'use-case',
     'search.more': '+{n} — continue digitando para afunilar',
+    'search.outside': '{route} é respondido por código fora deste mapa',
+    'search.unsure': '{label} pode responder a este endereço antes: o padrão não pôde ser lido',
     'toggle.stars': 'estrelas',
     'panel.entry_points': 'Pontos de entrada',
     'kind.http': 'HTTP',
@@ -1415,7 +1486,12 @@ function callTreeSvg(root){
     const syms = n.syms.concat(n.body || []);
     const more = syms.length > 1 ? ' +' + (syms.length - 1) : '';
     const sub = syms.length ? clip(syms[0], SUBCAP - more.length) + more : '';
-    s += `<g data-i="${n.fi}" style="cursor:pointer"><title>${esc(f.p)}${syms.length ? '\n' + esc(syms.join('\n')) : ''}${n.ref ? '\n(' + esc(t('detail.ref')) + ')' : ''}</title>
+    // a method that runs here on an object of another class than its own says which
+    const said = syms.map(sym => {
+      const on = n.on.filter(o => o[0] === sym && o[1] && o[1] !== classOf(GRAPH, n.fi, sym)).map(o => o[1]);
+      return sym + (on.length ? ' · ' + t('detail.on', {names: on.join(', ')}) : '');
+    });
+    s += `<g data-i="${n.fi}" style="cursor:pointer"><title>${esc(f.p)}${syms.length ? '\n' + esc(said.join('\n')) : ''}${n.ref ? '\n(' + esc(t('detail.ref')) + ')' : ''}</title>
       <rect class="flownode" x="${n.x}" y="${n.y}" width="${NODEW}" height="${NODEH}" rx="8" style="stroke:${CATCOLOR(f.g)}"/>
       <text class="flowt1" x="${n.x+10}" y="${n.y+(sub ? 16 : 23)}">${esc(clip(baseName(f.p), CAP))}</text>` +
       (sub ? `<text class="flowt2" x="${n.x+10}" y="${n.y+30}">${esc(sub)}</text>` : '') + `</g>`;
@@ -1858,7 +1934,7 @@ function relRow(r){
   const name = r.s === '<module>' ? t('detail.module_level') : r.s;
   const notes = (r.k === 'ref' ? [t('detail.ref')] : []).concat(
     r.via.length ? [t('detail.via', {names: r.via.join(', ')})] : [],
-    r.on.length ? [t('detail.on', {names: r.on.join(', ')})] : []);
+    r.on.length ? [t('detail.on', {names: r.on.slice(0, 4).join(', ') + (r.on.length > 4 ? ' +' + (r.on.length - 4) : '')})] : []);
   const where = r.i === fileFocus
     ? `<a class="symlink" data-selsym="${esc(r.s)}">${esc(name)}</a>`
     : `<a class="symlink" data-opensym="${r.i}" data-sym="${esc(r.s)}">${esc(name)}</a> <span class="muted">${esc(t('detail.in'))}</span> <a class="filelink" data-openfile="${r.i}">${esc(baseName(F[r.i].p))}</a>`;
@@ -2154,7 +2230,7 @@ document.getElementById('starlist').addEventListener('click', e=>{
 // Ranked by rankSearch() (graph core). The index is built on the first use.
 const SEARCH_SHOWN = 40;
 let searchCache = null, searchAt = -1;
-function searchIndex(){ return searchCache || (searchCache = searchEntries(F, ENTRY_POINTS, UCS, i=>isMutedCat(F[i].g))); }
+function searchIndex(){ return searchCache || (searchCache = searchEntries(F, ENTRY_POINTS, UCS, i=>isMutedCat(F[i].g), DATA.outside_routes)); }
 input.addEventListener('input', ()=>{
   const q = input.value.trim();
   searchHits = new Set();
@@ -2163,8 +2239,9 @@ input.addEventListener('input', ()=>{
   const hits = rankSearch(searchIndex(), q);
   hits.forEach(h=>{ if (h.i != null && h.k !== 'uc' && pos[h.i]) searchHits.add(h.i); });
   const rest = hits.length - SEARCH_SHOWN;
-  results.innerHTML = hits.slice(0, SEARCH_SHOWN).map((h,z)=>
-    `<button data-z="${z}"><span class="k">${esc(t('search.kind.' + h.k))}</span>${esc(h.label)}` +
+  results.innerHTML = hits.slice(0, SEARCH_SHOWN).map((h,z)=> h.k === 'note'
+    ? `<button data-z="${z}" class="note"><span class="k">!</span>${esc(t('search.' + h.why, {route: h.label, label: h.of}))}</button>`
+    : `<button data-z="${z}"><span class="k">${esc(t('search.kind.' + h.k))}</span>${esc(h.label)}` +
     (h.k === 'uc' ? '' : `<span class="p">${esc(F[h.i].p)}</span>`) + `</button>`).join('') +
     (rest > 0 ? `<button disabled>${esc(t('search.more', {n: rest}))}</button>` : '') ||
     `<button disabled><span class="k">—</span>${esc(t('search.none'))}</button>`;
@@ -2187,6 +2264,7 @@ input.addEventListener('keydown', e=>{
   else if (e.key === 'Enter' && searchAt >= 0){ e.preventDefault(); openHit(results._hits[searchAt]); }
 });
 function openHit(h){
+  if (h.k === 'note') return;        // it says where the address goes; choosing is left to the reader
   results.style.display = 'none';
   if (h.k === 'uc'){ setUC(h.j); return; }
   if (h.k === 'ep'){ pickEntryPoint(h.j); go('flow'); return; }

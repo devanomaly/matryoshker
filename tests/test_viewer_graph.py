@@ -182,13 +182,162 @@ def test_super_leads_where_it_leads_for_the_class_that_was_mounted(run):
     """D(B, C): `B.work` calls super().go(), which is C.go for a D and A.go for a B."""
     files = [['d', [['D', []]], []], ['b', [['B', ['work']]], []], ['a', [['A', ['go']]], []],
              ['c', [['C', ['go']]], []]]
-    calls = {'1': {'n': [], 'x': [['B.work', 2, 'A.go', 3, {'on': ['B']}],
-                                  ['B.work', 3, 'C.go', 3, {'on': ['D']}]]}}
+    calls = {'1': {'n': [], 'x': [['B.work', 2, 'A.go', 3, {'self': 'super', 'on': ['B']}],
+                                  ['B.work', 3, 'C.go', 3, {'self': 'super', 'on': ['D']}]]}}
     root = {'i': 0, 'symbol': 'D.work', 'via': 'B.work', 'runs': [[1, 'B.work']]}
     assert tree(run, files, calls, root) == [
         'd', [], [['b', ['B.work'], [['c', ['C.go']]]]]]
     assert tree(run, files, calls, {'i': 1, 'symbol': 'B.work'}) == [
         'b', ['B.work'], [['a', ['A.go']]]]
+
+
+# One file holds A, B and the marker `bad`; C, D and `good` are each elsewhere.
+DIAMOND = [['base', [['A', ['go']], ['B', ['work']]], []], ['c', [['C', ['go']]], []],
+           ['d', [['D', []]], []], ['tools', [], ['bad', 'good']]]
+DIAMOND_CALLS = {'0': {'n': [['B.work', 'A.go', 5, {'self': 'super', 'on': ['B']}]],
+                       'x': [['B.work', 1, 'C.go', 5, {'self': 'super', 'on': ['D']}],
+                             ['A.go', 3, 'bad', 2]]},
+                 '1': {'n': [], 'x': [['C.go', 3, 'good', 2]]}}
+
+
+def test_one_call_has_one_answer_inside_the_file_or_outside_it(run):
+    """`super().go()` of B: A.go is in the file of B and C.go is not. A D runs C.go only."""
+    mounted = {'i': 2, 'symbol': 'D.work', 'via': 'B.work', 'runs': [[0, 'B.work'], [1, 'C.go']]}
+    assert tree(run, DIAMOND, DIAMOND_CALLS, mounted) == ['d', [], [
+        ['base', ['B.work']], ['c', ['C.go'], [['tools', ['good']]]]]]
+    assert tree(run, DIAMOND, DIAMOND_CALLS, {'i': 0, 'symbol': 'B.work'}) == [
+        'base', ['B.work'], [['tools', ['bad']]]]
+    # the other way round: the answer for the class at hand is the one inside the file
+    calls = {'0': {'n': [['B.work', 'A.go', 5, {'self': 'super', 'on': ['D']}]],
+                   'x': [['B.work', 1, 'C.go', 5, {'self': 'super', 'on': ['B']}],
+                         ['A.go', 3, 'bad', 2]]}, '1': DIAMOND_CALLS['1']}
+    assert tree(run, DIAMOND, calls, mounted) == ['d', [], [
+        ['base', ['B.work'], [['tools', ['bad']]]], ['c', ['C.go'], [['tools', ['good']]]]]]
+    assert tree(run, DIAMOND, calls, {'i': 0, 'symbol': 'B.work'}) == [
+        'base', ['B.work'], [['c', ['C.go'], [['tools', ['good']]]]]]
+
+
+# Base.list calls self.helper(), which calls self.go(); Sub has its own go. `peer` holds
+# another object, a Base whatever the class of the caller.
+HOOKS = [['base', [['Base', ['list', 'helper', 'go', 'peer']]], []], ['sub', [['Sub', ['go', 'show']]], []],
+         ['tools', [], ['bad', 'good']], ['views', [], ['view', 'both']]]
+HOOK_CALLS = {'0': {'n': [['Base.list', 'Base.helper', 3, {'self': True}],
+                          ['Base.helper', 'Base.go', 5, {'self': True, 'on': ['Base']}]],
+                    'x': [['Base.helper', 1, 'Sub.go', 5, {'self': True, 'on': ['Sub']}],
+                          ['Base.go', 2, 'bad', 7]]},
+              '1': {'n': [], 'x': [['Sub.go', 2, 'good', 3],
+                                   ['Sub.show', 0, 'Base.list', 5, {'self': True}]]},
+              '3': {'n': [], 'x': [['view', 0, 'Base.list', 2, {'on': ['Sub']}],
+                                   ['view', 1, 'Sub', 2, {'via': ['list']}],
+                                   ['both', 0, 'Base.list', 4, {'on': ['Sub', 'Base']}]]}}
+ON_A_SUB = [['sub', ['Sub.go'], [['tools', ['good']]]]]
+
+
+@pytest.mark.parametrize('root, below', [
+    # a route of Sub that Base declares
+    ({'i': 1, 'symbol': 'Sub.list', 'via': 'Base.list', 'runs': [[0, 'Base.list'], [1, 'Sub.go']]},
+     ['sub', ['Sub.go'], [['base', ['Base.list']], ['tools', ['good']]]]),
+    # a method of Sub that goes up to Base and comes back, two calls deep
+    ({'i': 1, 'symbol': 'Sub.show'}, ['sub', ['Sub.show'], [['base', ['Base.list'], ON_A_SUB]]]),
+    # an object that was built as a Sub
+    ({'i': 3, 'symbol': 'view'}, ['views', ['view'], [['base', ['Base.list'], ON_A_SUB], ['sub', ['Sub']]]]),
+    # the method itself: a Base, as far as anyone knows
+    ({'i': 0, 'symbol': 'Base.list'}, ['base', ['Base.list'], [['tools', ['bad']]]]),
+    # the same method on two objects: each class has its own answer
+    ({'i': 3, 'symbol': 'both'}, ['views', ['both'], [
+        ['base', ['Base.list'], [['sub', ['Sub.go'], [['tools', ['good']]]], ['tools', ['bad']]]]]]),
+])
+def test_a_call_on_self_runs_the_method_of_the_class_of_the_object(run, root, below):
+    assert tree(run, HOOKS, HOOK_CALLS, root) == below
+
+
+def test_another_object_keeps_its_own_class(run):
+    """Base.peer calls go() on an object that is a Base, also when `self` is a Sub."""
+    calls = dict(HOOK_CALLS, **{'0': {'n': [['Base.peer', 'Base.go', 9], *HOOK_CALLS['0']['n']],
+                                      'x': HOOK_CALLS['0']['x']},
+                                '1': {'n': [], 'x': [['Sub.go', 2, 'good', 3],
+                                                     ['Sub.show', 0, 'Base.peer', 5, {'self': True}]]}})
+    assert tree(run, HOOKS, calls, {'i': 1, 'symbol': 'Sub.show'}) == [
+        'sub', ['Sub.show'], [['base', ['Base.peer'], [['tools', ['bad']]]]]]
+    # one line that calls it on both: the edge says nothing of the object, and holds for all
+    calls['0'] = {'n': [['Base.helper', 'Base.go', 5]], 'x': HOOK_CALLS['0']['x']}
+    calls['1']['x'][1] = ['Sub.show', 0, 'Base.helper', 5, {'self': True}]
+    assert tree(run, HOOKS, calls, {'i': 1, 'symbol': 'Sub.show'}) == ['sub', ['Sub.show'], [
+        ['base', ['Base.helper'], [['sub', ['Sub.go'], [['tools', ['good']]]], ['tools', ['bad']]]]]]
+
+
+def test_a_class_that_no_edge_is_for_draws_what_it_drew_before(run):
+    """A mixin has no `go`: its own tree shows none for `self.go()`, and all for `super().go()`."""
+    files = [['mixin', [['Mixin', ['list']]], []], ['one', [['One', ['go']]], []],
+             ['two', [['Two', ['go']]], []]]
+    for through, below in ((True, None), ('super', [['one', ['One.go']], ['two', ['Two.go']]])):
+        calls = {'0': {'n': [], 'x': [
+            ['Mixin.list', 1, 'One.go', 3, {'self': through, 'on': ['One']}],
+            ['Mixin.list', 2, 'Two.go', 3, {'self': through, 'on': ['Two']}]]}}
+        assert tree(run, files, calls, {'i': 0, 'symbol': 'Mixin.list'}) == [
+            'mixin', ['Mixin.list']] + ([below] if below else [])
+        # a class that uses the mixin has its answer either way
+        assert tree(run, files, calls, {'i': 2, 'symbol': 'Two.list', 'via': 'Mixin.list',
+                                        'runs': [[0, 'Mixin.list'], [2, 'Two.go']]}) == [
+            'two', ['Two.go'], [['mixin', ['Mixin.list']]]]
+
+
+def test_the_whole_file_knows_no_object_and_draws_what_it_drew_before(run):
+    """`self.go()` as the class that declares it, `super().go()` with all its alternatives."""
+    assert tree(run, HOOKS, HOOK_CALLS, {'i': 0, 'symbol': None}) == ['base', [], [['tools', ['bad']]]]
+    assert tree(run, DIAMOND, DIAMOND_CALLS, {'i': 0, 'symbol': None}) == [
+        'base', [], [['c', ['C.go'], [['tools', ['good']]]], ['tools', ['bad']]]]
+
+
+def test_a_constructor_runs_on_the_class_that_was_built(run):
+    """Sub() runs Sub.__init__, which hands over to Base.__init__, which calls self.setup()."""
+    files = [['views', [], ['view']], ['base', [['Base', ['__init__', 'setup']]], []],
+             ['sub', [['Sub', ['__init__', 'setup']]], []], ['tools', [], ['bad', 'good']]]
+    calls = {'0': {'n': [], 'x': [['view', 2, 'Sub', 2]]},
+             '1': {'n': [['Base.__init__', 'Base.setup', 3, {'self': True, 'on': ['Base']}]],
+                   'x': [['Base.__init__', 2, 'Sub.setup', 3, {'self': True, 'on': ['Sub']}],
+                         ['Base.setup', 3, 'bad', 5]]},
+             '2': {'n': [], 'x': [['Sub.__init__', 1, 'Base.__init__', 3, {'self': True}],
+                                  ['Sub.setup', 3, 'good', 5]]}}
+    assert tree(run, files, calls, {'i': 0, 'symbol': 'view'}) == ['views', ['view'], [
+        ['sub', ['Sub'], [['base', ['Base.__init__'], [['sub', ['Sub.setup'], [['tools', ['good']]]]]]]]]]
+
+
+def test_a_method_is_opened_once_for_each_class_it_runs_on(run):
+    """A Sub two calls away does not hide the Base that `both` reaches later, nor the reverse."""
+    top = run("""(() => { const files = %s.map(([p, c, f]) => ({p, c: c.map(([n, m]) => [n, 1, 9, m]), f: f.map(n => [n, 1, 2])}));
+      const index = indexCalls(files, %s);
+      const boxes = [], walk = n => { boxes.push([n.fi, n.on]); n.kids.forEach(walk); };
+      walk(buildCallTree(index, entryStarts(index, {i: 3, symbol: 'both'}), 6, 8));
+      return boxes; })()""" % (json.dumps(HOOKS), json.dumps(HOOK_CALLS)))
+    assert top[1] == [0, [['Base.list', 'Sub'], ['Base.list', 'Base']]]
+    assert [0, [['Base.list', 'Base']]] not in top[2:]
+
+
+def test_a_mention_through_self_is_a_leaf_for_its_class_only(run):
+    files = [['base', [['Base', ['list']]], []], ['sub', [['Sub', ['go']]], []],
+             ['other', [['Other', ['go']]], []]]
+    calls = {'0': {'n': [], 'x': [
+        ['Base.list', 1, 'Sub.go', 3, {'k': 'ref', 'self': True, 'on': ['Sub']}],
+        ['Base.list', 2, 'Other.go', 3, {'k': 'ref', 'self': True, 'on': ['Other']}]]}}
+    root = {'i': 1, 'symbol': 'Sub.list', 'via': 'Base.list', 'runs': [[0, 'Base.list']]}
+    assert tree(run, files, calls, root) == ['sub', [], [['base', ['Base.list'], [['sub?', ['Sub.go']]]]]]
+
+
+def test_called_by_names_every_parent_the_trees_show(run):
+    """Whatever a tree draws under a box is an edge that `Called by` of the symbol lists."""
+    missing = run("""(() => { const files = %s.map(([p, c, f]) => ({p, c: c.map(([n, m]) => [n, 1, 9, m]), f: f.map(n => [n, 1, 2])}));
+      const index = indexCalls(files, %s), missing = [];
+      const roots = [{i: 1, symbol: 'Sub.show'}, {i: 3, symbol: 'view'}, {i: 3, symbol: 'both'}, {i: 0, symbol: 'Base.list'}];
+      for (const root of roots) (function walk(n){
+        for (const kid of n.kids){
+          for (const [sym, cls] of kid.on)
+            if (!relations(index, kid.fi, sym).callers.some(c => c.i === n.fi && (!c.on.length || c.on.includes(cls))))
+              missing.push([root.symbol, files[kid.fi].p, sym, cls]);
+          walk(kid);
+        } })(buildCallTree(index, entryStarts(index, root), 6, 8));
+      return missing; })()""" % (json.dumps(HOOKS), json.dumps(HOOK_CALLS)))
+    assert missing == []
 
 
 def test_routes_a_view_inherits_have_their_own_trees(run):
@@ -265,6 +414,99 @@ def test_an_address_opens_what_answers_it(run, query, first):
 ])
 def test_what_a_route_takes(run, route, address, score):
     assert run(f'routeScore(routePattern({json.dumps(route)}), {json.dumps(address)})') == score
+
+
+# Routes whose text does not say what they take carry the rule as a fourth item: a regular
+# expression for the address after its first slash, or "" when it could not be written.
+DIGITS = ['digits', [[0, '/obj/<pk>/', ['GET'], r'obj/(\d+)/']]]
+BYNAME = ['byname', [[1, '/obj/<slug:name>/', ['GET']]]]
+
+
+def found(run, routes, query, outside=None):
+    """The labels the search lists for an address; a line that opens nothing is [why, text]."""
+    entries = [{'label': name, 'kind': 'http', 'i': 0, 'symbol': name, 'route': routes[0][1],
+                'routes': routes} for name, routes in routes]
+    return run(f"""rankSearch(searchEntries(FILES, {json.dumps(entries)}, [], i => false,
+                   {json.dumps(outside)}), {json.dumps(query)})
+                   .filter(e => e.k === 'ep' || e.k === 'note').map(e => e.k === 'note' ? [e.why, e.label] : e.label)""")
+
+
+@pytest.mark.parametrize('query, listed', [
+    ('/obj/42/', ['digits', 'byname']),             # both take it: the first in the order answers
+    ('/obj/foo/', ['byname']),                      # the rule of `digits` refuses it
+    ('/obj/42', ['digits', 'byname']), ('GET /obj/foo', ['byname', 'digits']),
+    ('https://shop.example/obj/foo/?page=2', ['byname']),
+    ('/ob', ['digits', 'byname']), ('/obj/4x', ['byname', 'digits']),   # still being typed
+])
+def test_a_route_takes_only_what_its_rule_takes(run, query, listed):
+    assert found(run, [DIGITS, BYNAME], query) == listed
+
+
+@pytest.mark.parametrize('routes, query, listed', [
+    # the text of two routes is the same and their rules are not
+    ([['digits', [[0, '/obj/<pk>/', [], r'obj/[0-9]+/']]], ['letters', [[1, '/obj/<pk>/', [], 'obj/[a-z]+/']]]],
+     '/obj/foo/', ['letters']),
+    # a rule is read as it is written: this one wants a capital
+    ([['upper', [[0, '/Obj/<pk>/', [], r'Obj/(\d+)/']]], BYNAME], '/obj/42/', ['byname']),
+    ([['upper', [[0, '/Obj/<pk>/', [], r'Obj/(\d+)/']]], BYNAME], '/Obj/42/', ['upper', 'byname']),
+    # the rule takes more than the text shows: a part that may be absent
+    ([['archive', [[0, '/archive/', [], r'archive(/\d+)?/']]], ['pages', [[1, '/<path:rest>', []]]]],
+     '/archive/2024/', ['archive', 'pages']),
+    ([['archive', [[0, '/archive/', [], r'archive(/\d+)?/']]], ['pages', [[1, '/<path:rest>', []]]]],
+     '/archive/may/', ['pages']),
+    # the same address under two methods, both with the rule
+    ([['read', [[0, '/obj/<pk>/', ['GET'], r'obj/(\d+)/']]], ['write', [[1, '/obj/<pk>/', ['POST'], r'obj/(\d+)/']]]],
+     'POST /obj/7/', ['write', 'read']),
+])
+def test_the_rule_decides_and_not_the_text(run, routes, query, listed):
+    assert found(run, routes, query) == listed
+
+
+@pytest.mark.parametrize('rule', ['', r'obj/(?P<pk>\d+)/', 'obj/(', None])
+def test_a_rule_that_cannot_be_read_is_said_and_not_guessed(run, rule):
+    """ "" is a rule the parser could not write; one this page cannot compile is no better."""
+    first = ['odd', [[0, '/obj/<pk>/', []] + ([] if rule is None else [rule])]]
+    listed = found(run, [first, BYNAME], '/obj/foo/')
+    if rule is None:                                # no rule at all: the text is the rule
+        assert listed == ['odd', 'byname']
+    else:
+        assert listed == [['unsure', '/obj/<pk>/'], 'odd', 'byname']
+    # an address its text does not fit is not its business, and one still typed says nothing
+    assert found(run, [first, BYNAME], '/other/') == []
+    assert found(run, [first, BYNAME], '/ob') == ['odd', 'byname']
+
+
+@pytest.mark.parametrize('outside, query, listed', [
+    ([[0, '/same/', []]], '/same/', [['outside', '/same/'], 'hidden']),
+    ([[2, '/same/', []]], '/same/', ['hidden']),                  # the project is asked first
+    ([[0, '/same/', []]], '/sam', ['hidden']),                    # still being typed
+    ([[0, '/same/<pk>/', [], r'same/(\d+)/']], '/same/', ['hidden']),
+    ([[0, '/<path:rest>', [], '']], '/same/', [['unsure', '/<path:rest>'], 'hidden']),
+    ([[0, '/away/', []]], '/away/', [['outside', '/away/']]),     # nothing of the map answers
+    ([], '/same/', ['hidden']), (None, '/same/', ['hidden']),
+])
+def test_an_address_answered_outside_the_map_opens_nothing_silently(run, outside, query, listed):
+    assert found(run, [['hidden', [[1, '/same/', ['GET']]]]], query, outside) == listed
+
+
+def test_a_line_that_says_where_an_address_goes_is_no_result(run):
+    """It has no file and no entry behind it, so nothing can be opened or filtered by it."""
+    entries = [{'label': 'hidden', 'kind': 'http', 'i': 0, 'symbol': 'hidden', 'routes': [[1, '/same/', []]]}]
+    hits = run(f"""rankSearch(searchEntries(FILES, {json.dumps(entries)}, UCS, i => false, [[0, '/same/', []]]), '/same/')
+                   .map(e => [e.k, e.i, e.j === undefined ? null : e.j, e.sym])""")
+    assert hits == [['note', None, None, None], ['ep', 0, 0, None]]
+    assert run("searchEntries(FILES, EPS, UCS, i => false, [[0, '/same/', []]]).filter(e => e.k === 'out').length") == 1
+    assert run("names('same')") == [] and run("names('/api/books/')")[0] == 'GET /api/books/'
+
+
+@pytest.mark.parametrize('rule, address, score', [
+    (r'a/(\d+)/', '/a/7/', 0), (r'a/(\d+)/', '/a/7', 0), (r'a/(\d+)/', '/a/x/', -1),
+    (r'a/(\d+)/', '/a/x', 1), (r'a/(\d+)/', '/a', 1), (r'a/(\d+)/', '/A/7/', -1),
+    (r'a/(\d+)', '/a/7/', -1), ('', '/a/x/', 0), ('', '/b/', -1),
+])
+def test_what_a_route_with_a_rule_takes(run, rule, address, score):
+    assert run(f"routeScore(routePattern('/a/<pk>/', {json.dumps(rule)}), fold({json.dumps(address)}), "
+               f'{json.dumps(address)})') == score
 
 
 def test_the_ranking_never_drops_a_match(run):

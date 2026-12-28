@@ -57,6 +57,11 @@ All notable changes to this project are documented in this file.
 - **The call tree of an entry point starts at its method.** Two actions of the same view no
   longer draw the same tree. A name that is only mentioned is a leaf on a dashed line and is
   not followed as a call. It opens at a readable size.
+- **A call tree follows the class of the object.** Where the code of a base class says
+  `self.go()`, the tree of a subclass draws the `go` of that subclass and not the other one
+  as well, at any depth, and *Called by* names the classes each call holds for. A pasted
+  address opens the first route that really takes it, and the search says so when that
+  route is outside the map or cannot be read.
 
 ### Fixed
 

@@ -1139,9 +1139,15 @@ what keeps that click from being a dead end.
 `extra`, present only when it says something: `k: "ref"` marks a symbol that is named and
 not called there (a class passed as an argument, listed in an attribute); `via` lists what
 was called through it when the edge leads to a class (`delay` on a task class whose base is
-a library's), to a function (`delay` on a task function) or to an inherited method; `on`
-names the classes for which a `super()` call leads there, when other classes make it lead
-somewhere else. `k` and `via` together say that what ran was the attribute and not the
+a library's), to a function (`delay` on a task function) or to an inherited method;
+`self` says that every call behind the edge is made
+on the object the caller itself runs on, so the class of that object decides which method
+runs: `true` through `self` or `cls`, `"super"` when one of them goes through `super()` or a
+base class that is named and given `self`; `on` names the classes of the object for which
+the call leads there. On an edge with `self` they are classes of the caller's own object,
+listed when other classes make the call lead somewhere else. On any other edge they are the
+classes of the object the method was called on, listed when one of them is not the class
+that declares it. `k` and `via` together say that what ran was the attribute and not the
 symbol: `target.__name__.upper()` names `target` and runs `str.upper`, and `tool.run()`
 on a `tool: Tool` whose subclasses have a `run` of their own names `Tool` (8.2).
 
@@ -1229,11 +1235,17 @@ target. It also adds declarations the extractor does not see (a class under `if`
   Unlike `super()`, where the class of the object the tree is about settles it, nothing on
   the map says which object arrives there, so one edge per candidate would draw calls that
   do not happen. The same holds for an attribute a subclass sets again.
-- `super()` depends on the class of the object. With several possible targets there is one
-  edge for each, with the classes it holds for (`on`).
+- A call through `self`, `cls` or `super()` depends on the class of the object. With several
+  possible targets there is one edge for each, with the classes it holds for (`on`): for
+  `self.go()`, the `go` the class itself finds and the one of every class that inherits the
+  code and finds another. A class with no `go` of its own (a mixin) still gets the edges of
+  the classes that use it. All of them carry `self` (section 8). A property is not a target.
+- A method called on another object says the class of that object when it is not the one
+  that declares the method (`Sub().list()` with `list` declared in `Base`: `on: ["Sub"]`).
 - A caller is `Class.method`, a function, the class (for code in its body) or `<module>`.
   A nested function belongs to the one that contains it.
-- One edge per `(caller, target)`; `isinstance` and its like are not uses.
+- One edge per `(caller, target)`; `isinstance` and its like are not uses. An edge reached
+  both on the caller's own object and on another one says neither `self` nor `on`.
 - **A call on an attribute is a call of the attribute.** `target.__name__.upper()` leaves a
   mention of `target` (`k: "ref"`) with `via: ["__name__.upper"]`: it is listed under
   *Calls* and *Called by* as a mention, drawn dashed and not followed (13.4). The function
@@ -1646,6 +1658,8 @@ substituted by the viewer. Keys and texts:
 | `search.kind.ep` | `entry point` | `ponto de entrada` |
 | `search.kind.uc` | `use-case` | `use-case` |
 | `search.more` | `+{n} more — keep typing to narrow it down` | `+{n} — continue digitando para afunilar` |
+| `search.outside` | `{route} is answered by code outside this map` | `{route} é respondido por código fora deste mapa` |
+| `search.unsure` | `{label} may answer this address first: its pattern could not be read` | `{label} pode responder a este endereço antes: o padrão não pôde ser lido` |
 | `toggle.stars` | `stars` | `estrelas` |
 | `panel.entry_points` | `Entry points` | `Pontos de entrada` |
 | `kind.http` | `HTTP` | `HTTP` |
@@ -1845,10 +1859,26 @@ arrive at, three levels deep. Breadth first: each symbol is opened once, at its 
 distance. A box is a file with the symbols the box above reached in it as its second line, so
 a file two others call through different symbols is there twice. A class that is called runs
 its constructor, not all its methods. A mention (`k: "ref"`) is not a call: it is a leaf on a
-dashed line, after the calls, and nothing is followed through it. Of a `super()` with
-several targets, only the ones for the class at the root are followed, when it is one of
-them. At most 8 children per node, the rest as `+N`. It opens at a size that can be read, with the root on screen, even when
+dashed line, after the calls, and nothing is followed through it. At most 8 children per node, the rest as `+N`. It opens at a size that can be read, with the root on screen, even when
 the far branches then need a pan; a tree that fits is fitted.
+
+**Every method in the tree runs on an object of some class.** At the root it is the class of
+the symbol: the mounted class for an inherited route, the class itself for one of its
+methods. A call on the same object (`self`, section 8) keeps that class, however deep, and
+of its edges only the ones that hold for it (`on`) are followed, the edges inside the file
+and the ones that leave it being one set. A `Sub` therefore runs `Sub.go` where the code of
+`Base` says `self.go()`, and not `Base.go` as well. A call on another object starts again
+from the class it was made on (`on` of an edge without `self`), else from the class that
+declares the method; a class that is called runs its constructor as itself. A method is
+opened once for each class it runs on, and the tooltip of its box names that class when it
+is not its own (`detail.on`). *Called by* (13.7) lists the same edges, each with the classes
+it holds for.
+
+Where the class is not really known, the tree draws what the code says without one: a
+`self.go()` leads to the `go` of the class that declares the caller, or nowhere when that
+class has none (a mixin), and a `super()` with several targets keeps them all. That is the
+case of a tree of a whole file, where each method is read on its own class, and of a
+`super()` none of whose edges is for the class at hand.
 
 The Esc order does not depend on the Flow source and stays: search results → selected
 symbol → Symbols/Flow scene → entry point or tree root → selected file → active use-case →
@@ -1970,11 +2000,22 @@ entirely from the embedded object; the pipeline computes nothing for it.
   such as `12` matches `<pk>` (`<int:pk>` takes digits only). First comes the route the
   framework would answer with, by `routes` (6.1); without that order, the one with more
   literal text. A leading HTTP method picks among the entries of that route.
+- A route with a rule of its own (the fourth item of `routes`) takes a complete address only
+  when the rule does: the address after its first slash, as it was typed, case included,
+  has to match the regular expression from end to end. A missing final slash is forgiven. A
+  route whose rule refuses the address is not listed for it; while the address is still
+  being typed, the text of the route decides as before.
+- When the first route to take an address is one of `outside_routes` (addresses answered by
+  code outside the map, same items as `routes`), the list starts with a line saying so
+  (`search.outside`); when it is a route whose rule is `""` or cannot be compiled, with a
+  line saying that it may answer first (`search.unsure`). That line is selected, and Enter
+  on it opens nothing: the reader picks an entry below it. Both keys may be absent.
 - The list shows a limited number of results and always says how many it left out
   (`search.more`). Arrow keys move, Enter opens.
 - *Calls* and *Called by* of a symbol list both internal and cross-file edges, each a link
   to the other end; an edge whose other end is in a hidden category is counted
-  (`detail.hidden`), and listed as soon as its category is shown. A class answers for its methods. In the Symbols scene the callers in
+  (`detail.hidden`), and listed as soon as its category is shown. An edge that holds for
+  some classes of the object only names up to four of them (`detail.on`), the rest as `+N`. A class answers for its methods. In the Symbols scene the callers in
   other files are drawn on the left as the callees are on the right.
 
 ---
