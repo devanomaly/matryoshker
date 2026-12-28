@@ -11,7 +11,8 @@ All notable changes to this project are documented in this file.
   the way out. It needs Python and git, no Node and no extraction. `.pre-commit-hooks.yaml`
   and `action.yml` make it one line in another repository. Opt-in on top of it: `--seal`
   fingerprints the code each verified use-case cites, and a later change to that code fails
-  the check until someone re-reads it. Data contract, section 10.7.
+  the check until someone re-reads it; `--require-lock` makes that mandatory. Data contract,
+  section 10.7.
 - **Search finds routes and use-cases**, ranks exact names first, finds a route from a
   pasted URL and always says how many results it left out. The entry points panel gains a
   filter, and the routes of one view are folded under it.
@@ -23,19 +24,29 @@ All notable changes to this project are documented in this file.
 - **Python calls and imports are read from the syntax tree** (`pipeline/pyindex.py`).
   Imports inside functions, names re-exported by `__init__`, inherited methods and classes
   handed over as arguments (the usual way to dispatch a task) now make edges. *Called by*
-  lists callers from other files, and both ends of an edge always show it. Expect more
-  edges and different *Stars* on the same code.
+  lists callers from other files, and both ends of an edge always show it. The order of
+  assignments and the class of the object count, and the build says on stderr which names it
+  left without an edge because they may mean two things. Expect more edges and different
+  *Stars* on the same code.
+- **A citation means the path it says.** `old/views.py:run` used to fall back to any other
+  `views.py` when the file was gone; now it is dropped, and the reason names the other file.
+  When the cited file is missing, a file mentioned in the role no longer takes its place. A
+  bare file name still works. A registry that relied on it has to write the whole path, or
+  set `hop_path_prefixes`.
 - **The `django-drf` parser follows the whole url configuration** instead of matching two
   regular expressions: `include()`, routers under any name, function views, `@action`,
   nested and merged routers, real mount points from `ROOT_URLCONF`. It emits one entry per
-  method and route. `files` may be empty; `route_prefix` now applies only to files the
-  project does not mount. Expect more entry points.
+  method and route, in the order Django tries them, and leaves out (and names on stderr)
+  the ones Django never reaches. `files` may be empty; `route_prefix` now applies only to
+  files the project does not mount. Expect more entry points.
 - **The call tree of an entry point starts at its method.** Two actions of the same view no
-  longer draw the same tree. It opens at a readable size.
+  longer draw the same tree. A name that is only mentioned is a leaf on a dashed line and is
+  not followed as a call. It opens at a readable size.
 
 ### Fixed
 
 - A class declared under `if`, `try` or `with` at module level was missing from the map.
+- A name in the code containing `<!--<script>` stopped the map from opening.
 
 ## [1.5.0] - 2026-09-18
 

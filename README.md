@@ -174,7 +174,7 @@ registry:
 # .pre-commit-config.yaml
 repos:
   - repo: https://github.com/devanomaly/matryoshker
-    rev: <tag or commit>
+    rev: <commit SHA>
     hooks:
       - id: matryoshker-check        # reads docs/matryoshker/usecases.json by default
 ```
@@ -183,8 +183,11 @@ repos:
 # a GitHub Actions job
 steps:
   - uses: actions/checkout@v4
-  - uses: devanomaly/matryoshker@<tag or commit>
+  - uses: devanomaly/matryoshker@<commit SHA>
 ```
+
+Pin a commit you have read, not a branch: this code runs in your CI. Both read
+`docs/matryoshker/usecases.json` by default and take the same options.
 
 It fails when a hop, a frame or an entry point names a file or a symbol the code no longer
 has, whatever the status. Fixing the citation is one way out; marking the use-case
@@ -193,7 +196,8 @@ has, whatever the status. Fixing the citation is one way out; marking the use-ca
 That catches what was removed or renamed. To also catch code that *changed* under a verified
 use-case, run `python pipeline/check.py --seal` once and commit the
 `usecases.lock.json` it writes: from then on, editing a cited function fails the check until
-someone re-reads the use-case and seals it again. It is opt-in because it asks for that work
+someone re-reads the use-case and seals it again. With `--require-lock` (`require-lock: true`
+in the action), deleting that file fails too. It is opt-in because it asks for that work
 on every change. Neither one can tell whether the explanation is right.
 Reference: section 10.7 of the [data contract](docs/data-contract.md).
 

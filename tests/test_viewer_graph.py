@@ -72,21 +72,21 @@ def run(tmp_path_factory):
 
 
 def test_both_ends_of_a_call_show_it(run):
-    """Every edge listed under one symbol's calls is under the other's callers."""
-    lost = run('''(() => {
-      const syms = FILES.map(f => f.c.flatMap(c => [c[0], ...c[3].map(m => c[0] + '.' + m)])
-                                     .concat(f.f.map(x => x[0])));
-      const lost = [];
-      syms.forEach((list, i) => list.forEach(s => {
-        for (const c of relations(INDEX, i, s).calls)
-          if (!relations(INDEX, c.i, c.s).callers.some(b => b.i === i && b.s === c.own))
-            lost.push([i, s, c]);
-        for (const c of relations(INDEX, i, s).callers)
-          if (!relations(INDEX, c.i, c.s).calls.some(b => b.i === i && b.s === c.own))
-            lost.push([i, s, c]);
+    """Each edge of CALLS, once under the caller's calls and once under the callee's callers."""
+    edges = [[0, 'BookView.list', 2, 'BaseView.list'],
+             [0, 'BookView.borrow', 1, 'LoanService.open'],
+             [1, 'LoanService.open', 1, 'LoanService._check'],
+             [1, 'LoanService._check', 3, 'Mailer.send'],
+             [4, 'LoanServiceTest.test_open', 1, 'LoanService.open']]
+    said = run('''(() => {
+      const from = [], to = [];
+      FILES.forEach((f, i) => f.c.flatMap(c => c[3].map(m => c[0] + '.' + m)).concat(f.f.map(x => x[0])).forEach(s => {
+        for (const c of relations(INDEX, i, s).calls) from.push([i, s, c.i, c.s]);
+        for (const c of relations(INDEX, i, s).callers) to.push([c.i, c.s, i, s]);
       }));
-      return lost; })()''')
-    assert lost == []
+      return [from, to]; })()''')
+    assert sorted(said[0]) == sorted(edges)
+    assert sorted(said[1]) == sorted(edges)
 
 
 def test_callers_in_other_files_are_listed_with_what_the_edge_is(run):
@@ -113,8 +113,82 @@ TREE = '''(ep => { const walk = n => [FILES[n.fi].p, n.syms, n.kids.map(walk)];
 def test_two_methods_of_one_view_have_different_trees(run):
     assert run(TREE % 0) == ['api/views.py', ['BookView.list'],
                              [['core/base.py', ['BaseView.list'], []]]]
+    # `borrow` only mentions LoanService.open, so nothing is followed through it.
     assert run(TREE % 1) == ['api/views.py', ['BookView.borrow'], [
-        ['core/loans.py', ['LoanService.open'], [['core/mail.py', ['Mailer.send'], []]]]]]
+        ['core/loans.py', ['LoanService.open'], []]]]
+
+
+# A small project as {file: (classes, functions, edges out of it)}, edges as in `calls`.
+SMALL = """((files, calls, root, depth = 6) => {
+  const index = indexCalls(files.map(([p, c, f]) => ({p, c: c.map(([n, m]) => [n, 1, 9, m]), f: f.map(n => [n, 1, 2])})), calls);
+  const walk = n => [files[n.fi][0] + (n.ref ? '?' : ''), n.syms, ...(n.kids.length ? [n.kids.map(walk)] : [])];
+  return walk(buildCallTree(index, entryStarts(index, root), depth, 8)); })(%s)"""
+
+
+def tree(run, files, calls, root):
+    return run(SMALL % ', '.join(json.dumps(x) for x in (files, calls, root)))
+
+
+def test_a_function_that_calls_nothing_is_a_tree_of_one_box(run):
+    files = [['views', [], ['ping', 'wipe']], ['store', [], ['erase']]]
+    calls = {'0': {'n': [], 'x': [['wipe', 1, 'erase', 5]]}}
+    assert tree(run, files, calls, {'i': 0, 'symbol': 'ping'}) == ['views', ['ping']]
+    assert tree(run, files, calls, {'i': 0, 'symbol': 'wipe'}) == [
+        'views', ['wipe'], [['store', ['erase']]]]
+    # Only a symbol the file does not have falls back to the whole file.
+    assert tree(run, files, calls, {'i': 0, 'symbol': 'gone'}) == [
+        'views', [], [['store', ['erase']]]]
+
+
+def test_a_mention_is_a_leaf_and_a_call_of_the_same_file_is_not(run):
+    files = [['views', [], ['give', 'use']], ['store', [], ['erase', 'log']], ['disk', [], ['rm']]]
+    store = {'n': [], 'x': [['erase', 2, 'rm', 2]]}
+    mention = ['give', 1, 'erase', 3, {'k': 'ref'}]
+    assert tree(run, files, {'0': {'n': [], 'x': [mention]}, '1': store},
+                {'i': 0, 'symbol': 'give'}) == ['views', ['give'], [['store?', ['erase']]]]
+    # `give` mentions erase; `use`, called by it, calls erase.
+    calls = {'0': {'n': [['give', 'use', 2]], 'x': [mention, ['use', 1, 'erase', 9]]}, '1': store}
+    assert tree(run, files, calls, {'i': 0, 'symbol': 'give'}) == [
+        'views', ['give'], [['store', ['erase'], [['disk', ['rm']]]]]]
+    # A mention inside the file is not followed either.
+    calls = {'0': {'n': [['give', 'use', 2, {'k': 'ref'}]], 'x': [['use', 1, 'erase', 9]]}}
+    assert tree(run, files, calls, {'i': 0, 'symbol': 'give'}) == ['views', ['give']]
+
+
+def test_two_symbols_of_one_file_reached_apart_are_both_there(run):
+    files = [['endpoint', [], ['go']], ['first', [], ['a']], ['second', [], ['b']],
+             ['shared', [], ['f', 'g']], ['last', [], ['erase']]]
+    calls = {'0': {'n': [], 'x': [['go', 1, 'a', 1], ['go', 2, 'b', 2]]},
+             '1': {'n': [], 'x': [['a', 3, 'f', 1]]}, '2': {'n': [], 'x': [['b', 3, 'g', 1]]},
+             '3': {'n': [], 'x': [['g', 4, 'erase', 1]]}, '4': {'n': [], 'x': [['erase', 0, 'go', 1]]}}
+    assert tree(run, files, calls, {'i': 0, 'symbol': 'go'}) == ['endpoint', ['go'], [
+        ['first', ['a'], [['shared', ['f']]]],
+        ['second', ['b'], [['shared', ['g'], [['last', ['erase']]]]]]]]
+
+
+def test_building_an_object_does_not_run_its_methods(run):
+    files = [['views', [], ['go']], ['jobs', [['Job', ['__init__', 'wipe']]], []],
+             ['disk', [], ['rm', 'stat']]]
+    calls = {'0': {'n': [], 'x': [['go', 1, 'Job', 1]]},
+             '1': {'n': [], 'x': [['Job.__init__', 2, 'stat', 2], ['Job.wipe', 2, 'rm', 4]]}}
+    assert tree(run, files, calls, {'i': 0, 'symbol': 'go'}) == [
+        'views', ['go'], [['jobs', ['Job'], [['disk', ['stat']]]]]]
+    # Opened at the class itself, the tree is about everything it holds.
+    assert tree(run, files, calls, {'i': 1, 'symbol': 'Job'}) == [
+        'jobs', ['Job'], [['disk', ['stat', 'rm']]]]
+
+
+def test_super_leads_where_it_leads_for_the_class_that_was_mounted(run):
+    """D(B, C): `B.work` calls super().go(), which is C.go for a D and A.go for a B."""
+    files = [['d', [['D', []]], []], ['b', [['B', ['work']]], []], ['a', [['A', ['go']]], []],
+             ['c', [['C', ['go']]], []]]
+    calls = {'1': {'n': [], 'x': [['B.work', 2, 'A.go', 3, {'on': ['B']}],
+                                  ['B.work', 3, 'C.go', 3, {'on': ['D']}]]}}
+    root = {'i': 0, 'symbol': 'D.work', 'via': 'B.work', 'runs': [[1, 'B.work']]}
+    assert tree(run, files, calls, root) == [
+        'd', [], [['b', ['B.work'], [['c', ['C.go']]]]]]
+    assert tree(run, files, calls, {'i': 1, 'symbol': 'B.work'}) == [
+        'b', ['B.work'], [['a', ['A.go']]]]
 
 
 def test_routes_a_view_inherits_have_their_own_trees(run):
@@ -126,7 +200,7 @@ def test_routes_a_view_inherits_have_their_own_trees(run):
       const top = buildCallTree(index, entryStarts(index, {i: 0, symbol: 'Shelf.x', via: 'Base.x', ...runs}), 1, 8);
       return top.kids.map(k => [k.fi, k.syms]); })(%s)"""
     create = run(inherited % "{vi: 1, runs: [[1, 'Base.create'], [0, 'Shelf.on_save']]}")
-    assert create == [[1, ['Base.create']], [2, ['Row']], [3, ['Mail']]]
+    assert create == [[1, ['Base.create']], [3, ['Mail']], [2, ['Row']]]
     destroy = run(inherited % "{vi: 1, runs: [[1, 'Base.destroy']]}")
     assert destroy == [[1, ['Base.destroy']], [2, ['Row']]]
     assert run(inherited % "{via: 'ModelViewSet'}") == [[2, ['Row']]]
@@ -150,6 +224,47 @@ def test_a_tree_says_how_many_branches_it_left_out(run):
 ])
 def test_what_was_meant_comes_first(run, query, first):
     assert run(f'names({json.dumps(query)})')[0] == first
+
+
+# As the django-drf parser writes them: [place in the resolver, address, verbs].
+BOOKS = [('Books', [[0, '/api/books', []]]), ('Books.list', [[1, '/api/books/', ['GET']]]),
+         ('Books.create', [[2, '/api/books/', ['POST']]]),
+         ('Books.long_report', [[3, '/api/books/long_report/', ['GET']]]),
+         ('Books.retrieve', [[4, '/api/books/<pk>/', ['GET']],
+                             [9, '/v2/books/<int:pk>/', ['PUT']]]),
+         ('Books.late', [[5, '/api/books/late/', ['GET']]]),
+         ('Pages', [[20, '/<path:rest>', []]]),
+         ('Site.home', [[7, '/(en|pt)/home/', ['GET']]]),
+         ('Site.old', [[8, '/v<[0-9]+>/old/', ['GET']]])]
+
+
+@pytest.mark.parametrize('query, first', [
+    ('GET /api/books/long_report/', 'Books.long_report'),
+    ('/api/books/12/', 'Books.retrieve'),
+    ('GET /api/books/late/', 'Books.retrieve'),          # `late` is never reached: <pk> is first
+    ('GET /api/books/', 'Books.list'),
+    ('POST /api/books/', 'Books.create'),
+    ('PUT /v2/books/7/', 'Books.retrieve'),
+    ('GET /v2/books/seven/', 'Pages'),                   # <int:pk> takes digits only
+    ('/en/home/', 'Site.home'), ('/fr/home/', 'Pages'), ('/v3/old/', 'Site.old'),
+])
+def test_an_address_opens_what_answers_it(run, query, first):
+    entries = [{'label': name, 'kind': 'http', 'i': 0, 'symbol': name, 'route': routes[0][1],
+                'routes': routes} for name, routes in BOOKS]
+    found = run(f"""rankSearch(searchEntries(FILES, {json.dumps(entries)}, [], i => false),
+                    {json.dumps(query)}).filter(e => e.k === 'ep').map(e => e.label)""")
+    assert found[0] == first
+
+
+@pytest.mark.parametrize('route, address, score', [
+    ('/a/<pk>/', '/a/7', 0), ('/a/<int:pk>/', '/a/7/', 0), ('/a/<int:pk>/', '/a/x/', -1),
+    ('/a/<path:rest>', '/a/b/c', 0), ('/(en|pt)/a/', '/pt/a/', 0), ('/(en|pt)/a/', '/fr/a/', -1),
+    ('/v<[0-9]+>/a/', '/v2/a/', 0), ('/v<[0-9]+>/a/', '/vx/a/', -1), ('/v.1/a', '/vx1/a', -1),
+    ('/a/{id}/b', '/a/9/b/', 0), ('/a/<pk>/b/', '/a/7', 1), ('/a/books/', '/a/bo', 1),
+    ('/a/books/', '/a/bo/', -1), ('/a/', '/a/b/', -1), ('/x<[a-z>/', '/xb/', 0),
+])
+def test_what_a_route_takes(run, route, address, score):
+    assert run(f'routeScore(routePattern({json.dumps(route)}), {json.dumps(address)})') == score
 
 
 def test_the_ranking_never_drops_a_match(run):
