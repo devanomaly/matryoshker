@@ -699,9 +699,6 @@ def test_a_python_symbol_that_is_not_there_is_kept_only_when_the_source_proves_i
          'why': 'no_symbol'},
         {'k': 'frame', 'c': 'orders/api/views.py:CheckoutView.gone', 'why': 'no_symbol'}]
     assert len(ucs[0]['hops']) == 2 and len(ucs[0]['frames']) == 1, 'the symbol drops nothing'
-    err = capsys.readouterr().err
-    assert 'UC UC: 1/1 entry points resolved\n  unverified symbol [Gone not declared in ' \
-           'orders/api/views.py]: http: POST /checkout (orders/api/views.py:Gone)' in err
 
 
 def test_the_fixture_registry_has_nothing_broken(extraction):

@@ -1,23 +1,31 @@
 """usecases.py — loading, aliasing and citation resolution for the use-case registry.
 
-This module has no CLI. It is imported by prep_data.py and prep_extra.py so both
-read `data/<repo>/usecases.json` exactly the same way: same key aliases, same status
-aliases, same citation grammar and the same file finder. Fatal problems are raised as
+This module has no CLI. It is imported by prep_data.py, prep_extra.py and check.py so all
+three read `data/<repo>/usecases.json` exactly the same way: same key aliases, same status
+aliases, same citation grammar, the same file finder and one answer to what a citation
+resolves to (`resolve_use_case`). Fatal problems are raised as
 SystemExit('<flag>: <message>'), where <flag> is the CLI argument the caller passed
 (usually '--ucs'), so the message points at the right argument.
 
 Reference: docs/data-contract.md, sections 4 and 5.
 """
+import hashlib
+import json
 import re
 
 try:
     from _common import norm_path, read_json, warn
+    from pyindex import declaration, method_owners
 except ImportError:  # imported as part of the package: from pipeline.usecases import ...
     from pipeline._common import norm_path, read_json, warn
+    from pipeline.pyindex import declaration, method_owners
 
 # A citation: "file.ext" optionally followed by ":Symbol", ":method()", ":123" or
 # ":123-145". Used for hops and for entry points alike (data-contract 5.3).
 CITATION = re.compile(r'([\w/.\-]+\.\w+)\s*(?::\s*([\w.\-]+(?:\(\))?|\d+(?:-\d+)?))?')
+
+# A symbol that is a line reference (":120", ":120-145") instead of a name.
+LINE_REF = re.compile(r'^\d+(?:-\d+)?$')
 
 # Entry-point kind prefix, e.g. "http: ". The (?!//) keeps "http://host/x" from
 # being read as a kind prefix.
@@ -269,40 +277,77 @@ def parse_entry_point(raw, find_file, default_label=''):
             'symbol': symbol or None}, None
 
 
-def resolve_use_case(uc, find_file, report=None):
-    """Resolve the hops and the declared entry points of one use-case.
+def citations(uc):
+    """[(kind, citation)] of everything a use-case cites: hops, entry points, frames.
 
-    Returns {'name', 'hops', 'hop_raw', 'hops_dropped', 'entry_points', 'entry_point_raw',
-    'entry_points_dropped'}: `hop_raw` is parallel to `hops`, and `entry_point_raw` to
-    `entry_points`, so the caller can quote the original line when a symbol does not
-    check out, and the *_dropped lists hold (raw citation, reason) pairs. `report`, when given, is called with the result so
-    a caller can print the stderr block of data-contract 5.5.
+    The status of a frame does not take its citation out: only the whole use-case
+    marked `outdated` is excused, and that is for the caller to say.
     """
-    name = uc['name']
-    hops, hop_raw, hops_dropped = [], [], []
-    for raw in uc.get('hops', []):
-        hop, reason = parse_hop(raw, find_file)
-        if hop is None:
-            hops_dropped.append((raw, reason))
-            continue
-        hops.append(hop)
-        hop_raw.append(raw)
+    return [('hop', raw) for raw in uc['hops']] + \
+        [('entry', raw) for raw in uc['entry_points']] + \
+        [('frame', str(frame.get('hop') or '')) for frame in uc.get('frames') or []
+         if isinstance(frame, dict)]
 
-    entry_points, entry_point_raw, entry_points_dropped = [], [], []
-    for raw in uc.get('entry_points', []):
-        entry_point, reason = parse_entry_point(raw, find_file, name)
-        if entry_point is None:
-            entry_points_dropped.append((raw, reason))
-            continue
-        entry_points.append(entry_point)
-        entry_point_raw.append(raw)
 
-    result = {'name': name, 'hops': hops, 'hop_raw': hop_raw, 'hops_dropped': hops_dropped,
-              'entry_points': entry_points, 'entry_point_raw': entry_point_raw,
-              'entry_points_dropped': entry_points_dropped}
-    if report is not None:
-        report(result)
-    return result
+def resolve_use_case(uc, find_file, missing=None):
+    """What each citation of one use-case resolves to, in the order of `citations`.
+
+    The one place that says it, for the map, for --strict and for check.py. Each is
+    {'k': kind, 'c': the citation as written, 'found', 'why'}:
+
+      found  the parsed hop or entry point, or None when it names no file of the map
+      why    None when it holds: the whole file, or a symbol the file has. A Reason when
+             it is proved not to: no such file, no such symbol, a name that may be several.
+             A plain sentence when the symbol was only looked for where nothing is proved.
+
+    `missing(file index, symbol)` is what the caller knows about the code; a Python file
+    is answered by `missing_symbol` for all of them. A citation whose `why` is a Reason
+    has no target: nothing may be drawn from it as if it had one.
+    """
+    resolved = []
+    for kind, raw in citations(uc):
+        if kind == 'entry':
+            found, why = parse_entry_point(raw, find_file, uc['name'])
+        else:
+            found, why = parse_hop(raw, find_file)
+        symbol = found and (found['symbol'] if kind == 'entry' else found['s'])
+        if symbol and missing is not None:
+            why = missing(found['i'], symbol)
+        resolved.append({'k': kind, 'c': raw, 'found': found, 'why': why})
+    return resolved
+
+
+def missing_symbol(index, path, symbol, whole=None):
+    """Why a Python file the index parsed does not have a cited symbol, or None.
+
+    The name has to mean a class, a function or a method once the module has run
+    (pyindex.declaration). The answer is a proof, so it is a Reason. None as well when
+    this is not for the index to say: no index, a file it did not parse, a line reference.
+    """
+    if index is None or path not in index.modules or LINE_REF.match(symbol) \
+            or declaration(index, path, symbol, whole):
+        return None
+    owners = method_owners(index.modules[path], symbol)
+    if len(owners) > 1:
+        return Reason('ambiguous_symbol', f'{symbol} is a method of '
+                      f'{" and ".join(owners)} in {path}: write the class too')
+    return Reason('no_symbol', f'{symbol} not declared in {path}')
+
+
+# What a use-case says, as far as a map shows it.
+TOLD = ('name', 'status', 'actor', 'goal', 'rules', 'seam_crossing', 'hops', 'entry_points',
+        'frames')
+
+
+def told(uc):
+    """A digest of what the registry says of one use-case (`ucs[].sum`, data-contract 7.4).
+
+    Of the text alone, every citation in its order, whether or not it resolves: a map
+    whose digest is this one was built from this entry, whatever the code was then.
+    """
+    said = json.dumps([uc.get(key) or None for key in TOLD], ensure_ascii=False,
+                      sort_keys=True)
+    return hashlib.sha256(said.encode('utf-8')).hexdigest()[:16]
 
 
 def report_citations(name, kind, resolved, total, dropped, notes=(), extra=()):

@@ -136,7 +136,7 @@ class Module:
         self.classes, self.functions, self.values = {}, {}, {}
         self.imports, self.stars = {}, []       # name -> (module text, name | None)
         self.import_nodes = []                  # every import statement, at any depth
-        self.flow = Flow(tree)
+        self.flow, self._parents = Flow(tree), None
         for stmt in flat_body(tree.body):
             if isinstance(stmt, ast.ClassDef):
                 self.classes[stmt.name] = ClassInfo(stmt.name, stmt, self.flow)
@@ -163,6 +163,30 @@ class Module:
                 else ClassInfo(name, node, self.flow)
                 for node in self.declared(name)[0] if isinstance(node, ast.ClassDef)]
 
+    def method(self, owner, name):
+        """(bindings, statements) of `owner.name` once the module has run.
+
+        What the body of the class left, unless a later statement of the module wrote to
+        the attribute or deleted it (`del A.run`, `A.run = None`). Nothing when the name
+        of the class no longer means a class.
+        """
+        held = self.flow.final.get(f'{owner}.{name}', NOWHERE) \
+            if self.classes_named(owner) else NOWHERE
+        return held, behind(self.flow, name, held)[1]
+
+    def around(self, node):
+        """[(compound statement, the field of it that leads to `node`)], innermost first."""
+        if self._parents is None:
+            self._parents = {id(child): (parent, field) for parent in ast.walk(self.tree)
+                             for field, value in ast.iter_fields(parent)
+                             for child in (value if isinstance(value, list) else [value])
+                             if isinstance(child, ast.AST)}
+        path = []
+        while id(node) in self._parents:
+            node, field = self._parents[id(node)]
+            path.append((node, field))
+        return path
+
     def exports(self, name):
         """Whether `from module import *` brings `name`, going by `__all__` if it is literal."""
         listed = self.values.get('__all__', [])
@@ -175,10 +199,10 @@ def behind(flow, name, bindings):
     """(declarations, statements) a name still stands for, given the bindings it may have.
 
     A `def` or a `class` is a declaration. A statement that makes the value of the name
-    out of what the name held (`run = cache(run)`, `@run.setter`) keeps what was behind
-    it, and any other one hides it. With several bindings (the branches of an `if`) each
-    counts. `statements` lists every statement met on the way, the declarations among
-    them, and both are in source order.
+    out of what the name held (`run = cache(run)`, `@run.setter`, `A.run = cache(A.run)`)
+    keeps what was behind it, and any other one hides it. With several bindings (the
+    branches of an `if`) each counts. `statements` lists every statement met on the way,
+    the declarations among them, and both are in source order.
     """
     declared, statements, todo, seen = [], {}, list(bindings), set()
     while todo:
@@ -200,7 +224,7 @@ def behind(flow, name, bindings):
             continue
         for part in parts:
             for read in ast.walk(part):
-                if isinstance(read, ast.Name) and read.id == name:
+                if getattr(read, 'id', getattr(read, 'attr', None)) == name:
                     todo += flow.reads.get(id(read), ())
     if not declared:
         return [], []
@@ -208,14 +232,42 @@ def behind(flow, name, bindings):
     return sorted(declared, key=place), sorted(statements.values(), key=place)
 
 
+def covered(module, statements):
+    """The source behind a name, as [(first line, last line, indentation, branches)].
+
+    Each statement from its first decorator and, before it, the header of every `if`,
+    `try`, `except`, `with`, `match`, `case` and loop around it: what decides whether a
+    declaration is made is part of what was read. `branches` names the `else`, `except`
+    or `finally` it is under. A literal test decides nothing, since the branch it rules
+    out is not read. A `case` has no place of its own in the tree: it starts at its
+    pattern, indented under its `match`.
+    """
+    spans = set()
+    for node in statements:
+        around = [(outer, field) for outer, field in module.around(node)
+                  if isinstance(outer, (ast.stmt, ast.excepthandler, ast.match_case))
+                  and not isinstance(outer, FUNCTIONS + (ast.ClassDef,))
+                  and not (isinstance(outer, ast.If) and isinstance(outer.test, ast.Constant))]
+        for (outer, _), (above, _) in zip(around, around[1:] + [(None, None)]):
+            at = outer.pattern if isinstance(outer, ast.match_case) else outer
+            inside = outer.cases[0].pattern if isinstance(outer, ast.Match) else outer.body[0]
+            spans.add((at.lineno, max(at.lineno, inside.lineno - 1),
+                       (above if at is not outer else outer).col_offset, ()))
+        first = min([node.lineno] + [d.lineno for d in getattr(node, 'decorator_list', ())])
+        spans.add((first, node.end_lineno, node.col_offset,
+                   tuple(field for _, field in around if field != 'body')))
+    return sorted(spans)
+
+
 def declaration(index, path, symbol, whole=None):
-    """(file, qualified name, statements) of what a citation names, or None.
+    """(file, qualified name, what it covers) of what a citation names, or None.
 
     The name must still mean a class, a function or a method once its module has run
-    (`behind`), and `statements` is all that stands behind it. A bare name is looked for at
-    module level, then as a method of the one class that declares it. A method the class
-    does not declare is the one Python would run: the file and class that declare it, found
-    in `whole()`, the index of every file, when the one given holds this file alone.
+    (`behind`), and all that stands behind it is what it covers (`covered`). A bare name is
+    looked for at module level, then as a method of the one class that declares it. A
+    method the class does not declare, or no longer has, is the one Python would run: the
+    file and class that declare it, found in `whole()`, the index of every file, when the
+    one given holds this file alone. One that was given another value is none.
     """
     module = index.modules.get(path)
     if module is None:
@@ -224,29 +276,28 @@ def declaration(index, path, symbol, whole=None):
     if not owner:
         statements = module.declared(name)[1]
         if statements:
-            return path, name, statements
+            return path, name, covered(module, statements)
         owners = method_owners(module, name)
         if len(owners) != 1:
             return None
         owner = owners[0]
-    infos = module.classes_named(owner)
-    statements = [s for info in infos for s in info.live.get(name, ())]
-    if statements:
-        return path, f'{owner}.{name}', statements
-    if not infos or any(name in info.attrs for info in infos):
+    if not module.classes_named(owner):
         return None
-    index = whole() if whole is not None else index
-    found = index.find_method(path, owner, name)
-    info = index.class_info(*found) if found else None
-    if info is None or name not in info.live:
-        return None
-    return found[0], f'{found[1]}.{name}', info.live[name]
+    at = (path, owner)
+    while at is not None:
+        held, statements = index.modules[at[0]].method(at[1], name)
+        if statements:
+            return at[0], f'{at[1]}.{name}', covered(index.modules[at[0]], statements)
+        if any(not isinstance(binding.node, ast.Delete) for binding in held):
+            return None
+        index = whole() if whole is not None else index
+        at, whole = index.find_method(path, owner, name, after=at), None
+    return None
 
 
 def method_owners(module, name):
     """The classes of a module that declare a method of this name, in source order."""
-    return [owner for owner in module.classes
-            if any(name in info.live for info in module.classes_named(owner))]
+    return [owner for owner in module.classes if module.method(owner, name)[1]]
 
 
 def flat_body(body):
@@ -257,8 +308,11 @@ def flat_body(body):
     """
     for stmt in body:
         if isinstance(stmt, ast.If):
-            yield from flat_body(stmt.body)
-            yield from flat_body(stmt.orelse)
+            # a literal test rules one branch out
+            if not isinstance(stmt.test, ast.Constant) or stmt.test.value:
+                yield from flat_body(stmt.body)
+            if not isinstance(stmt.test, ast.Constant) or not stmt.test.value:
+                yield from flat_body(stmt.orelse)
         elif isinstance(stmt, ast.Try):
             yield from flat_body(stmt.body)
             for handler in stmt.handlers:
@@ -504,6 +558,9 @@ class Flow:
             if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) \
                     and node.func.id == 'super' and block.owner:
                 self.owners[id(node)] = block.owner
+            if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) \
+                    and f'{node.value.id}.{node.attr}' in env:
+                self.reads[id(node)] = env[f'{node.value.id}.{node.attr}']
             for child in ast.iter_child_nodes(node):
                 self._expression(child, block, env)
 
@@ -559,6 +616,12 @@ class Flow:
             self._target(stmt, target.value, None, block, env)
         else:
             self._expression(target, block, env)
+            if block.kind == 'module' and isinstance(target, ast.Attribute) \
+                    and isinstance(target.value, ast.Name) \
+                    and (value is not None or not isinstance(stmt, ast.AnnAssign)):
+                # `A.run = ...` and `del A.run`, kept under the name "A.run"
+                name = f'{target.value.id}.{target.attr}'
+                env[name] = self._values(stmt, name, block, value)
 
     # ------------------------------------------------------------ statements
 
@@ -590,13 +653,19 @@ class Flow:
                 block.deferred[key] = (node, own, dict(env), order, shadow)
             kind = 'declared' if block.kind == 'module' else 'opaque'
             env[stmt.name] = self._bind(stmt, stmt.name, block, kind, 'class')
+            if block.kind == 'module':
+                # "A.run" is what the body left, until the module writes to the attribute
+                for name in [n for n in env if n.startswith(stmt.name + '.')]:
+                    del env[name]
+                env.update({f'{stmt.name}.{name}': held
+                            for name, held in self.ends[id(stmt)].items()})
         elif isinstance(stmt, (ast.Import, ast.ImportFrom)):
             names, stars = {}, []
             bind_import(stmt, names, stars)
             for name, source in names.items():
                 env[name] = self._bind(stmt, name, block, 'import', source)
             for text in stars:
-                for name in list(env) + ['*']:
+                for name in [n for n in env if '.' not in n] + ['*']:
                     env[name] = self._bind(stmt, name, block, 'star', text,
                                            env.get(name, NOWHERE))
         elif isinstance(stmt, ast.Assign):
@@ -617,8 +686,11 @@ class Flow:
                 self._target(stmt, target, None, block, env)
         elif isinstance(stmt, ast.If):
             holds, fails = self._tested(stmt.test, block, env)
-            return merge([self._body(stmt.body, block, dict(holds)),
-                          self._body(stmt.orelse, block, dict(fails))])
+            ends = [self._body(stmt.body, block, dict(holds)),
+                    self._body(stmt.orelse, block, dict(fails))]
+            if isinstance(stmt.test, ast.Constant):     # a literal: one branch never runs
+                return ends[not stmt.test.value]
+            return merge(ends)
         elif isinstance(stmt, ast.Assert):
             # `python -O` leaves it out, and its message is read only on the way out
             tested = dict(env)

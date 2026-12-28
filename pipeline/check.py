@@ -16,7 +16,7 @@ Three questions, each stricter than the one before:
   2. Is the cited code still the code that was verified? Asked only when a lock file
      exists: it holds a fingerprint of every symbol a verified use-case cites.
   3. Was the published map built from this registry? Asked only with --html. It compares
-     what the registry put in the map, not the extracted graph.
+     what the registry says, citation by citation, not the extracted graph.
 
 A use-case marked `outdated` is not checked: it already says what a failure would say.
 That is the way out when a citation cannot be fixed right away, and it is visible on the
@@ -27,7 +27,6 @@ Exit codes: 0 clean, 3 something is stale, 1 bad input. Reference: docs/data-con
 section 10.7.
 """
 import argparse
-import contextlib
 import hashlib
 import io
 import json
@@ -40,22 +39,17 @@ import tokenize
 try:
     from _common import BS, norm_path, read_json, warn, write_text
     from config import load_config
-    from entry_points import merge_entry_points
     from gitignore import exclusion_files, ignore_filter
-    from prep_data import LINE_REF, build_ucs
-    from prep_extra import collect_from_usecases
-    from pyindex import PyIndex, declaration, method_owners
-    from usecases import load_usecases, make_file_finder, parse_entry_point, parse_hop
+    from pyindex import PyIndex, declaration
+    from usecases import (LINE_REF, load_usecases, make_file_finder, missing_symbol,
+                          resolve_use_case, told)
 except ImportError:  # run as a module: python -m pipeline.check
     from pipeline._common import BS, norm_path, read_json, warn, write_text
     from pipeline.config import load_config
-    from pipeline.entry_points import merge_entry_points
     from pipeline.gitignore import exclusion_files, ignore_filter
-    from pipeline.prep_data import LINE_REF, build_ucs
-    from pipeline.prep_extra import collect_from_usecases
-    from pipeline.pyindex import PyIndex, declaration, method_owners
-    from pipeline.usecases import (load_usecases, make_file_finder, parse_entry_point,
-                                   parse_hop)
+    from pipeline.pyindex import PyIndex, declaration
+    from pipeline.usecases import (LINE_REF, load_usecases, make_file_finder,
+                                   missing_symbol, resolve_use_case, told)
 
 STALE_EXIT = 3
 VERIFIED = ('human-verified', 'agent-verified')
@@ -136,20 +130,30 @@ def repo_files(repo, exclude):
             and os.path.isfile(os.path.join(repo, *f.split('/')))]
 
 
-def require_tracked(repo, path, label):
-    """Refuse a file of the repository that a commit would not carry.
+def refuse_link(repo, path, label):
+    """Refuse an input of the repository that is a symbolic link, or sits behind one.
 
-    With it the check would answer one thing here and another where the commit is checked
-    out. A registry kept outside the repository is the caller's business.
+    A commit carries the link and not what it leads to, so the check would read one thing
+    here and another, or nothing, where the commit is checked out. True when the path is
+    inside the repository: one kept outside it is the caller's business.
     """
+    at = os.path.abspath(repo)
+    if not os.path.abspath(path).startswith(at + os.sep):
+        return False
+    for part in os.path.relpath(os.path.abspath(path), at).split(os.sep):
+        at = os.path.join(at, part)
+        if os.path.islink(at):
+            raise SystemExit(f'{label}: {path} is a symbolic link, or behind one: a commit '
+                             'carries the link, not the file. Put the file itself there')
+    return True
+
+
+def require_tracked(repo, path, label):
+    """Refuse a file of the repository that a commit would not carry: with it the check
+    would answer one thing here and another where the commit is checked out."""
     folder, name = os.path.split(os.path.abspath(path))
-    root, real = os.path.realpath(repo), os.path.realpath(path)
-    if not os.path.isfile(path) or not os.path.abspath(path).startswith(
-            os.path.abspath(repo) + os.sep):
-        return
-    if not real.startswith(root + os.sep):
-        raise SystemExit(f'{label}: {path} is a link that leads outside the repository')
-    if git_files(folder, name) == {}:
+    if refuse_link(repo, path, label) and os.path.isfile(path) \
+            and git_files(folder, name) == {}:
         raise SystemExit(f'{label}: {path} is not tracked by git, so no one else would see it: '
                          'run "git add" on it')
 
@@ -330,15 +334,14 @@ class Code:
         return declaration(self._index(path), path, symbol, self._whole)
 
     def missing(self, path, symbol):
-        """Why a citation does not hold, or None when it does.
+        """Why a file does not have what a citation names in it, or None when it has.
 
-        Python is answered from the syntax tree, an inherited method included; a file that
-        does not parse has no answer, and that is a failure. In any other language the name
-        must at least appear in the file as a whole word, outside the comments this check
-        knows how to tell (COMMENTS): that is no proof, and `as_text` remembers it.
+        Python is answered from the syntax tree, an inherited method included
+        (usecases.missing_symbol); a file that does not parse has no answer, and that is a
+        failure. In any other language the name must at least appear in the file as a whole
+        word, outside the comments this check knows how to tell (COMMENTS): that is no
+        proof, and `as_text` remembers it.
         """
-        if not symbol:
-            return None
         if LINE_REF.match(symbol):
             first, last = line_range(symbol)
             count = len(file_lines(self.text(path)))
@@ -347,13 +350,7 @@ class Code:
         if path.endswith('.py'):
             if path not in self._index(path).modules:
                 return f'{path} does not parse as Python {sys.version_info[0]}.{sys.version_info[1]}'
-            if self.declaration(path, symbol):
-                return None
-            owners = method_owners(self._index(path).modules[path], symbol)
-            if len(owners) > 1:
-                return f'{symbol} is a method of {" and ".join(owners)} in {path}: ' \
-                       'write the class too'
-            return f'{symbol} is not declared in {path}'
+            return missing_symbol(self._index(path), path, symbol, self._whole)
         last = symbol.split('.')[-1]
         if re.search(rf'(?<!\w){re.escape(last)}(?!\w)', code_text(path, self.text(path))):
             self.as_text.add((path, symbol))
@@ -387,14 +384,13 @@ class Code:
             first, last = line_range(symbol)
             lines = file_lines(self.text(path))[first - 1:last]
         elif found:
-            source, name, statements = found
+            source, name, spans = found
             lines, last = [], 0
-            for node in statements:
-                first = min([node.lineno] + [d.lineno for d in
-                                             getattr(node, 'decorator_list', ())])
+            for first, end, indent, branches in spans:
                 if first > last:                    # not inside the one before
-                    lines += self._python(source, first, node.end_lineno, node.col_offset)
-                    last = node.end_lineno
+                    lines += [f'<{branch}>' for branch in branches]
+                    lines += self._python(source, first, end, indent)
+                    last = end
             if (source, name) != (path, symbol):
                 where = f'@{source}:{name}'
         elif path in self._index(path).modules:
@@ -411,32 +407,18 @@ def line_range(reference):
     return int(first), int(last or first)
 
 
-def citations(uc):
-    """[(kind, raw citation)] of everything a use-case cites.
-
-    The status of a frame does not take its citation out: only the whole use-case
-    marked `outdated` is left unchecked.
-    """
-    return [('hop', raw) for raw in uc['hops']] + \
-        [('entry point', raw) for raw in uc['entry_points']] + \
-        [('frame', str(frame.get('hop') or '')) for frame in uc.get('frames') or []
-         if isinstance(frame, dict)]
-
-
 def examine(uc, code, find_file):
-    """(problems, {cited 'path:symbol'}) of one use-case."""
+    """(problems, [cited (path, symbol)]) of one use-case: every citation has to hold."""
     problems, cited = [], []
-    for kind, raw in citations(uc):
-        parse = parse_entry_point if kind == 'entry point' else parse_hop
-        found, reason = parse(raw, find_file)
-        if found is not None:
-            path = code.files[found['i']]
-            symbol = (found.get('symbol') if kind == 'entry point' else found['s']) or ''
-            reason = code.missing(path, symbol)
-            if reason is None and (path, symbol) not in cited:
-                cited.append((path, symbol))
-        if reason is not None and (kind, reason, raw) not in problems:
-            problems.append((kind, reason, raw))
+    for one in resolve_use_case(uc, find_file,
+                                lambda i, symbol: code.missing(code.files[i], symbol)):
+        found, why = one['found'], one['why']
+        kind = 'entry point' if one['k'] == 'entry' else one['k']
+        if why is not None and (kind, why, one['c']) not in problems:
+            problems.append((kind, why, one['c']))
+        spot = found and (code.files[found['i']], found.get('symbol', found.get('s')) or '')
+        if why is None and spot not in cited:
+            cited.append(spot)
     return problems, cited
 
 
@@ -462,53 +444,24 @@ def compare_lock(name, now, lock, resolved=True):
          for key in sealed if key not in now and resolved]
 
 
-def compare_html(html, ucs, find_file, files):
+def compare_html(html, ucs):
     """The use-cases a built map tells differently from this registry.
 
-    Everything the registry puts in a map is compared: names and their order, status, actor,
-    goal, rules, hops with role and kind, frames, and the declared entry points. What the
-    extraction puts there (files, imports, calls, routes, the proof of a frame, the list of
-    the citations that broke) is not.
+    A map keeps a digest of what the registry said of each use-case it was built from
+    (usecases.told): the text, with every citation in its order, whether it resolved or
+    not. What the extraction put in the map is not compared.
     """
     with open(html, encoding='utf-8') as fh:
         found = re.search(r'<script type="application/json" id="data">(.*?)</script>',
                           fh.read(), re.S)
     if not found:
         raise SystemExit(f'--html: no embedded data in {html}')
-    data = json.loads(found.group(1))
-    paths = [f['p'] for f in data['files']]
-
-    def told(uc, names):
-        spots = [dict(s, i=names[s['i']]) for s in uc['hops']]
-        frames = [dict({k: v for k, v in f.items() if k not in ('proof', 'why', 'ok')},
-                       i=names[f['i']]) for f in uc.get('frames') or []]
-        return dict({k: v for k, v in uc.items() if k not in ('seam', 'broken')}, hops=spots,
-                    frames=frames, seam=bool(uc.get('seam')))
-
-    totals = dict.fromkeys(('hops', 'dropped', 'use_cases', 'resolved'), 0)
-    blank = [{'p': p, 'c': [], 'f': []} for p in files]
-    with contextlib.redirect_stderr(io.StringIO()):       # examine() has already reported
-        built = build_ucs(ucs, blank, find_file, totals)
-        declared, fallback = collect_from_usecases(ucs, find_file, totals)
-    now = {uc['name']: told(uc, files) for uc in built}
-    then = {uc['name']: told(uc, paths) for uc in data['ucs']}
+    then = {uc['name']: uc.get('sum') for uc in json.loads(found.group(1))['ucs']}
+    now = {uc['name']: told(uc) for uc in ucs}
     different = [n for n in list(now) + [n for n in then if n not in now]
                  if now.get(n) != then.get(n)]
     if not different and list(now) != list(then):
         different = [n for n, m in zip(now, then) if n != m]
-
-    entries = {(paths[e['i']], e['symbol']): e for e in data.get('entry_points') or []}
-    own = {(files[e['i']], e['symbol']) for e in declared}
-    mine = {(files[e['i']], e['symbol']): e
-            for e in merge_entry_points([], declared, fallback)}
-    for spot in set(mine) | {k for k, e in entries.items() if e.get('ucs')}:
-        here, there = mine.get(spot), entries.get(spot)
-        same = here and there and here['ucs'] == (there.get('ucs') or []) and (
-            spot not in own or here['label'] == there['label']) and (
-            here['kind'] == 'other' or here['kind'] == there['kind'])
-        if not same:
-            different += [n for n in ((here or {}).get('ucs') or []) + (
-                (there or {}).get('ucs') or []) if n not in different]
     return different
 
 
@@ -519,9 +472,13 @@ def main(argv=None):
     ucs_path = args.ucs or os.path.join(args.repo, *DEFAULT_UCS.split('/'))
     beside = os.path.dirname(os.path.abspath(ucs_path))
     config_path = args.config or os.path.join(beside, 'config.json')
+    lock_path = args.lock or os.path.join(beside, 'usecases.lock.json')
+    for path, label in ((config_path, '--config'), (lock_path, '--lock'),
+                        (args.html, '--html')):
+        if path:
+            refuse_link(args.repo, path, label)     # also one that leads nowhere here
     config = load_config(config_path, '--config') \
         if args.config or os.path.isfile(config_path) else None
-    lock_path = args.lock or os.path.join(beside, 'usecases.lock.json')
 
     require_tracked(args.repo, ucs_path, '--ucs')
     if config is not None:
@@ -566,7 +523,7 @@ def main(argv=None):
             warn(f'UC {name}: sealed, and not in the registry any more')
 
     if args.html:
-        different = compare_html(args.html, ucs, find_file, files)
+        different = compare_html(args.html, ucs)
         if different:
             stale += [n for n in different if n not in stale]
             warn(f'{args.html}: built from another registry; {len(different)} use-cases '

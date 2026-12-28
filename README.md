@@ -145,11 +145,11 @@ Verified against the current pipeline and viewer; the details, with commands, ar
   git history of the registry file.
 - **Changing the code does not change a status.** The pipeline copies `status` verbatim
   on every build. What it does detect, on stderr, is a hop whose **file** no longer
-  exists (the hop is dropped, and `--strict` turns that into exit code 3) and a hop
-  whose **symbol** is no longer declared in that file (a warning; the hop still counts
-  and still draws, and `--strict` does not fail on it). A method that was renamed
-  therefore shows up as a warning you must read, under a status that still says
-  `human-verified`. **Nothing in a build stops that; the
+  exists (the hop is dropped) and a hop whose **symbol** is no longer declared in that
+  file (the hop still counts and still draws). `--strict` turns the first into exit
+  code 3, and the second too when the file is Python; in another language a method
+  that was renamed is a warning you must read, under a status that still says
+  `human-verified`. **A build without `--strict` stops neither; the
   [freshness gate](#keep-the-registry-honest-in-ci) does.**
 - **The commit and date in the header are config values**, typed into
   `config/<repo>.json`. Nothing reads git. Updating them when you rebuild is part of
