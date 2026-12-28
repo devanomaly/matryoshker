@@ -46,13 +46,16 @@ class Entity:
     and `owner` the (path, class) the method was looked up on when it is inherited.
     `rest` lists the attributes left over after the last one that could be resolved:
     `Task.delay` on a class with no `delay` of its own is the class with rest ('delay',).
+    `typed` marks an instance known by an annotation alone: the object may be of any
+    subclass, where one made in sight (`Book()`) is of that class and no other.
     """
 
-    __slots__ = ('kind', 'path', 'name', 'method', 'owner', 'rest')
+    __slots__ = ('kind', 'path', 'name', 'method', 'owner', 'rest', 'typed')
 
-    def __init__(self, kind, path=None, name=None, method=None, owner=None, rest=()):
+    def __init__(self, kind, path=None, name=None, method=None, owner=None, rest=(),
+                 typed=False):
         self.kind, self.path, self.name = kind, path, name
-        self.method, self.owner, self.rest = method, owner, tuple(rest)
+        self.method, self.owner, self.rest, self.typed = method, owner, tuple(rest), typed
 
     @property
     def key(self):
@@ -64,7 +67,7 @@ class Entity:
 
     def with_rest(self, *names):
         return Entity(self.kind, self.path, self.name, self.method, self.owner,
-                      self.rest + names)
+                      self.rest + names, self.typed)
 
 
 class ClassInfo:
@@ -264,11 +267,10 @@ class Flow:
         body = [node.body] if isinstance(node, ast.Lambda) else node.body
         names = {a.arg for a in every}
         outer = set()
-        if not isinstance(node, ast.Lambda):
-            for child in own_nodes(node):
-                names |= bound_names(child)
-                if isinstance(child, (ast.Global, ast.Nonlocal)):
-                    outer |= set(child.names)
+        for child in own_nodes(node):
+            names |= bound_names(child)
+            if isinstance(child, (ast.Global, ast.Nonlocal)):
+                outer |= set(child.names)
         block = Block('function', parent, owner or parent.owner, names - outer, closure,
                       shadow - names)
         env = {}
@@ -336,22 +338,42 @@ class Flow:
             self.reads[id(node)] = self.reads.get(id(node), NOWHERE) | held
         elif isinstance(node, ast.NamedExpr):
             self._expression(node.value, block, env)
-            env[node.target.id] = self._bind(node, node.target.id, block, 'value', node.value)
+            env[node.target.id] = self._values(node, node.target.id, block, node.value)
         elif isinstance(node, ast.Lambda):
             for default in node.args.defaults + [d for d in node.args.kw_defaults if d]:
                 self._expression(default, block, env)
             self._defer(node, block, env)
         elif isinstance(node, (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)):
-            outer = block.shadow
-            for generator in node.generators:
-                self._expression(generator.iter, block, env)
-                block.shadow = block.shadow | stored_names(generator.target)
-                for test in generator.ifs:
-                    self._expression(test, block, env)
-            for part in ([node.key, node.value] if isinstance(node, ast.DictComp)
-                         else [node.elt]):
-                self._expression(part, block, env)
-            block.shadow = outer
+            # the first iterable is read at once; the rest runs no time, or many
+            first, outer, start = node.generators[0], block.shadow, env
+            self._expression(first.iter, block, env)
+            loose = binds_inside(node)
+            for _ in range(2 if loose else 1):
+                here = dict(start) if loose else env
+                for generator in node.generators:
+                    if generator is not first:
+                        self._expression(generator.iter, block, here)
+                    block.shadow = block.shadow | stored_names(generator.target)
+                    for test in generator.ifs:
+                        self._expression(test, block, here)
+                for part in ([node.key, node.value] if isinstance(node, ast.DictComp)
+                             else [node.elt]):
+                    self._expression(part, block, here)
+                block.shadow = outer
+                if loose:
+                    start = merge([start, here])
+            if loose:
+                env.update(start)
+        elif isinstance(node, ast.BoolOp) and binds_inside(node):
+            self._in_turn(node.values, block, env)
+        elif isinstance(node, ast.Compare) and binds_inside(node):
+            self._expression(node.left, block, env)
+            self._in_turn(node.comparators, block, env)
+        elif isinstance(node, ast.IfExp) and binds_inside(node):
+            sides = [dict(side) for side in self._tested(node.test, block, env)]
+            self._expression(node.body, block, sides[0])
+            self._expression(node.orelse, block, sides[1])
+            env.update(merge(sides))
         else:
             if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) \
                     and node.func.id == 'super' and block.owner:
@@ -359,11 +381,47 @@ class Flow:
             for child in ast.iter_child_nodes(node):
                 self._expression(child, block, env)
 
+    def _in_turn(self, nodes, block, env):
+        """Read the operands of `and`, `or` or a chained comparison.
+
+        The first always runs and each of the others only when the one before let it, so
+        what they bind may or may not be there afterwards. Returns the names as they are
+        when every operand ran.
+        """
+        self._expression(nodes[0], block, env)
+        here, ends = dict(env), [dict(env)]
+        for node in nodes[1:]:
+            self._expression(node, block, here)
+            ends.append(dict(here))
+        env.update(merge(ends))
+        return here
+
+    def _tested(self, test, block, env):
+        """Read a test: (the names when it holds, the names when it does not).
+
+        `a and b` holds only when both ran, and `a or b` fails only when both did.
+        """
+        if isinstance(test, ast.UnaryOp) and isinstance(test.op, ast.Not):
+            return self._tested(test.operand, block, env)[::-1]
+        if isinstance(test, ast.BoolOp) and binds_inside(test):
+            ran = self._in_turn(test.values, block, env)
+            return (ran, env) if isinstance(test.op, ast.And) else (env, ran)
+        self._expression(test, block, env)
+        return env, env
+
+    def _values(self, node, name, block, value):
+        """The bindings of a name given an expression: one for each thing it may be."""
+        if value is None:
+            return self._bind(node, name, block, 'opaque')
+        found = NOWHERE
+        for one in alternatives(value):
+            found |= self._bind(node if one is value else one, name, block, 'value', one)
+        return found
+
     def _target(self, stmt, target, value, block, env):
         """Bind what one assignment target names; `value` is None when it is not known."""
         if isinstance(target, ast.Name):
-            env[target.id] = self._bind(stmt, target.id, block,
-                                        'opaque' if value is None else 'value', value)
+            env[target.id] = self._values(stmt, target.id, block, value)
         elif isinstance(target, (ast.Tuple, ast.List)):
             pairs = value.elts if isinstance(value, (ast.Tuple, ast.List)) \
                 and len(value.elts) == len(target.elts) and not any(
@@ -430,9 +488,15 @@ class Flow:
             for target in stmt.targets:
                 self._target(stmt, target, None, block, env)
         elif isinstance(stmt, ast.If):
-            self._expression(stmt.test, block, env)
-            return merge([self._body(stmt.body, block, dict(env)),
-                          self._body(stmt.orelse, block, dict(env))])
+            holds, fails = self._tested(stmt.test, block, env)
+            return merge([self._body(stmt.body, block, dict(holds)),
+                          self._body(stmt.orelse, block, dict(fails))])
+        elif isinstance(stmt, ast.Assert):
+            # `python -O` leaves it out, and its message is read only on the way out
+            tested = dict(env)
+            self._expression(stmt.test, block, tested)
+            self._expression(stmt.msg, block, dict(tested))
+            return merge([env, tested])
         elif isinstance(stmt, (ast.For, ast.AsyncFor, ast.While)):
             return self._loop(stmt, block, env)
         elif isinstance(stmt, (ast.With, ast.AsyncWith)):
@@ -445,14 +509,18 @@ class Flow:
             return self._try(stmt, block, env)
         elif isinstance(stmt, ast.Match):
             self._expression(stmt.subject, block, env)
-            ends = [env]
+            ends = []
             for case in stmt.cases:
                 here = dict(env)
                 for name in captured_names(case.pattern):
                     here[name] = self._bind(case.pattern, name, block, 'opaque')
-                self._expression(case.guard, block, here)
+                if case.guard is not None:
+                    # read only when the pattern matches; when it then fails, what it
+                    # bound goes on to the next case
+                    self._expression(case.guard, block, here)
+                    env = merge([env, here])
                 ends.append(self._body(case.body, block, here))
-            return merge(ends)
+            return merge([env] + ends)
         elif isinstance(stmt, (ast.Break, ast.Continue)):
             if block.loops:
                 block.loops[-1][isinstance(stmt, ast.Continue)].append(env)
@@ -472,14 +540,17 @@ class Flow:
             block.loops.append(([], []))
             here = dict(start)
             if isinstance(stmt, ast.While):
-                self._expression(stmt.test, block, here)
+                here = dict(self._tested(stmt.test, block, here)[0])
             else:
                 self._target(stmt, stmt.target, None, block, here)
             end = self._body(stmt.body, block, here)
             broken, again = block.loops.pop()
             left += broken
             start = merge([start, end] + again)
-        return merge([self._body(stmt.orelse, block, dict(start))] + left)
+        start = dict(start)
+        if isinstance(stmt, ast.While):
+            start = dict(self._tested(stmt.test, block, start)[1])  # the loop ends on its test
+        return merge([self._body(stmt.orelse, block, start)] + left)
 
     def _try(self, stmt, block, env):
         seen = {name: set(found) for name, found in block.bound.items()}
@@ -527,6 +598,26 @@ def merge(envs):
             for name in set().union(*envs)}
 
 
+def binds_inside(node):
+    """Whether evaluating an expression can bind a name: only `:=` does."""
+    return any(isinstance(part, ast.NamedExpr) for part in ast.walk(node))
+
+
+def alternatives(node):
+    """The expressions one of which is the value of `node`.
+
+    Both sides of a conditional expression and every operand of `and` / `or`; which one
+    depends on values the source does not give.
+    """
+    if isinstance(node, ast.IfExp):
+        return alternatives(node.body) + alternatives(node.orelse)
+    if isinstance(node, ast.BoolOp):
+        return [one for value in node.values for one in alternatives(value)]
+    if isinstance(node, ast.NamedExpr):
+        return alternatives(node.value)
+    return [node]
+
+
 def stored_names(node):
     return frozenset(n.id for n in ast.walk(node)
                      if isinstance(n, ast.Name) and isinstance(n.ctx, (ast.Store, ast.Del)))
@@ -560,7 +651,8 @@ def own_nodes(function):
 
     The target of a comprehension belongs to the comprehension, so it is left out too.
     """
-    stack = list(reversed(function.body))
+    stack = [function.body] if isinstance(function, ast.Lambda) else \
+        list(reversed(function.body))
     while stack:
         node = stack.pop()
         yield node
@@ -703,14 +795,22 @@ class PyIndex:
     def _settle(self, path, name, bindings, node=None):
         """The one entity a set of bindings agrees on, or None."""
         live = [b for b in bindings if not (b.kind == 'value' and is_none(b.value))]
-        found = {}
+        found = []
         for binding in sorted(live, key=lambda b: b.order):
             entity = self._bound(path, name, binding)
             if entity is None or (entity.rest and len(live) > 1):
                 return None
-            found[entity.key] = entity
+            found.append(entity)
+        return self._agreed(found, path, node, name)
+
+    def _agreed(self, entities, path, node, text):
+        """The one thing several answers mean, or None; a disagreement is put on record."""
+        found = {}
+        for entity in entities:
+            if entity.key not in found or entity.typed:     # the less sure of two that agree
+                found[entity.key] = entity
         if len(found) > 1 and node is not None and any(e.path for e in found.values()):
-            self.ambiguous[path, node.lineno, name] = [
+            self.ambiguous[path, node.lineno, text] = [
                 f'{e.path}:{e.symbol}' if e.path else e.name for e in found.values()]
         return next(iter(found.values())) if len(found) == 1 else None
 
@@ -758,11 +858,21 @@ class PyIndex:
                 if entity is not None or module.flow.at_end(name):
                     return entity
             return self._settle(path, name, binding.before)
-        declared = binding.annotations.get(name)
-        entity = self._annotation(path, declared) if declared is not None else None
-        if entity is None and kind == 'value':
-            entity = self.resolve_expr(path, value)
+        entity = self._or_declared(self.resolve_expr(path, value) if kind == 'value' else None,
+                                   path, binding.annotations.get(name))
         return entity if entity is not None and not entity.rest else None
+
+    def _or_declared(self, entity, path, annotation):
+        """What a name or an attribute holds: the value it was given or, when that is not an
+        object made in sight, what it is annotated as.
+
+        `obj: Base = Child()` is a Child. An annotation speaks for a value the source does
+        not show, one that comes from outside, and one known by an annotation itself.
+        """
+        if annotation is not None and (
+                entity is None or entity.rest or entity.typed or entity.kind == 'external'):
+            return self._annotation(path, annotation) or entity
+        return entity
 
     # ------------------------------------------------------------ classes
 
@@ -947,7 +1057,7 @@ class PyIndex:
             return None
         entity = self.resolve_expr(path, node)
         if entity is not None and entity.kind == 'class' and not entity.rest:
-            return Entity('instance', entity.path, entity.name)
+            return Entity('instance', entity.path, entity.name, typed=True)
         return None
 
     def _attribute(self, entity, attr):
@@ -986,8 +1096,7 @@ class PyIndex:
             values = [v for v in info.attrs.get(attr, []) +
                       [value for _, value in info.self_attrs.get(attr, [])] if not is_none(v)]
             hit = self._one([self.resolve_expr(path, v) for v in values]) if values else None
-            if hit is None and attr in info.self_types:
-                hit = self._annotation(path, info.self_types[attr])
+            hit = self._or_declared(hit, path, info.self_types.get(attr))
             if hit is not None or values:
                 return hit
         return None
@@ -999,8 +1108,39 @@ class PyIndex:
         for entity in entities:
             if entity is None or entity.rest:
                 return None
-            found[entity.key] = entity
+            if entity.key not in found or entity.typed:
+                found[entity.key] = entity
         return next(iter(found.values())) if len(found) == 1 else None
+
+    def _dispatched(self, base, found, path, node):
+        """`found`, what an attribute of `base` is, unless the object decides.
+
+        An object known by its annotation may be of a subclass. When one of those gives
+        the name a meaning of its own, which one holds is not in the source: the answer is
+        the object with the attribute left over, and the candidates are put on record.
+        With a single implementation the annotation is as good as the object.
+        """
+        if not (base.typed and base.kind == 'instance') or base.rest or found.rest:
+            return found
+        holders = []
+        for cls in [(base.path, base.name)] + self.descendants(base.path, base.name):
+            holder = self._holder(*cls, node.attr)
+            if holder is not None and holder not in holders:
+                holders.append(holder)
+        if len(holders) < 2:
+            return found
+        self.ambiguous[path, node.lineno, source_text(node)] = [
+            f'{file}:{cls}.{node.attr}' for file, cls in holders]
+        return base.with_rest(node.attr)
+
+    def _holder(self, path, name, attr):
+        """The nearest class of the MRO that says what `attr` is, in any way."""
+        for owner in self.mro(path, name):
+            info = self.class_info(*owner)
+            if info and any(attr in said for said in (
+                    info.methods, info.attrs, info.self_attrs, info.self_types)):
+                return owner
+        return None
 
     def resolve_expr(self, path, node):
         """What an expression of a module refers to, or None when that is not known.
@@ -1015,9 +1155,17 @@ class PyIndex:
                 else self._settle(path, node.id, held, node)
         if isinstance(node, ast.Attribute):
             base = self.resolve_expr(path, node.value)
-            return self._attribute(base, node.attr) if base is not None else None
+            return self._dispatched(base, self._attribute(base, node.attr), path, node) \
+                if base is not None else None
         if isinstance(node, ast.Await):
             return self.resolve_expr(path, node.value)
+        if isinstance(node, (ast.IfExp, ast.BoolOp, ast.NamedExpr)):
+            # one of several expressions: an answer only when they all mean the same
+            found = [self.resolve_expr(path, one) for one in alternatives(node)
+                     if not is_none(one)]
+            if any(entity is None or entity.rest for entity in found):
+                return None
+            return self._agreed(found, path, node, source_text(node))
         if isinstance(node, ast.Call):
             owner = self.modules[path].flow.owners.get(id(node)) if path in self.modules else None
             if owner:
@@ -1110,6 +1258,12 @@ def is_none(node):
     return isinstance(node, ast.Constant) and node.value is None
 
 
+def source_text(node, limit=60):
+    """An expression as it would be written, cut short: what a report calls it."""
+    text = ast.unparse(node)
+    return text if len(text) <= limit else text[:limit - 3] + '...'
+
+
 def c3_merge(sequences):
     """The C3 merge of Python's method resolution order, or None when it has none."""
     out, sequences = [], [list(s) for s in sequences if s]
@@ -1130,6 +1284,16 @@ class CallCollector:
 
     # Calls whose class arguments are type tests, not uses.
     TYPE_TESTS = {'isinstance', 'issubclass', 'cast'}
+    # What a queue's decorator adds to a function to have it run, there or elsewhere.
+    HANDS_OVER = {'delay', 'apply_async', 'apply', 's', 'si', 'signature', 'subtask', 'map',
+                  'starmap', 'chunks', 'run', 'send', 'send_with_options', 'enqueue',
+                  'aenqueue', 'defer', 'defer_async', 'schedule', 'call_local', 'kiq',
+                  'remote', 'spawn', 'submit'}
+    # Python's own attributes that run the function they are read from,
+    RUNS_IT = {'__call__', '__wrapped__', '__func__'}
+    # and those that only say something about a class or an object.
+    ABOUT_IT = {'__name__', '__qualname__', '__doc__', '__module__', '__dict__', '__class__',
+                '__annotations__', '__mro__', '__bases__', '__subclasses__', '__slots__'}
 
     def __init__(self, index, path):
         self.index, self.path = index, path
@@ -1190,7 +1354,7 @@ class CallCollector:
             if entity.rest:
                 entity = None
         if entity is not None:
-            self._emit(caller, entity, node.lineno, None, own)
+            self._emit(caller, entity, node.lineno, self._unproven(entity), own)
         if not isinstance(func, ast.Name):
             # `A().b(x)` and `f(x).c()`: the inner call is a call of its own
             inner = func
@@ -1204,6 +1368,31 @@ class CallCollector:
             self._statement(arg, caller, owner, inside)
         for keyword in node.keywords:
             self._statement(keyword.value, caller, owner, inside)
+
+    def _unproven(self, entity):
+        """'ref' when a call ends on an attribute that does not run what it hangs from.
+
+        `target.__name__.upper()` runs `str.upper`: `target` is named there and no more. A
+        function is run through an attribute only by Python's own (`__call__`) or, when
+        it has a decorator, by what a queue adds to it (`task.delay()`). A class stays
+        called through anything but Python's data about it. `f().x()` did call `f`. An
+        object known by its annotation, asked for something its classes declare and the
+        source does not settle, is named too: `via` keeps what was asked of it.
+        """
+        first = entity.rest[0] if entity.rest else '()'
+        if entity.kind in ('function', 'method') and first != '()':
+            if '()' not in entity.rest[1:2] and len(entity.rest) > 1:
+                return 'ref'                        # an attribute of the attribute
+            node = self.index.function_node(entity)
+            return None if first in self.RUNS_IT or (
+                first in self.HANDS_OVER and node is not None and node.decorator_list) \
+                else 'ref'
+        if entity.kind in ('class', 'instance') and first in self.ABOUT_IT:
+            return 'ref'
+        if entity.kind == 'instance' and entity.typed and entity.rest and \
+                self.index._holder(entity.path, entity.name, first) is not None:
+            return 'ref'                            # which class answers is not known
+        return None
 
     def _reference(self, node, caller, owner, inside):
         if isinstance(getattr(node, 'ctx', None), ast.Load):

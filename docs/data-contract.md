@@ -975,8 +975,11 @@ what keeps that click from being a dead end.
 `extra`, present only when it says something: `k: "ref"` marks a symbol that is named and
 not called there (a class passed as an argument, listed in an attribute); `via` lists what
 was called through it when the edge leads to a class (`delay` on a task class whose base is
-a library's) or to an inherited method; `on` names the classes for which a `super()` call
-leads there, when other classes make it lead somewhere else.
+a library's), to a function (`delay` on a task function) or to an inherited method; `on`
+names the classes for which a `super()` call leads there, when other classes make it lead
+somewhere else. `k` and `via` together say that what ran was the attribute and not the
+symbol: `target.__name__.upper()` names `target` and runs `str.upper`, and `tool.run()`
+on a `tool: Tool` whose subclasses have a `run` of their own names `Tool` (8.2).
 
 Who resolves the edges depends on the file. **A Python file, when `--repo` is given**, is
 read by `pyindex.py` (8.2). **Every other file** goes through the name matching that
@@ -1038,17 +1041,49 @@ target. It also adds declarations the extractor does not see (a class under `if`
 - What a name means is what was last bound to it where it is read, not anywhere in the file:
   order, branches, loops, parameters and the scopes of functions, classes, lambdas and
   comprehensions count. `tests/test_truth_python.py` runs each case and compares.
+- **Code that may not run binds nothing for sure.** What `:=` binds in a later operand of
+  `and` / `or`, on one side of a conditional expression, in the third term of `a < b < c`,
+  inside a comprehension past its first iterable, in an `assert` (left out by `python -O`)
+  or in the guard of a `case` is one possible value of the name next to the one it had. A
+  `while` loop ends on its test, and a guard that fails hands what it bound to the next
+  `case`. Where the test of an `if`, a `while` or a conditional expression held, every
+  operand of its `and` ran; where it failed, every operand of its `or` did. A name given
+  `a if test else b` or `a or b` may be either.
+- **The object wins over the annotation.** `obj: Base = Child()` is a `Child`, for a local
+  name, `self.part: Base = Child()`, a class attribute and the default of a dataclass
+  field alike; a constructor argument that replaces that default is not seen. The
+  annotation speaks when the value is not an object made in sight: a parameter, the result
+  of a call into a library, a function known by its `->` only.
+- **An annotation does not choose among implementations.** An object known as `Base` by
+  its annotation may be of any subclass. With one implementation in the project the call
+  has its edge, to the class that declares the method. When a subclass gives the name a
+  meaning of its own, no method gets an edge: the call leaves a mention of the annotated
+  class (`k: "ref"`, `via: ["run"]`), and the place and the candidates are reported.
+  Unlike `super()`, where the class of the object the tree is about settles it, nothing on
+  the map says which object arrives there, so one edge per candidate would draw calls that
+  do not happen. The same holds for an attribute a subclass sets again.
 - `super()` depends on the class of the object. With several possible targets there is one
   edge for each, with the classes it holds for (`on`).
 - A caller is `Class.method`, a function, the class (for code in its body) or `<module>`.
   A nested function belongs to the one that contains it.
 - One edge per `(caller, target)`; `isinstance` and its like are not uses.
+- **A call on an attribute is a call of the attribute.** `target.__name__.upper()` leaves a
+  mention of `target` (`k: "ref"`) with `via: ["__name__.upper"]`: it is listed under
+  *Calls* and *Called by* as a mention, drawn dashed and not followed (13.4). The function
+  itself counts as run through `__call__`, `__wrapped__` and `__func__`, and, when it has a
+  decorator, through what a task queue adds to it: `delay`, `apply_async`, `apply`, `s`,
+  `si`, `signature`, `subtask`, `map`, `starmap`, `chunks`, `run`, `send`,
+  `send_with_options`, `enqueue`, `aenqueue`, `defer`, `defer_async`, `schedule`,
+  `call_local`, `kiq`, `remote`, `spawn`, `submit`. Those keep a plain edge with `via`, so
+  a dispatched task stays in the call tree. A class stays called through anything but
+  Python's data about it (`__name__`, `__doc__`, `__dict__`, ...).
 - **A name that cannot be followed makes no edge.** An untyped parameter, a value taken
   from a dictionary, `getattr` with a computed name: the map shows nothing rather than a
-  guess, so a missing edge is not proof that nothing is called. A name that may mean two
-  declarations (an import in each branch of an `if`) has no edge either; those, and names
-  that go through too many modules, are counted on stderr by `prep_extra.py`. The map
-  itself does not show them yet.
+  guess, so a missing edge is not proof that nothing is called. A name or an expression
+  that may mean two declarations (an import in each branch of an `if`, a choice between two
+  functions, a method two classes implement) has no edge either; those, and names that go
+  through too many modules, are counted on stderr by `prep_extra.py`, each with its place
+  and its candidates. The map itself does not show them yet.
 - A file that does not parse (Python 2, a template) is reported once and falls back to the
   name matching.
 

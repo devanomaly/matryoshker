@@ -58,20 +58,43 @@ def executed(root, caller, monkeypatch):
     return seen
 
 
-def drawn(root, files, caller):
-    """The same set, read off the edges of the index."""
-    index = PyIndex(str(root), list(files))
+def said_to_run(index, path, caller=None):
+    """The edges of a file that say something runs: every one but a mention (`k: 'ref'`).
+
+    What else an edge carries (`via`, `on`) does not take it out of a comparison.
+    """
+    return [edge for edge in index.calls(path)
+            if edge[4].get('k') != 'ref' and caller in (None, edge[0])]
+
+
+def drawn(index, caller):
+    """What the index says `caller` runs, as the profiler would name it.
+
+    A class that is called stands for the `__init__` or `__new__` Python enters. A target
+    the index names and the file does not declare fails here.
+    """
     found = set()
     for path in index.modules:
-        for source, target, symbol, _line, extra in index.calls(path):
-            if source.split('.')[-1] != caller or extra.get('k') == 'ref':
+        for source, target, symbol, _line, _extra in said_to_run(index, path):
+            if source.split('.')[-1] != caller:
                 continue
             owner, _, name = symbol.rpartition('.')
             module = index.modules[target]
-            node = module.classes[owner].methods[name] if owner else module.functions.get(name)
-            if node is not None:
-                found.add((target, name, node.lineno))
+            if not owner and name in module.classes:
+                for name in ('__new__', '__init__'):
+                    made = index.find_method(target, symbol, name)
+                    if made is not None:
+                        found.add((made[0], name, first_line(index, made[0], made[1], name)))
+            else:
+                found.add((target, name, first_line(index, target, owner, name)))
     return found
+
+
+def first_line(index, path, owner, name):
+    """The line Python gives a function: that of its first decorator, when it has one."""
+    module = index.modules[path]
+    node = module.classes[owner].methods[name] if owner else module.functions[name]
+    return min([node.lineno] + [d.lineno for d in node.decorator_list])
 
 
 CASES = {
@@ -193,21 +216,201 @@ def go():
     run()
 ''', 'one/__init__.py': 'from .work import run\n', 'one/work.py': 'import two\ndef run(): pass\n',
         'two/__init__.py': 'import one\nfrom one import work\n'},
+    'the first operand of `and` always runs': {'app.py': '''
+from tools import run, real
+def go(flag=False):
+    cb = run
+    (cb := real) and flag
+    cb()
+'''},
+    'the test of a conditional expression always runs': {'app.py': '''
+from tools import run, real
+def go(flag=False):
+    cb = run
+    size = 1 if (cb := real) and flag else 2
+    cb()
+'''},
+    'both sides of a conditional expression bind the same': {'app.py': '''
+from tools import run, real
+def go(flag=False):
+    cb = run
+    (cb := real) if flag else (cb := real)
+    cb()
+'''},
+    'the first two terms of a comparison always run': {'app.py': '''
+from tools import run, real
+def go(flag=5):
+    cb = run
+    flag < len((cb := real).__name__) < 2
+    cb()
+'''},
+    'a while loop ends on its test': {'app.py': '''
+from tools import run, real
+def go(flag=False):
+    cb = run
+    while (cb := real) and flag:
+        pass
+    cb()
+'''},
+    'where the test held, all of an `and` ran': {'app.py': '''
+from tools import run, real
+def go(flag=True):
+    cb = run
+    if flag and (cb := real):
+        cb()
+'''},
+    'where the test failed, all of an `or` ran': {'app.py': '''
+from tools import run, real
+def go(flag=True):
+    cb = run
+    if not (flag and (cb := real)):
+        pass
+    else:
+        cb()
+    if not flag or not (cb := run):
+        cb = real
+    else:
+        cb()
+'''},
+    'the body of a while loop runs when all of its `and` did': {'app.py': '''
+from tools import run, real
+def go(flag=True):
+    cb = run
+    while flag and (cb := real):
+        cb()
+        break
+'''},
+    'the message of an assert stays behind': {'app.py': '''
+from tools import run, real
+def go(flag=True):
+    cb = run
+    assert flag, (cb := real)
+    cb()
+'''},
+    'a name bound inside a lambda stays there': {'app.py': '''
+from tools import run, real
+def go():
+    cb = run
+    call = lambda: ((cb := real), cb())[1]
+    call()
+    cb()
+'''},
+    'a conditional expression whose sides agree': {'app.py': '''
+from tools import run
+import tools
+def go(flag=False):
+    cb = run if flag else tools.run
+    cb()
+'''},
+    'an attribute of a function is not a call of it': {'app.py': '''
+from tools import run, real
+def go():
+    run()
+    return real.__name__.upper()
+'''},
+    'a task sent through what its decorator gave it': {'app.py': '''
+from tools import run
+from line import task
+@task
+def job(): return run()
+def go():
+    job.delay()
+''', 'line.py': '''
+def task(fn):
+    fn.delay = lambda *args: fn(*args)
+    return fn
+'''},
+    'the object made wins over the annotation of a local name': {'app.py': '''
+from shapes import Base, Child
+def go():
+    obj: Base = Child()
+    return obj.run()
+'''},
+    'the object made wins over the annotation of an attribute': {'app.py': '''
+from shapes import Base, Child
+class Holder:
+    def __init__(self):
+        self.part: Base = Child()
+def go():
+    return Holder().part.run()
+'''},
+    'the object made wins over the annotation of a class attribute': {'app.py': '''
+from shapes import Base, Child
+class Holder:
+    part: Base = Child()
+def go():
+    return Holder.part.run()
+'''},
+    'the default of a field wins over its annotation': {'app.py': '''
+from dataclasses import dataclass
+from shapes import Base, Child
+@dataclass
+class Holder:
+    part: Base = Child()
+def go():
+    return Holder().part.run()
+'''},
+    'a later object replaces the annotated one': {'app.py': '''
+from shapes import Base, Child, Other
+def go():
+    obj: Base = Child()
+    obj = Other()
+    return obj.run()
+'''},
+    'an annotation that narrows what a function says it returns': {'app.py': '''
+from shapes import Base, Child
+def make() -> Base:
+    return Child()
+def go():
+    obj: Child = make()
+    return obj.run()
+'''},
+    'an attribute set to None in the class and to an object in a method': {'app.py': '''
+from shapes import Base, Child
+class Holder:
+    part: Base = None
+    def __init__(self):
+        self.part = Child()
+def go():
+    return Holder().part.run()
+'''},
+    'an annotation with one implementation says where the call goes': {'app.py': '''
+from shapes import Lone, Heir
+def go():
+    def _inner(obj: Lone, heir: Heir):
+        return obj.run(), heir.run()
+    return _inner(Lone(), Heir())
+'''},
     'a chain of twelve re-exports': dict(
         {'app.py': 'from s0 import run\ndef go():\n    run()\n', 's12.py': 'def run(): pass\n'},
         **{f's{n}.py': f'from s{n + 1} import run\n' for n in range(12)}),
 }
 
 
+SHAPES = '''
+class Base:
+    def run(self): return "Base"
+class Child(Base):
+    def run(self): return "Child"
+class Other(Base):
+    def run(self): return "Other"
+class Lone:
+    def run(self): return "Lone"
+class Heir(Lone):
+    def walk(self): return "Heir"
+'''
+
+
 @pytest.mark.parametrize('name', CASES)
 def test_the_index_draws_what_python_calls(name, tmp_path, monkeypatch):
     case = dict(CASES[name])
     silent = case.pop('silent', False)      # decided at run time: the index draws nothing
-    files = dict({'tools.py': TOOLS}, **case)
+    files = dict({'tools.py': TOOLS, 'shapes.py': SHAPES}, **case)
     write(tmp_path, files)
     truth = executed(tmp_path, 'go', monkeypatch)
     assert truth, 'the case calls nothing: it proves nothing'
-    assert drawn(tmp_path, files, 'go') == (set() if silent else truth)
+    index = PyIndex(str(tmp_path), list(files))
+    assert drawn(index, 'go') == (set() if silent else truth)
 
 
 DIAMOND = '''
@@ -275,19 +478,192 @@ def go():
         chosen()
         chosen = real
 ''', 'chosen', ['tools.py:run', 'tools.py:real']),
+    'the second operand of `and`': ('''
+from tools import run, other
+def go(flag=False):
+    cb = run
+    flag and (cb := other)
+    cb()
+''', 'cb', ['tools.py:run', 'tools.py:other']),
+    'the second operand of `or`': ('''
+from tools import run, other
+def go(flag=False):
+    cb = run
+    flag or (cb := other)
+    cb()
+''', 'cb', ['tools.py:run', 'tools.py:other']),
+    'one side of a conditional expression': ('''
+from tools import run, other
+def go(flag=False):
+    cb = run
+    (cb := other) if flag else None
+    cb()
+''', 'cb', ['tools.py:run', 'tools.py:other']),
+    'the third term of a comparison': ('''
+from tools import run, other
+def go(flag=0):
+    cb = run
+    1 < flag < id(cb := other)
+    cb()
+''', 'cb', ['tools.py:run', 'tools.py:other']),
+    'the condition of a comprehension': ('''
+from tools import run, other
+def go(items=()):
+    cb = run
+    [item for item in items if (cb := other)]
+    cb()
+''', 'cb', ['tools.py:run', 'tools.py:other']),
+    'the element of a comprehension': ('''
+from tools import run, other
+def go(items=(1,)):
+    cb = run
+    [(cb := other) for item in items]
+    cb()
+''', 'cb', ['tools.py:run', 'tools.py:other']),
+    'an assert, which -O leaves out': ('''
+from tools import run, other
+def go():
+    cb = run
+    assert (cb := other)
+    cb()
+''', 'cb', ['tools.py:run', 'tools.py:other']),
+    'the second operand of a while test': ('''
+from tools import run, other
+def go(flag=False):
+    cb = run
+    while flag and (cb := other):
+        break
+    cb()
+''', 'cb', ['tools.py:run', 'tools.py:other']),
+    'the guard of a case that may not match': ('''
+from tools import run, other
+def go(flag=1):
+    cb = run
+    match flag:
+        case 0 if (cb := other):
+            pass
+    cb()
+''', 'cb', ['tools.py:run', 'tools.py:other']),
+    'a guard that fails leaves what it bound to the next case': ('''
+from tools import run, other
+def go(flag=1):
+    cb = run
+    match flag:
+        case 1 if (cb := other) and False:
+            pass
+        case _:
+            cb()
+''', 'cb', ['tools.py:run', 'tools.py:other']),
+    'a name given one of two values': ('''
+from tools import run, other
+def go(flag=False):
+    cb = run if flag else other
+    cb()
+''', 'cb', ['tools.py:run', 'tools.py:other']),
+    'a name given the first operand that holds': ('''
+from tools import run, other
+def go():
+    cb = run or other
+    cb()
+''', 'cb', ['tools.py:run', 'tools.py:other']),
+    'a choice called where it is made': ('''
+from tools import run, other
+def go(flag=False):
+    (run if flag else other)()
+''', 'run if flag else other', ['tools.py:run', 'tools.py:other']),
+    'a parameter annotated with a class others override': ('''
+from shapes import Base, Child
+def go():
+    def _inner(obj: Base):
+        return obj.run()
+    return _inner(Child())
+''', 'obj.run', ['shapes.py:Base.run', 'shapes.py:Child.run', 'shapes.py:Other.run']),
+    'an optional parameter of such a class': ('''
+from typing import Optional
+from shapes import Base, Other
+def go():
+    def _inner(obj: Optional[Base] = None, second: "Base | None" = None):
+        return obj.run()
+    return _inner(Other())
+''', 'obj.run', ['shapes.py:Base.run', 'shapes.py:Child.run', 'shapes.py:Other.run']),
+    'an attribute known by its annotation alone': ('''
+from shapes import Base, Child
+class Holder:
+    part: Base
+    def __init__(self, part):
+        self.part = part
+    def go(self):
+        return self.part.run()
+def go():
+    return Holder(Child()).go()
+''', 'self.part.run', ['shapes.py:Base.run', 'shapes.py:Child.run', 'shapes.py:Other.run']),
+    'what a function is annotated to return': ('''
+from shapes import Base, Child
+def make() -> Base:
+    return Child()
+def go():
+    return make().run()
+''', 'make().run', ['shapes.py:Base.run', 'shapes.py:Child.run', 'shapes.py:Other.run']),
+    'an attribute given two objects, known by its annotation': ('''
+from shapes import Base, Child, Other
+class Holder:
+    def __init__(self):
+        self.part: Base = Child()
+    def swap(self):
+        self.part = Other()
+def go():
+    return Holder().part.run()
+''', 'Holder().part.run', ['shapes.py:Base.run', 'shapes.py:Child.run', 'shapes.py:Other.run']),
+    'a method a sibling class gives the object first': ('''
+from shapes import Lone
+class Left(Lone):
+    pass
+class Right(Lone):
+    def run(self): return "Right"
+class Both(Left, Right):
+    pass
+def go():
+    def _inner(obj: Left):
+        return obj.run()
+    return _inner(Both())
+''', 'obj.run', ['shapes.py:Lone.run', 'app.py:Right.run']),
+    'an annotated name with an object in each branch': ('''
+from shapes import Base, Child, Other
+def go(flag=False):
+    obj: Base = Child()
+    if flag:
+        obj = Other()
+    return obj.run()
+''', 'obj', ['shapes.py:Child', 'shapes.py:Other']),
 }
 
 
+def declared(index, target):
+    """{(file, name, line)} a report means by `file:function`, `file:Class.method` or,
+    for `file:Class`, any method of that class."""
+    path, _, symbol = target.partition(':')
+    owner, _, name = symbol.rpartition('.')
+    if not owner and symbol in index.modules[path].classes:
+        return {(path, method, first_line(index, path, symbol, method))
+                for method in index.modules[path].classes[symbol].methods}
+    return {(path, name, first_line(index, path, owner, name))}
+
+
 @pytest.mark.parametrize('name', UNDECIDED)
-def test_a_name_with_two_meanings_makes_no_edge_and_is_reported(name, tmp_path):
+def test_a_name_with_two_meanings_makes_no_edge_and_is_reported(name, tmp_path, monkeypatch):
+    """The call has no edge, the report names the candidates, and what Python then ran
+    and the index does not draw is one of them."""
     text, read, targets = UNDECIDED[name]
-    files = {'app.py': text, 'tools.py': TOOLS}
+    files = {'app.py': text, 'tools.py': TOOLS, 'shapes.py': SHAPES}
     write(tmp_path, files)
     index = PyIndex(str(tmp_path), list(files))
-    called = [e for e in index.calls('app.py') if e[0] == 'go' and not e[4]]
-    assert called == []
+    candidates = set().union(*(declared(index, target) for target in targets))
+    shown = drawn(index, 'go')
+    assert not shown & candidates
     assert [(n, sorted(t)) for (_, _, n), t in index.ambiguous.items()] == [
         (read, sorted(targets))]
+    ran = executed(tmp_path, 'go', monkeypatch)
+    assert shown <= ran and ran - shown and ran - shown <= candidates
 
 
 @pytest.mark.parametrize('text', [
@@ -303,8 +679,36 @@ def test_a_name_someone_else_may_change_makes_no_edge(text, tmp_path):
     files = {'app.py': text, 'tools.py': TOOLS}
     write(tmp_path, files)
     index = PyIndex(str(tmp_path), list(files))
-    assert [e[2] for e in index.calls('app.py') if e[0] == 'use' and e[1] == 'tools.py'
-            and not e[4]] == []
+    assert said_to_run(index, 'app.py', 'use') == []
+
+
+@pytest.mark.parametrize('extra', [{}, {'via': ['wrong']}, {'on': ['Wrong']},
+                                   {'via': ['wrong'], 'on': ['Wrong']}])
+def test_a_made_up_edge_fails_the_comparisons_whatever_it_carries(extra, tmp_path, monkeypatch):
+    """The checks of this file, run on an index that was made to lie."""
+    files = {'app.py': 'from tools import run\ndef go():\n    run()\n', 'tools.py': TOOLS}
+    write(tmp_path, files)
+    index = PyIndex(str(tmp_path), list(files))
+    honest, real = drawn(index, 'go'), index.calls
+    false = ('go', 'tools.py', 'other', 1, extra)
+    monkeypatch.setattr(index, 'calls', lambda path: real(path) + [false] * (path == 'app.py'))
+    assert said_to_run(index, 'app.py', 'go')[1:] == [false]
+    assert drawn(index, 'go') - honest == {('tools.py', 'other', 4)}
+
+
+def test_a_mention_is_all_the_comparisons_leave_out(tmp_path, monkeypatch):
+    files = {'app.py': 'from tools import run\ndef go():\n    run()\n', 'tools.py': TOOLS}
+    write(tmp_path, files)
+    index = PyIndex(str(tmp_path), list(files))
+    honest, real = drawn(index, 'go'), index.calls
+    mentions = [('go', 'tools.py', 'other', 1, {'k': 'ref'}),
+                ('go', 'tools.py', 'real', 1, {'k': 'ref', 'via': ['delay']})]
+    monkeypatch.setattr(index, 'calls', lambda path: real(path) + mentions * (path == 'app.py'))
+    assert len(said_to_run(index, 'app.py', 'go')) == 1 and drawn(index, 'go') == honest
+    ghost = [('go', 'tools.py', 'nothing_of_the_kind', 1, {})]
+    monkeypatch.setattr(index, 'calls', lambda path: real(path) + ghost * (path == 'app.py'))
+    with pytest.raises(KeyError):
+        drawn(index, 'go')
 
 
 def test_a_repository_whose_root_is_a_package(tmp_path):

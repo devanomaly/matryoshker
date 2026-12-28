@@ -186,3 +186,117 @@ def test_an_inherited_method_verifies_a_hop(project):
     assert prep_data.unverified_symbol('RareBook.reserve', record)
     assert prep_data.unverified_symbol('RareBook.reserve', record, index) is None
     assert prep_data.unverified_symbol('RareBook.burn', record, index)
+
+
+SHAPES = '''
+    class Tool:
+        def run(self): pass
+        def stop(self): pass
+        label = "tool"
+    class Saw(Tool):
+        def run(self): pass
+    '''
+
+
+def test_an_annotation_with_several_implementations_leaves_a_mention(project):
+    """Which `run` is called is not in the source: the class is named, the method is not."""
+    index = project({'shapes.py': SHAPES, 'app.py': '''
+        from shapes import Tool, Saw
+        def start(tool: Tool, saw: Saw):
+            tool.run()
+            saw.run()
+            tool.stop()
+            tool.label.upper()
+        '''})
+    assert edges(index, 'app.py') == {
+        ('start', 'shapes.py', 'Tool'): {'k': 'ref', 'via': ['run', 'label.upper']},
+        ('start', 'shapes.py', 'Saw.run'): {},
+        ('start', 'shapes.py', 'Tool.stop'): {}}
+    assert index.ambiguous == {('app.py', 4, 'tool.run'): ['shapes.py:Tool.run',
+                                                          'shapes.py:Saw.run']}
+
+
+def test_an_annotation_does_not_choose_what_a_subclass_sets_again(project):
+    index = project({'shapes.py': SHAPES, 'app.py': '''
+        from shapes import Tool, Saw
+        class Holder:
+            part = Tool()
+        class Heir(Holder):
+            part = Saw()
+        def start(holder: Holder, heir: Heir):
+            holder.part.run()
+            heir.part.run()
+        '''})
+    assert edges(index, 'app.py') == {
+        ('Holder', 'shapes.py', 'Tool'): {}, ('Heir', 'shapes.py', 'Saw'): {},
+        ('start', 'app.py', 'Holder'): {'k': 'ref', 'via': ['part.run']},
+        ('start', 'shapes.py', 'Saw.run'): {}}
+    assert index.ambiguous == {('app.py', 8, 'holder.part'): ['app.py:Holder.part',
+                                                            'app.py:Heir.part']}
+
+
+QUEUE = {'line.py': '''
+    def task(fn):
+        fn.delay = lambda *args: fn(*args)
+        return fn
+    ''', 'jobs.py': '''
+    from functools import lru_cache
+    from line import task
+
+    @task
+    def send(): pass
+
+    @lru_cache
+    def price(): pass
+
+    def plain(): pass
+
+    class Book:
+        def reserve(self): pass
+    '''}
+
+
+@pytest.mark.parametrize('line, extra', [
+    ('plain.__name__.upper()', {'k': 'ref', 'via': ['__name__.upper']}),
+    ('plain.__doc__.strip().lower()', {'k': 'ref', 'via': ['__doc__.strip.lower',
+                                                           '__doc__.strip']}),
+    ('plain.delay()', {'k': 'ref', 'via': ['delay']}),            # nothing gave it a `delay`
+    ('price.cache_clear()', {'k': 'ref', 'via': ['cache_clear']}),
+    ('send.delay()', {'via': ['delay']}),
+    ('send.apply_async(countdown=3)', {'via': ['apply_async']}),
+    ('send.s(1).delay()', {'via': ['s.delay', 's']}),
+    ('send.si()', {'via': ['si']}),
+    ('send.signature((1,))', {'via': ['signature']}),
+    ('send.__name__.upper()', {'k': 'ref', 'via': ['__name__.upper']}),
+    ('send.delay.__name__.upper()', {'k': 'ref', 'via': ['delay.__name__.upper']}),
+    ('plain.__wrapped__.__name__.upper()', {'k': 'ref', 'via': ['__wrapped__.__name__.upper']}),
+    ('plain.__call__()', {'via': ['__call__']}),
+    ('plain().upper()', {'via': ['upper']}),
+    ('plain() + plain.__name__.upper()', {'via': ['__name__.upper']}),
+    ('plain.__name__.upper() + plain()', {'via': ['__name__.upper']}),
+])
+def test_a_call_on_an_attribute_of_a_function_is_a_call_of_the_attribute(project, line, extra):
+    """The function is called only when the attribute is known to run it."""
+    index = project({**QUEUE, 'desk.py': f'''
+        from jobs import send, price, plain
+        def start():
+            return {line}
+        '''})
+    name = line.partition('.')[0].partition('(')[0]
+    assert edges(index, 'desk.py') == {('start', 'jobs.py', name): extra}
+
+
+@pytest.mark.parametrize('line, found', [
+    ('Book.reserve.__name__.upper()', {'Book.reserve': {'k': 'ref', 'via': ['__name__.upper']}}),
+    ('Book.__name__.lower()', {'Book': {'k': 'ref', 'via': ['__name__.lower']}}),
+    ('Book().__class__.__name__.lower()', {'Book': {'via': ['__class__.__name__.lower']}}),
+    ('Book.objects.all()', {'Book': {'via': ['objects.all']}}),
+])
+def test_what_python_says_about_a_class_is_not_a_call_of_it(project, line, found):
+    index = project({**QUEUE, 'desk.py': f'''
+        from jobs import Book
+        def start():
+            return {line}
+        '''})
+    assert edges(index, 'desk.py') == {('start', 'jobs.py', symbol): extra
+                                       for symbol, extra in found.items()}
