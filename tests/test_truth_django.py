@@ -501,14 +501,20 @@ for part in ("leaf", "twig"):
 from django.urls import register_converter
 class Year:
     regex = "[0-9]{4}"
-    def to_python(self, value): return int(value)
+    def to_python(self, value): return value
     def to_url(self, value): return str(value)
+class Number(Year):
+    regex = "[a-z0-9]+"
+    def to_python(self, value): return int(value)
 register_converter(Year, "year")
+register_converter(Number, "number")
 def digits(request, pk): pass
 def byname(request, name): pass
 urlpatterns = [
     re_path(r"^obj/(?P<pk>\d+)/$", digits),
     path("obj/<slug:name>/", byname),
+    path("n/<number:pk>/", digits),
+    path("n/<slug:name>/", byname),
     path("y/<year:y>/", digits),
     path("y/<int:n>/", byname),
     path("y/<uuid:u>/", views.plain),
@@ -523,6 +529,7 @@ urlpatterns = [
     path("word/<str:w>/", views.plain),
 ]
 '''}, [('GET', '/obj/42/'), ('GET', '/obj/foo/'), ('GET', '/obj/\u0664\u0662/'),
+       ('GET', '/n/15/'), ('GET', '/n/foo/'), ('GET', '/n/a-b/'),
        ('GET', '/y/2024/'), ('GET', '/y/24/'), ('GET', '/y/0b9d4b10-1b1c-4b6e-8f0a-3c2d1e0f9a8b/'),
        ('GET', '/y/0B9D4B10-1B1C-4B6E-8F0A-3C2D1E0F9A8B/'), ('GET', '/open/7/and/more'),
        ('GET', '/open/x'), ('GET', '/very/loose/'), ('GET', '/loose/x'), ('GET', '/v12/deep/'),
@@ -1017,14 +1024,58 @@ grow(same)
     assert ask(tmp_path, ASK, [('GET', '/x/'), ('POST', '/x/')]) == ['405', 'push']
 
 
+ACTIONS = '''
+ONE = True
+class Reports(viewsets.ViewSet):
+    def list(self, request): return Response()
+    def retrieve(self, request, pk=None): return Response()
+    @action(detail=bool(1))
+    def report(self, request, pk=None): return Response()
+    @action(detail=ONE)
+    def summary(self, request, pk=None): return Response()
+'''
+
+
+def test_an_action_whose_detail_is_not_literal_gets_no_route(tmp_path, capsys):
+    """`detail` says whether the address has the key of one object. Read through a constant
+    it is known; computed, it is not: the action is a drop with no route of its own, and
+    where it would come first the map holds a subtree it cannot see into, so the detail
+    route is not said to answer `/reports/report/` for sure."""
+    write(tmp_path, {'views.py': VIEWS + ACTIONS, 'urls.py': ROUTER + '''
+router = SimpleRouter()
+router.register("reports", views.Reports, basename="r")
+urlpatterns = router.urls
+'''})
+    reset_parser_drops()
+    entries, _ = parse(str(tmp_path), ['urls.py'])
+    said = capsys.readouterr().err
+    assert parser_drops() == 1 and 'Reports.report: an action whose `detail` is not a ' \
+        'literal]: /reports/ line ' in said
+    assert [e['symbol'] for e in entries] == [
+        'Reports', 'Reports.list', 'Reports.retrieve', 'Reports.summary']
+    assert outside_routes() == [[2, '/reports/', [], ''], [3, '/reports/<path:rest>', [], '']]
+    probes = [('GET', '/reports/'), ('GET', '/reports/report/'), ('GET', '/reports/3/report/'),
+              ('GET', '/reports/3/summary/')]
+    assert [answer(entries, *probe, outside_routes()) for probe in probes] == [
+        'Reports.list', '? outside | Reports.retrieve', '? outside | None',
+        '? outside | Reports.summary']
+    assert ask(tmp_path, ASK, probes) == [
+        'Reports.list', 'Reports.retrieve', 'Reports.report', 'Reports.summary']
+
+
 def test_a_pattern_with_no_form_for_the_browser_says_so(tmp_path):
     """`\\w` is any letter of any alphabet: the route is on the map with an empty pattern,
-    and the map names it as a candidate without saying it takes the address."""
+    and the map names it as a candidate without saying it takes the address. So is the
+    route of a converter whose `to_python` may refuse what its pattern takes; one that
+    gives back what it is given keeps its pattern."""
     files, _ = PROJECTS['patterns that accept less than their address shows']
     write(tmp_path, dict({'views.py': VIEWS}, **files))
     entries, _ = parse(str(tmp_path), ['urls.py'])
-    assert [r for e in entries for r in e['routes'] if r[1] == '/word/<w>/'][0][3] == ''
+    patterns = {r[1]: r[3] for e in entries for r in e['routes'] if r[3:]}
+    assert patterns['/word/<w>/'] == '' and patterns['/n/<number:pk>/'] == ''
+    assert patterns['/y/<year:y>/'] == 'y/[0-9]{4}/'
     assert answer(entries, 'GET', '/word/caf\u00e9/').startswith('? byname | ')
+    assert answer(entries, 'GET', '/n/foo/') == '? digits | byname'
 
 
 def test_a_registry_that_is_no_router_is_left_alone(tmp_path):

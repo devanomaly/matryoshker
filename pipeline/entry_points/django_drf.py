@@ -467,6 +467,10 @@ class Mount(namedtuple('Mount', 'route shape maybe rx groups plain loose suffix'
         """The same place under a prefix the source does not show."""
         return self._replace(rx=None, plain=False)
 
+    def below(self):
+        """Where the routes of a viewset registered here begin: after one slash."""
+        return self if self.route.endswith('/') else self.shown('/', '/')
+
     def item(self, place, verbs):
         """`[place, address, verbs]`, and the pattern when the address is not all of it:
         '' when there is no telling whether this is what answers."""
@@ -540,6 +544,15 @@ def integer(node):
     if isinstance(node, ast.Constant) and type(node.value) is int:
         return node.value
     return None
+
+
+def gives_back(method):
+    """Whether a method does nothing but return its one argument, as it came."""
+    body = [stmt for stmt in method.body
+            if not (isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Constant))]
+    given = [arg.arg for arg in method.args.args[1:]]
+    return len(body) == 1 and isinstance(body[0], ast.Return) and len(given) == 1 \
+        and not method.decorator_list and getattr(body[0].value, 'id', None) == given[0]
 
 
 class Urls:
@@ -781,7 +794,9 @@ class Urls:
         """{name: pattern} of the converters the project registers for `path()` routes.
 
         The pattern is None when it is not a literal `regex` of a class of the project,
-        when two registrations disagree, or when `to_python` may refuse a value.
+        when two registrations disagree, or when `to_python` may refuse a value the pattern
+        takes: Django then goes on to the next route. Only a `to_python` of the project
+        that gives back what it is given is sure not to; no other is run or read further.
         """
         if self._converters is not None:
             return self._converters
@@ -801,11 +816,9 @@ class Urls:
                     owner, values = self.index.class_values(entity.path, entity.name, 'regex')
                     value = self._constant(owner[0], values[-1])[1] if values else None
                     reader = self.index.find_method(entity.path, entity.name, 'to_python')
-                    refuses = reader is not None and any(
-                        isinstance(n, ast.Raise) for n in ast.walk(
-                            self.index.class_info(*reader).methods['to_python']))
                     if isinstance(value, ast.Constant) and isinstance(value.value, str) \
-                            and len(values) == 1 and not refuses:
+                            and len(values) == 1 and reader is not None and gives_back(
+                                self.index.class_info(*reader).methods['to_python']):
                         pattern = value.value
                 found[name] = pattern if found.get(name, pattern) == pattern else None
         return found
@@ -1613,7 +1626,7 @@ class Urls:
         """A view the map has no place for keeps its pattern: it answers there all the
         same, and a later pattern with the same address does not."""
         if routed is not None:                # a viewset: its routes are not known
-            self._subtree(chain, mount.shown('/', '/'), None)
+            self._subtree(chain, mount.below(), None)
         else:
             self._add(chain, None, None, mount, pattern='', outside=name)
 
@@ -1660,6 +1673,10 @@ class Urls:
                 rx='(?!)', plain=False))
         allowed = self._allowed(path, name)
         for method, action, suffix, shape, tail in served:
+            if method is None:                  # see _extra_actions: `suffix` is a file
+                self._lost(suffix, shape, mount.below(), chain,
+                           f'{name}.{action}: an action whose `detail` is not a literal')
+                continue
             if allowed is not None and method and method.lower() not in allowed:
                 continue
             owner, base = self._provider(path, name, action)
@@ -1753,7 +1770,9 @@ class Urls:
     def _extra_actions(self, path, name, one, regex=True):
         """The `@action` routes of a viewset, each with whether it is on one object, in the
         order the router lists them: by the name of the method. What counts is what the class
-        ends up with, so a subclass that gives the name to something else removes the route."""
+        ends up with, so a subclass that gives the name to something else removes the route.
+        An action whose `detail` is not a literal has no route to give: its row has no verb,
+        then the file and the decorator, at the first place the action could take."""
         members = {}
         for owner in self.index.mro(path, name):
             info = self.index.class_info(*owner)
@@ -1772,7 +1791,10 @@ class Urls:
                     else self._exact(owner[0], given, env)
                 text = text or method
                 _, detail = self._constant(owner[0], argument(decorator, 1, 'detail'))
-                detail = bool(isinstance(detail, ast.Constant) and detail.value)
+                if not isinstance(detail, ast.Constant) or detail.value is None:
+                    found.append((None, method, owner[0], decorator, None, False))
+                    continue                    # on the list or on one object: not said
+                detail = bool(detail.value)
                 start = one if detail else ('', '', '')
                 tail = None if start[2] is None or not exact else f'{start[2]}/{text}'
                 routes[method] = (
