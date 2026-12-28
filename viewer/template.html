@@ -114,7 +114,7 @@
   #map{width:100%; height:100%; display:block; cursor:grab; touch-action:none;}
   #map.panning{cursor:grabbing;}
   #crumbs{position:absolute; top:10px; left:12px; display:flex; gap:6px; align-items:center; z-index:4;
-          font-family:"IBM Plex Mono",monospace; font-size:.72rem; flex-wrap:wrap; max-width:calc(100% - 24px);}
+          font-family:"IBM Plex Mono",monospace; font-size:.72rem; flex-wrap:wrap; max-width:calc(100% - 150px);}
   #crumbs button{padding:4px 12px; border:1px solid var(--line); background:var(--panel); border-radius:8px; color:var(--ink-2);}
   #crumbs button.on{background:var(--accent-soft); color:var(--accent-ink); border-color:var(--accent);}
   #crumbs .crumbfile{color:var(--accent-ink); background:var(--panel); border:1px solid var(--line); border-radius:8px; padding:4px 12px;}
@@ -169,6 +169,51 @@
   .flownode{fill:var(--panel); stroke-width:2;}
   .flowt1{font-family:"IBM Plex Mono",monospace; font-size:11px; fill:var(--ink); pointer-events:none;}
   .flowt2{font-family:"IBM Plex Mono",monospace; font-size:9.5px; fill:var(--ink-3); pointer-events:none;}
+
+  /* ---------- tree layout: switch, bar, find and drawing ---------- */
+  .seg{display:inline-flex; border:1px solid var(--line); border-radius:8px; overflow:hidden; background:var(--panel);}
+  .seg button{padding:4px 11px; color:var(--ink-2);}
+  .seg button + button{border-left:1px solid var(--line);}
+  .seg button[aria-pressed="true"]{background:var(--accent-soft); color:var(--accent-ink);}
+  #layout{position:absolute; top:10px; right:12px; z-index:4; font-family:"IBM Plex Mono",monospace; font-size:.72rem;}
+  #treebar{position:absolute; top:0; left:0; right:0; z-index:3; display:flex; flex-wrap:wrap; gap:6px 12px; align-items:center;
+           padding:46px 12px 8px; font-size:.72rem; color:var(--ink-2); background:var(--paper); border-bottom:1px solid var(--line);}
+  #treebar label{display:inline-flex; gap:6px; align-items:center;}
+  #treebar select{max-width:210px; padding:3px 6px; font:inherit; color:var(--ink); background:var(--panel); border:1px solid var(--line); border-radius:8px;}
+  #treebar .plain, #tfind button{padding:4px 11px; background:var(--panel); border:1px solid var(--line); border-radius:8px;}
+  #tcount{color:var(--ink-3);}
+  #tscale{position:absolute; left:14px; bottom:54px; padding:6px 10px; font-size:.68rem; color:var(--ink-2); pointer-events:none;
+          background:var(--panel); border:1px solid var(--line); border-radius:8px;}
+  #tscale b{display:block;}
+  #tscale span{display:flex; align-items:center; gap:7px;}
+  #tscale i{width:26px; background:var(--ink-3);}
+  #tscale i.gap{height:0; background:none; border-top:2px dashed var(--ink-3);}
+  #tscale i.back{border-color:var(--crit);}
+  #tfind{position:absolute; top:100%; right:12px; margin-top:8px; width:300px; padding:8px; font-size:.75rem;
+         background:var(--panel); border:1px solid var(--line); border-radius:10px; box-shadow:var(--shadow);}
+  #tfind .row{display:flex; gap:5px; align-items:center;}
+  #tfindq{flex:1; min-width:0; padding:4px 8px; font:inherit; color:var(--ink); background:var(--panel-2); border:1px solid var(--line); border-radius:8px;}
+  #tfindn{white-space:nowrap; color:var(--ink-3);}
+  #tfind button{padding:3px 8px;}
+  #tfindnote{color:var(--ink-2);}
+  #treebar[hidden], #treebar [hidden], #tscale[hidden], #tfind[hidden], #tfind [hidden]{display:none;}
+  #hint{right:58px;}
+  .tbox, .tchip, .tlink{cursor:pointer;}
+  .tbox.off, .tlink.off{opacity:.25;}
+  .tbox.sel .flownode{stroke-width:3.5;}
+  .tbox.found .flownode{fill:var(--warn-soft);}
+  .tbox.current .flownode{stroke-width:3.5; stroke-dasharray:6 3;}
+  .tstar{fill:var(--warn);}
+  .opensym.troot{margin:0 6px 12px 0;}
+  .tlink .line{fill:none; stroke:var(--ink-3); opacity:.75;}
+  .tlink.dash .line, .tlink.loose .line{stroke-dasharray:6 5;}
+  .tlink.cycle .line{stroke:var(--crit);}
+  .tlink.on .line, .tlink:hover .line{stroke:var(--accent); opacity:1;}
+  .tlink .reach{fill:none; stroke:transparent; stroke-width:16;}
+  .tchip rect{fill:var(--panel); stroke:var(--line);}
+  .tchip:hover rect{stroke:var(--accent);}
+  .tchip text{fill:var(--accent-ink);}
+  .tchip .reach{fill:transparent;}
 
   /* ---------- map: controls (zoom, hint, tooltip) ---------- */
   #zoomctl{position:absolute; bottom:14px; right:14px; display:flex; flex-direction:column; gap:6px;}
@@ -247,6 +292,25 @@
       <button class="crumbfile" id="btree" data-t-title="crumb.call_tree_title" hidden></button>
       <button class="crumbfile" id="bhid" data-t-title="crumb.hidden_title" hidden></button>
     </div>
+    <div class="seg" id="layout" role="group" data-t-aria="layout.aria">
+      <button id="ltree" data-t="layout.tree"></button><button id="lmap" data-t="layout.map"></button>
+    </div>
+    <div id="treebar" hidden>
+      <label id="trootwrap"><span data-t="tree.root"></span> <select id="troot"></select></label>
+      <span class="seg" id="tdir"><button data-tdir="out" data-t="tree.out"></button><button data-tdir="in" data-t="tree.in"></button></span>
+      <span class="seg"><button data-tside="down" data-t="tree.down"></button><button data-tside="side" data-t="tree.side"></button></span>
+      <button class="plain" id="tfindopen" title="Ctrl+F" data-t="tree.find"></button>
+      <label id="tloosewrap"><input type="checkbox" id="tloose"> <span id="tloosetext"></span></label>
+      <span id="tcount"></span>
+      <div id="tfind" role="search" hidden>
+        <div class="row"><input id="tfindq" data-t-ph="tree.find.placeholder" data-t-aria="tree.find.placeholder" autocomplete="off" spellcheck="false">
+          <span id="tfindn" aria-live="polite"></span>
+          <button id="tfindprev" data-t-aria="tree.find.prev">&#8593;</button><button id="tfindnext" data-t-aria="tree.find.next">&#8595;</button><button id="tfindclose" data-t-aria="tree.find.close">&times;</button></div>
+        <div id="tfindnote"></div>
+        <button id="tfindmap" data-t="tree.find.map" hidden></button>
+      </div>
+    </div>
+    <div id="tscale" hidden></div>
     <svg id="map" role="application" data-t-aria="map.aria">
       <defs>
         <marker id="arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
@@ -592,6 +656,58 @@ const UI_STRINGS = {
     'detail.frames': 'Stack ({n})',
     'detail.rules': 'Rules involved',
     'detail.entry_point': 'Entry point',
+    'layout.map': 'map',
+    'layout.tree': 'tree',
+    'layout.aria': 'How to draw this scene',
+    'tree.hint': 'click a box or a line = details · double-click a box = start there · drag a box = arrange (Shift: only that one) · Ctrl+F = find',
+    'tree.hint_usecase': 'click a box or a line = details · double-click a box = its symbols · drag a box = arrange (Shift: only that one) · Ctrl+F = find',
+    'tree.root': 'start at',
+    'tree.out': 'what it uses',
+    'tree.in': 'what uses it',
+    'tree.down': 'down',
+    'tree.side': 'sideways',
+    'tree.left_out': 'show links left out ({n})',
+    'tree.whole': 'fully open: {boxes} boxes, {p}% of the links left out',
+    'tree.complete': 'this tree draws every link',
+    'tree.unreached': '{n} boxes cannot be reached from here',
+    'tree.alone': 'nothing to show in this direction',
+    'tree.line.out': 'left out of the tree',
+    'tree.line.back': 'goes back up the tree',
+    'tree.open': 'open {n}',
+    'tree.close': 'close',
+    'tree.more': '+{n} more',
+    'tree.more_title': 'show the rest',
+    'tree.as_root': 'start the tree here',
+    'tree.has': 'contains',
+    'tree.runs': 'runs',
+    'tree.ref': 'mentions',
+    'tree.unit.imports': 'imports',
+    'tree.unit.calls': 'calls',
+    'tree.find': 'find',
+    'tree.find.placeholder': 'find in this tree',
+    'tree.find.at': '{n} of {total}',
+    'tree.find.none': 'Not in this tree.',
+    'tree.find.closed': '{n} in closed branches: the arrows open the way.',
+    'tree.find.map': 'search the whole map',
+    'tree.find.prev': 'previous',
+    'tree.find.next': 'next',
+    'tree.find.close': 'close find',
+    'detail.folder': 'Folder',
+    'detail.files': 'Files ({n})',
+    'link.title': 'Connection',
+    'link.imports': '{a} imports {b}',
+    'link.calls': '{a} calls {b}',
+    'link.has': '{a} contains {b}',
+    'link.runs': '{a} runs {b}',
+    'link.ref': '{a} mentions {b}',
+    'link.next': '{a} → {b}',
+    'link.import_list': 'Imports ({n})',
+    'link.call_list': 'Calls ({n})',
+    'link.more': '+{n} more',
+    'link.no_calls': 'No call was extracted here: the import may serve a constant, a type or a base class.',
+    'link.ucs_cross': 'Use-cases that take this step ({n})',
+    'link.ucs_both': 'Use-cases on both sides ({n})',
+    'link.ucs_both_note': 'they pass through both ends, not from one to the other',
     'export.title': 'Export statuses',
     'export.body': "Local status changes ({n}). Apply them to the status field of the use-cases in the repo's data file (via PR) to make them official:"
   },
@@ -706,6 +822,58 @@ const UI_STRINGS = {
     'detail.frames': 'Pilha ({n})',
     'detail.rules': 'Regras envolvidas',
     'detail.entry_point': 'Ponto de entrada',
+    'layout.map': 'mapa',
+    'layout.tree': 'árvore',
+    'layout.aria': 'Como desenhar esta cena',
+    'tree.hint': 'clique numa caixa ou linha = detalhes · duplo-clique numa caixa = começar nela · arraste uma caixa = arrumar (Shift: só ela) · Ctrl+F = achar',
+    'tree.hint_usecase': 'clique numa caixa ou linha = detalhes · duplo-clique numa caixa = seus símbolos · arraste uma caixa = arrumar (Shift: só ela) · Ctrl+F = achar',
+    'tree.root': 'começar em',
+    'tree.out': 'o que usa',
+    'tree.in': 'quem usa',
+    'tree.down': 'para baixo',
+    'tree.side': 'para o lado',
+    'tree.left_out': 'mostrar ligações que ficaram de fora ({n})',
+    'tree.whole': 'aberta por inteiro: {boxes} caixas, {p}% das ligações ficam de fora',
+    'tree.complete': 'esta árvore desenha todas as ligações',
+    'tree.unreached': '{n} caixas não são alcançadas a partir daqui',
+    'tree.alone': 'nada a mostrar nesta direção',
+    'tree.line.out': 'fora da árvore',
+    'tree.line.back': 'volta para cima na árvore',
+    'tree.open': 'abrir {n}',
+    'tree.close': 'recolher',
+    'tree.more': 'mais {n}',
+    'tree.more_title': 'mostrar o resto',
+    'tree.as_root': 'começar a árvore aqui',
+    'tree.has': 'contém',
+    'tree.runs': 'executa',
+    'tree.ref': 'cita',
+    'tree.unit.imports': 'imports',
+    'tree.unit.calls': 'chamadas',
+    'tree.find': 'achar',
+    'tree.find.placeholder': 'achar nesta árvore',
+    'tree.find.at': '{n} de {total}',
+    'tree.find.none': 'Não está nesta árvore.',
+    'tree.find.closed': '{n} em ramos fechados: as setas abrem o caminho.',
+    'tree.find.map': 'buscar no mapa inteiro',
+    'tree.find.prev': 'anterior',
+    'tree.find.next': 'próximo',
+    'tree.find.close': 'fechar busca',
+    'detail.folder': 'Pasta',
+    'detail.files': 'Arquivos ({n})',
+    'link.title': 'Conexão',
+    'link.imports': '{a} importa {b}',
+    'link.calls': '{a} chama {b}',
+    'link.has': '{a} contém {b}',
+    'link.runs': '{a} executa {b}',
+    'link.ref': '{a} cita {b}',
+    'link.next': '{a} → {b}',
+    'link.import_list': 'Imports ({n})',
+    'link.call_list': 'Chamadas ({n})',
+    'link.more': 'mais {n}',
+    'link.no_calls': 'Nenhuma chamada foi extraída aqui: o import pode servir a uma constante, um tipo ou uma classe base.',
+    'link.ucs_cross': 'Use-cases que dão este passo ({n})',
+    'link.ucs_both': 'Use-cases nos dois lados ({n})',
+    'link.ucs_both_note': 'passam pelas duas pontas, mas não de uma para a outra',
     'export.title': 'Exportar status',
     'export.body': 'Alterações locais de status ({n}). Aplique-as ao campo status dos use-cases no arquivo de dados do repo (via PR) para oficializar:'
   }
@@ -796,7 +964,7 @@ const ucclear = document.getElementById('ucclear');
 const results = document.getElementById('results');
 const input = document.getElementById('search');
 
-let scene = 'pac';          // 'ctx' | 'pac' | 'file' | 'flow'
+let scene = 'ctx';          // 'ctx' | 'pac' | 'file' | 'flow'
 let fileFocus = -1;         // symbols scene: index of the open file
 let selSym = null;          // symbols scene: selected symbol
 let activeEp = -1;          // index of the active entry point (lens in Context, focus elsewhere)
@@ -818,7 +986,8 @@ let k = 1, tx = 0, ty = 0;  // view transform (zoom + pan)
 // ==================== persistence (localStorage) ====================
 // per-viewer convenience; canonical updates go through the repo via PR
 const storeKey = `mtk:${META.repo || '?'}@${META.commit || '?'}`;
-const offs = { ctx: new Map(), pac: new Map(), file: new Map() }; // drag offsets per scene
+// drag offsets per scene; those of a tree (with its branch, or the box alone) are not stored
+const offs = { ctx: new Map(), pac: new Map(), file: new Map(), tree: new Map(), solo: new Map() };
 (function loadOffs(){
   try{
     const o = JSON.parse(localStorage.getItem(storeKey + ':pos') || '{}');
@@ -910,6 +1079,254 @@ function packClusters(entries){
 }
 // --- end pure layout geometry ---
 
+// --- tree layout: any graph of the map as a tree (data-contract 13.8) ---
+// Pure functions of the embedded data, no DOM and no globals besides the two blocks above:
+// tests/test_viewer_tree.py runs the three under bare `node`.
+//
+// A graph here is links(id) -> [{to, n, k}], in the order to draw them, `n` being how many
+// imports or calls the link stands for. A tree draws one line into each box, so every
+// other link is counted by hiddenLinks() instead of being forgotten.
+const TREE = {H: 40, MINW: 120, MAXW: 240, PADX: 12, T1: 6.7, T2: 5.8, LEVEL: 112, GAPX: 20, GAPY: 14,
+              COLGAP: 76, FANOUT: 8, BUDGET: 14, HEAD: [10, 14, 18, 22]};
+
+// Breadth first from the root: every node once, at its shortest distance.
+function spanTree(graph, root, limit = 5000){
+  const parent = new Map([[root, null]]), kids = new Map(), ids = [root];
+  for (let at = 0; at < ids.length && ids.length < limit; at++){
+    const mine = [];
+    for (const link of graph.links(ids[at])){
+      if (parent.has(link.to)) continue;
+      parent.set(link.to, ids[at]); mine.push(link); ids.push(link.to);
+    }
+    kids.set(ids[at], mine);
+  }
+  return {root, parent, kids, ids};
+}
+// Links among reached nodes that the tree does not draw; `cycle` when one leads back up.
+function hiddenLinks(graph, tree){
+  const out = [];
+  for (const id of tree.ids) for (const link of graph.links(id)){
+    if (link.to === id || !tree.parent.has(link.to) || tree.parent.get(link.to) === id) continue;
+    let up = id;
+    while (up !== null && up !== link.to) up = tree.parent.get(up);
+    out.push({from: id, to: link.to, link, cycle: up !== null});
+  }
+  return out;
+}
+// What is on screen, as nested {key, id, link, kids, total, isOpen, more}. A key is the path
+// from the root, so it survives opening and closing the rest. `pins` are children shown
+// although they fall past the first TREE.FANOUT.
+function shownTree(tree, {isOpen, wide, pins}){
+  return (function walk(id, link, key, depth){
+    const all = tree.kids.get(id) || [], opened = all.length > 0 && isOpen(key, depth);
+    const list = !opened ? [] : wide.has(key) ? all
+      : all.filter((l, n) => n < TREE.FANOUT || pins.has(treeKey(key, l.to)));
+    return {key, id, link, isOpen: opened, total: all.length, more: opened ? all.length - list.length : 0,
+            kids: list.map(l => walk(l.to, l, treeKey(key, l.to), depth + 1))};
+  })(tree.root, null, String(tree.root), 0);
+}
+const treeKey = (key, id) => key + '\u0000' + id;
+const flatTree = node => [node].concat(...node.kids.map(flatTree));
+// The keys from the root down to a node, as shownTree() names them.
+function treePath(tree, id){
+  const ids = [];
+  for (let n = id; n !== null; n = tree.parent.get(n)) ids.unshift(n);
+  const keys = [String(ids[0])];
+  for (const n of ids.slice(1)) keys.push(treeKey(keys[keys.length - 1], n));
+  return keys;
+}
+// As many levels as fit in TREE.BUDGET boxes, and at least one.
+function openingDepth(tree){
+  let best = 1;
+  for (let d = 2, n = 0; n < tree.ids.length; d++){
+    const had = n;
+    n = flatTree(shownTree(tree, {isOpen: (_, depth) => depth < d, wide: new Set(), pins: new Set()})).length;
+    if (n > TREE.BUDGET || n === had) break;     // full, or the rest is behind a wide branch
+    best = d;
+  }
+  return best;
+}
+// Boxes that match every word: names that start with it, names that hold it, then the rest.
+function findInTree(ids, box, query){
+  const words = fold(query).split(/\s+/).filter(Boolean), tiers = [[], [], []];
+  if (!words.length) return [];
+  for (const id of ids){
+    const b = box(id), name = fold(b.title), all = name + ' ' + fold(b.sub);
+    if (words.every(w => all.includes(w)))
+      tiers[name.startsWith(words[0]) ? 0 : words.every(w => name.includes(w)) ? 1 : 2].push(id);
+  }
+  return tiers.flat();
+}
+
+// Positions, by key. `down` grows to the bottom, `side` to the right; a parent sits in the
+// middle of its children, and no two boxes of a level overlap.
+function layoutTree(root, side, widthOf){
+  const at = new Map(), wide = [];
+  (function measure(n, d){ wide[d] = Math.max(wide[d] || 0, widthOf(n)); n.kids.forEach(k => measure(k, d + 1)); })(root, 0);
+  // `along` is the axis siblings are spread on, `depth` the one levels advance on
+  const level = d => side ? wide.slice(0, d).reduce((sum, w) => sum + w + TREE.COLGAP, 0) : d * TREE.LEVEL;
+  const size = n => side ? TREE.H : widthOf(n), gap = side ? TREE.GAPY : TREE.GAPX;
+  const along = new Map();
+  let cursor = 0;
+  const shift = (nodes, by) => nodes.forEach(n => { along.set(n.key, along.get(n.key) + by); shift(n.kids, by); });
+  (function place(n, d){
+    const start = cursor;
+    let v = start;
+    if (n.kids.length){
+      n.kids.forEach(k => place(k, d + 1));
+      const a = n.kids[0], b = n.kids[n.kids.length - 1];
+      v = (along.get(a.key) + along.get(b.key) + size(b) - size(n)) / 2;
+      if (v < start){ shift(n.kids, start - v); cursor += start - v; v = start; }
+    }
+    cursor = Math.max(cursor, v + size(n) + gap);
+    along.set(n.key, v);
+    at.set(n.key, {d, w: widthOf(n), h: TREE.H});
+  })(root, 0);
+  for (const [key, p] of at){
+    const v = along.get(key), l = level(p.d);
+    p.x = side ? l : v; p.y = side ? v : l;
+  }
+  return at;
+}
+const treeBoxW = b => Math.min(TREE.MAXW, Math.max(TREE.MINW,
+  2 * TREE.PADX + Math.max(textW(b.title, TREE.T1) + (b.star ? textW(b.star, TREE.T2) + 8 : 0), textW(b.sub, TREE.T2))));
+// Width of a line that stands for `n` imports or calls: each doubling adds the same step.
+const lineWidth = n => Math.min(9, 1.4 + Math.log2(Math.max(1, n || 1)));
+// The arrow head grows with its line, and the line stops where the head begins.
+const headFor = w => TREE.HEAD.find(s => s >= w * 2.3) || TREE.HEAD[TREE.HEAD.length - 1];
+function treeCurve(a, b, side, tip){
+  if (side){
+    const x1 = a.x + a.w, y1 = a.y + a.h / 2, x2 = b.x, y2 = b.y + b.h / 2, m = Math.max(24, (x2 - x1) / 2);
+    return `M${x1},${y1} C${x1 + m},${y1} ${x2 - m},${y2} ${x2 - tip},${y2}`;
+  }
+  const x1 = a.x + a.w / 2, y1 = a.y + a.h, x2 = b.x + b.w / 2, y2 = b.y, m = Math.max(24, (y2 - y1) / 2);
+  return `M${x1},${y1} C${x1},${y1 + m} ${x2},${y2 - m} ${x2},${y2 - tip}`;
+}
+// A link the tree leaves out, from the nearest sides of two boxes that can be anywhere.
+// Boxes stacked in one column are joined around their right side, not through the others.
+function looseCurve(a, b, tip){
+  if (Math.abs(b.y - a.y) > a.h && a.x < b.x + b.w && b.x < a.x + a.w){
+    const x1 = a.x + a.w, x2 = b.x + b.w + tip, y1 = a.y + a.h * .75, y2 = b.y + b.h * .75;
+    const bow = Math.max(x1, x2) + 20 + Math.min(60, Math.abs(y2 - y1) * .15);
+    return `M${x1},${y1} C${bow},${y1} ${bow},${y2} ${x2},${y2}`;
+  }
+  const ax = a.x + a.w / 2, bx = b.x + b.w / 2, level = Math.abs(b.y - a.y) <= a.h, below = b.y > a.y;
+  const y1 = level || below ? a.y + a.h : a.y, y2 = level || !below ? b.y + b.h + tip : b.y - tip;
+  const bend = level ? Math.max(y1, y2) + 34 : (y1 + y2) / 2;
+  return `M${ax},${y1} C${ax},${bend} ${bx},${bend} ${bx},${y2}`;
+}
+
+// ---- the graphs of the four scenes
+// Context and Packages: imports between groups of files. `groupOf` names the group of a file
+// (its folder, or the file itself), null for a file that is not shown.
+function importGraph(index, imports, groupOf, dir, weigh){
+  const out = new Map();
+  for (const [p, q] of imports){
+    const a = groupOf(p), b = groupOf(q);
+    if (a === null || b === null || a === b) continue;
+    const [from, to] = dir === 'out' ? [a, b] : [b, a];
+    const row = out.get(from) || out.set(from, new Map()).get(from);
+    (row.get(to) || row.set(to, []).get(to)).push([p, q]);
+  }
+  const calls = pairs => pairs.reduce((sum, [p, q]) => sum + index.out[p].x.filter(e => e[1] === q).length, 0);
+  const links = new Map();
+  for (const [from, row] of out)
+    links.set(from, [...row].map(([to, pairs]) => ({to, pairs, n: weigh === 'calls' ? calls(pairs) : pairs.length}))
+      .sort((a, b) => b.n - a.n || b.pairs.length - a.pairs.length || (a.to < b.to ? -1 : 1)));
+  return {links: id => links.get(id) || [], ids: [...links.keys()]};
+}
+// Symbols and the call trees: `file|Symbol`, `file|` for a whole file.
+const symId = (i, s) => i + '|' + (s || '');
+const symOf = id => { const at = id.indexOf('|'); return {i: +id.slice(0, at), s: id.slice(at + 1)}; };
+// `calls` both ways, one link per pair of symbols
+function symbolLinks(index, isShown){
+  const out = new Map(), into = new Map(), raw = [];
+  index.out.forEach((cd, i) => {
+    if (!isShown(i)) return;
+    for (const e of cd.n) if (e[0] !== e[1]) raw.push([symId(i, e[0]), symId(i, e[1]), e[2], e[3]]);
+    for (const e of cd.x) if (isShown(e[1])) raw.push([symId(i, e[0]), symId(e[1], e[2]), e[3], e[4]]);
+  });
+  const add = (map, from, to, line, x) => {
+    const row = map.get(from) || map.set(from, new Map()).get(from), had = row.get(to);
+    if (had) had.n++; else row.set(to, {to, n: 1, line, k: x.k || null, via: x.via || []});
+  };
+  for (const [a, b, line, x] of raw){ add(out, a, b, line, x); add(into, b, a, line, x); }
+  const list = (map, id) => [...(map.get(id) || new Map()).values()];
+  return {out: id => list(out, id), into: id => list(into, id)};
+}
+// `start` is {i, symbol}, or an entry point. The file or the class a tree starts at lists what
+// it contains. A class whose inherited method was called (a task that is dispatched) goes on
+// to its own methods: its base class will run them. An inherited route has no code of its
+// own: it goes on to what it `runs` (6.1), then to what the class it was mounted on sets.
+function symbolGraph(files, sym, dir, start){
+  const root = symId(start.i, start.symbol);
+  const members = (i, s) => {
+    const f = files[i], c = f.c.find(x => x[0] === s);
+    const names = s ? (c ? c[3].map(m => s + '.' + m) : []) : f.c.map(x => x[0]).concat(f.f.map(x => x[0]));
+    return names.map(name => ({to: symId(i, name), n: 1, k: 'has'}));
+  };
+  const dispatched = id => sym.into(id).some(e => e.via.some(v => !v.includes('.')
+    && sym.out(e.to).some(x => x.line === e.line && x.to.endsWith('.' + v))));
+  const links = id => {
+    const {i, s} = symOf(id), has = dir === 'out' ? sym.out(id) : sym.into(id);
+    if (id === root && start.via)
+      return (start.runs || (start.vi != null ? [[start.vi, start.via]] : []))
+        .map(([j, x]) => ({to: symId(j, x), n: 1, k: 'runs'})).concat(sym.out(symId(i, s.split('.')[0])));
+    if (!s) return members(i, '').concat(dir === 'out' ? sym.out(symId(i, '<module>')) : []);
+    if (i === start.i && files[i].c.some(c => c[0] === s) && (id === root || !start.symbol)) return members(i, s).concat(has);
+    if (dir === 'out' && dispatched(id)) return members(i, s).filter(m => sym.out(m.to).length).concat(has);
+    return has;
+  };
+  const cache = new Map();       // one link per target, the first kind wins
+  return {root, links: id => {
+    if (!cache.has(id)){
+      const once = new Map();
+      for (const l of links(id)) if (l.to !== id && !once.has(l.to)) once.set(l.to, l);
+      cache.set(id, [...once.values()]);
+    }
+    return cache.get(id);
+  }};
+}
+// A use-case: its frames when it declares them, else its hops, level by level. `step(id)` is
+// the hop or the frame behind a box.
+function usecaseGraph(u){
+  const links = new Map(), step = new Map(), tops = [];
+  const add = (from, link) => (links.get(from) || links.set(from, []).get(from)).push(link);
+  if (u.frames){
+    u.frames.forEach((f, n) => { step.set('f' + f.id, {...f, n: String(n + 1)}); });
+    for (const f of u.frames) f.parent ? add('f' + f.parent, {to: 'f' + f.id, n: 1, k: f.e, note: f.en}) : tops.push('f' + f.id);
+  } else {
+    const rows = groupHops(u.hops).map(lv => lv.hops.map((h, j) => {
+      const id = 'h' + lv.n + '.' + j;
+      step.set(id, {...h, n: lv.fan ? lv.n + String.fromCharCode(97 + j) : String(lv.n)});
+      return id;
+    }));
+    tops.push(...(rows[0] || []));
+    rows.slice(1).forEach((row, n) => { for (const a of rows[n]) for (const b of row) add(a, {to: b, n: 1, k: 'next'}); });
+  }
+  if (tops.length !== 1) for (const id of tops) add('uc', {to: id, n: 1, k: 'next'});
+  return {root: tops.length === 1 ? tops[0] : 'uc', links: id => links.get(id) || [], step: id => step.get(id)};
+}
+// Which use-cases go from one file to the other in one step (`cross`), and which only pass
+// through both (`both`). By file, like every join with the registry (5.1).
+function usecasesOn(ucs, pairs){
+  const cross = [], both = [];
+  ucs.forEach((u, j) => {
+    const steps = new Set(), seen = new Set(u.hops.concat(u.frames || []).map(x => x.i));
+    if (u.frames){
+      const by = new Map(u.frames.map(f => [f.id, f]));
+      for (const f of u.frames) if (by.has(f.parent)) steps.add(by.get(f.parent).i + '>' + f.i);
+    } else {
+      const rows = groupHops(u.hops);
+      rows.slice(1).forEach((lv, n) => { for (const a of rows[n].hops) for (const b of lv.hops) steps.add(a.i + '>' + b.i); });
+    }
+    if (pairs.some(([a, b]) => a !== b && steps.has(a + '>' + b))) cross.push(j);
+    else if (pairs.some(([a, b]) => a !== b && seen.has(a) && seen.has(b))) both.push(j);
+  });
+  return {cross, both};
+}
+// --- end tree layout ---
+
 // '(root)' is an identifier, not prose: it is also a localStorage key, so it is the
 // same string in every language.
 function clusterKey(p){
@@ -976,7 +1393,9 @@ function resolveFlowPick(pick, live){
 function render(){
   flowPick = resolveFlowPick(flowPick, {uc: activeUC >= 0, ep: activeEp >= 0, tree: !!treeRoot});
   symPos = new Map(); stubPos = new Map(); callerPos = new Map();
-  if (scene === 'pac') renderPac();
+  paintLayout();
+  if (isTree()){ layoutPac(); renderTree(); }   // `pos` tells the panels which files are shown
+  else if (scene === 'pac') renderPac();
   else if (scene === 'ctx') renderCtx();
   else if (scene === 'flow') renderFlow();
   else renderFile();
@@ -1040,6 +1459,7 @@ function renderPac(){
 // packages-scene overlay: dim/selection/hits + trail of the active UC + import edges of the selected file
 function paintState(){
   if (scene !== 'pac') return;
+  if (isTree()){ renderTree(); return; }
   const ucSet = new Set();
   let seq = [], rows = [];
   if (activeUC >= 0){
@@ -1253,6 +1673,7 @@ function callerFiles(i){
 }
 // call edges of the symbols scene + highlight of the selected symbol
 function paintFileEdges(){
+  if (isTree()){ renderTree(); return; }
   const cd = callsOf(fileFocus);
   const g = world.querySelector('#fedges');
   if (!g) return;
@@ -1532,26 +1953,381 @@ function renderFlow(){
   if (sig !== flowDrawn && fitFlow()) flowDrawn = sig;   // a bailed fit stays pending, and is retried
 }
 
+// ==================== tree layout: any scene as a tree ====================
+// The default drawing. `asTree` changes how the open scene is drawn, never the selection:
+// both layouts show the same file, symbol, use-case or entry point.
+let asTree = true;
+let treeDir = 'out';                                    // 'out': what the root uses; 'in': what uses it
+const treeSide = {ctx: true, pac: true, file: true, flow: false}; // grows to the right (true) or down
+let treeFolder = null;                                  // Context: the folder at the root
+let treeLoose = false;                                  // draw the links the tree leaves out
+let treePick = null;                                    // {id} of a box, or {from, to} of a link
+let treeQuery = null, treeTurn = 0;                     // find: null when closed
+let treeOpen = new Map(), treeWide = new Set(), treePins = new Set(); // by key (shownTree)
+let treeSig = '', treeNow = null;                       // what is on screen
+const treebar = document.getElementById('treebar'), tfind = document.getElementById('tfind');
+const tfindq = document.getElementById('tfindq');
+
+const isTree = () => asTree && !(scene === 'flow' && flowPick === null);
+let symCache = {};
+function symbols(){ return symCache[showMuted] || (symCache[showMuted] = symbolLinks(GRAPH, visible)); }
+const treeName = (i, s) => s === '<module>' ? t('detail.module_level') : s ? s.split('.').pop() : baseName(F[i].p);
+function starMark(files){
+  if (!showStars) return '';
+  const ranks = files.map(i => starRank.indexOf(i) + 1).filter(Boolean);
+  return !ranks.length ? '' : files.length === 1 ? '★ ' + ranks[0] : '★ ×' + ranks.length;
+}
+function symbolBox(id){
+  const {i, s} = symOf(id);
+  return {title: treeName(i, s), sub: (s.includes('.') ? s.split('.')[0] + ' · ' : '') + (s ? baseName(F[i].p) : clusterKey(F[i].p)),
+          g: F[i].g, tip: F[i].p + (s ? ' : ' + s : ''), star: s ? '' : starMark([i])};
+}
+// an entry point whose symbol the extractor never saw starts at its file
+const epStart = ep => ep.via || (ep.symbol && (F[ep.i].f.some(x => x[0] === ep.symbol)
+  || F[ep.i].c.some(c => c[0] === ep.symbol.split('.')[0]))) ? ep : {i: ep.i, symbol: null};
+// The graph of the scene, its root and its boxes. `sig` changes when it is another tree.
+function treeSource(){
+  if (scene === 'ctx' || scene === 'pac'){
+    const ctx = scene === 'ctx', groups = new Map();
+    F.forEach((f, i) => { const c = clusterKey(f.p);
+      if (visible(i) && !(ctx && hiddenCks.has(c))) (groups.get(c) || groups.set(c, []).get(c)).push(i); });
+    const shownFile = i => visible(i) && !(ctx && hiddenCks.has(clusterKey(F[i].p)));
+    const g = importGraph(GRAPH, IMP, i => !shownFile(i) ? null : ctx ? clusterKey(F[i].p) : i, treeDir, ctx ? 'imports' : 'calls');
+    // no choice yet: the folder with most imports or the file with most calls, so there is something to see
+    const weight = id => g.links(id).reduce((sum, l) => sum + l.n, 0);
+    const busiest = g.ids.reduce((a, b) => a === null || weight(b) > weight(a) ? b : a, null);
+    if (ctx){
+      const root = groups.has(treeFolder) ? treeFolder : selected >= 0 && groups.has(clusterKey(F[selected].p)) ? clusterKey(F[selected].p) : busiest !== null ? busiest : groups.keys().next().value;
+      const main = c => { const n = new Map(); groups.get(c).forEach(i => n.set(F[i].g, (n.get(F[i].g) || 0) + 1));
+        return [...n].sort((a, b) => b[1] - a[1])[0][0]; };
+      return {links: g.links, root, unit: 'imports', groups, total: groups.size,
+              box: c => ({title: c, sub: t('ctx.files', {n: groups.get(c).length}), g: main(c), star: starMark(groups.get(c)), tip: c})};
+    }
+    const root = selected >= 0 && visible(selected) ? selected : busiest !== null ? busiest : F.findIndex((_, i) => visible(i));
+    return {links: g.links, root, unit: 'calls', groups, total: F.filter((_, i) => visible(i)).length,
+            box: i => ({title: baseName(F[i].p), sub: clusterKey(F[i].p), g: F[i].g, tip: F[i].p, star: starMark([i])})};
+  }
+  if (scene === 'flow' && flowPick === 'uc'){
+    const u = UCS[activeUC], g = usecaseGraph(u);
+    return {links: g.links, root: g.root, step: g.step, usecase: true, box: id => {
+      if (id === 'uc') return {title: u.name, sub: u.actor, tip: u.name};
+      const x = g.step(id);
+      return {title: treeName(x.i, x.s), sub: (x.s || '').includes('.') ? x.s.split('.')[0] + ' · ' + baseName(F[x.i].p) : x.s ? baseName(F[x.i].p) : clusterKey(F[x.i].p),
+              g: F[x.i].g, n: x.n, tip: x.r || F[x.i].p};
+    }};
+  }
+  const start = scene === 'file' ? {i: fileFocus, symbol: selSym} : flowPick === 'ep' ? epStart(ENTRY_POINTS[activeEp]) : treeRoot;
+  const dir = scene === 'file' ? treeDir : 'out', g = symbolGraph(F, symbols(), dir, start);
+  return {links: g.links, root: g.root, unit: 'calls', symbols: true, start, box: symbolBox};
+}
+const LINK_NOTE = {has: 'tree.has', runs: 'tree.runs', ref: 'tree.ref', queue: 'flow.stack.edge.queue',
+                   on_commit: 'flow.stack.edge.on_commit', worker: 'flow.stack.edge.worker', inbound: 'flow.stack.edge.inbound'};
+const linkNote = l => LINK_NOTE[l.k] ? t(LINK_NOTE[l.k]) : l.k === 'other' ? clip(l.note || '', STACK.EDGECAP) : '';
+const HANDOVER = ['queue', 'on_commit', 'worker', 'inbound', 'other'];
+
+function renderTree(){
+  const src = treeSource(), side = treeSide[scene];
+  const sig = [scene, src.usecase ? 'uc' + activeUC : scene === 'flow' ? flowPick + activeEp : treeDir, src.root, showMuted, [...hiddenCks]].join('\u0000');
+  const fresh = sig !== treeSig;
+  if (fresh){
+    treeSig = sig; treePick = null; treeTurn = 0;
+    treeOpen = new Map(); treeWide = new Set(); treePins = new Set(); offs.tree.clear(); offs.solo.clear();
+  }
+  const reuse = !fresh && treeNow && treeNow.sig === sig;
+  const tree = reuse ? treeNow.tree : spanTree(src, src.root);
+  const loose = reuse ? treeNow.loose : hiddenLinks(src, tree);
+  const deep = reuse ? treeNow.deep : openingDepth(tree);
+  const boxes = new Map(), box = id => boxes.get(id) || boxes.set(id, src.box(id)).get(id);
+  const top = shownTree(tree, {isOpen: (key, d) => treeOpen.has(key) ? treeOpen.get(key) : d < deep, wide: treeWide, pins: treePins});
+  const nodes = flatTree(top), at = layoutTree(top, side, n => treeBoxW(box(n.id)));
+  (function moved(n, dx, dy){          // drags are deltas over the computed places
+    const p = at.get(n.key), a = offs.tree.get(n.key) || {dx: 0, dy: 0}, o = offs.solo.get(n.key) || {dx: 0, dy: 0};
+    p.x += dx + a.dx + o.dx; p.y += dy + a.dy + o.dy;
+    n.kids.forEach(k => moved(k, dx + a.dx, dy + a.dy));
+  })(top, 0, 0);
+  const byId = new Map(nodes.map(n => [n.id, n]));
+  const left = loose.filter(h => byId.has(h.from) && byId.has(h.to));
+  const touches = (from, to) => !treePick ? null : treePick.id !== undefined ? from === treePick.id || to === treePick.id
+                                                                          : from === treePick.from && to === treePick.to;
+  // a row of "contains" is said once; how the work is handed over is said on every line
+  const said = (n, j) => j > 0 && ['has', 'runs', 'ref'].includes(n.kids[j].link.k) && n.kids[j].link.k === n.kids[j - 1].link.k;
+  const lines = nodes.flatMap(n => n.kids.map((k, j) => ({from: n.id, to: k.id, link: k.link, quiet: said(n, j), a: at.get(n.key), b: at.get(k.key)})))
+    .concat(left.filter(h => treeLoose || touches(h.from, h.to))
+      .map(h => ({from: h.from, to: h.to, link: h.link, loose: true, cycle: h.cycle, a: at.get(byId.get(h.from).key), b: at.get(byId.get(h.to).key)})));
+  const lit = treePick && new Set(lines.filter(l => touches(l.from, l.to)).flatMap(l => [l.from, l.to]).concat(treePick.id !== undefined ? treePick.id : []));
+  const hits = treeQuery ? findInTree(tree.ids, box, treeQuery) : [], current = hits[treeTurn];
+  // a new tree is fitted once; opening, picking and dragging keep the view
+  const fitted = !fresh && treeNow && treeNow.fitted;
+  treeNow = {sig, fitted, src, tree, loose, deep, nodes, at, lines, hits, box, top, side, byId};
+
+  let s = '';
+  lines.forEach((l, n) => {
+    const on = touches(l.from, l.to), w = lineWidth(l.link.n), h = headFor(w), color = on ? 'a' : l.cycle ? 'c' : 'g';
+    const d = l.loose ? looseCurve(l.a, l.b, h * .9) : treeCurve(l.a, l.b, side, h * .9), note = l.loose || l.quiet ? '' : linkNote(l.link);
+    const cls = 'tlink' + (l.loose ? ' loose' : '') + (l.cycle ? ' cycle' : '') + (HANDOVER.includes(l.link.k) ? ' dash' : '') + (on ? ' on' : on === false ? ' off' : '');
+    s += `<g class="${cls}" data-tlink="${n}"><path class="reach" d="${d}"/><path class="line" style="stroke-width:${w.toFixed(1)}" marker-end="url(#t${color}${h})" d="${d}"/>` +
+      (note ? `<text class="flowt2" x="${side ? l.b.x - h - 2 : l.b.x + l.b.w / 2 + 8}" y="${!side ? l.b.y - 12 : l.b.y + l.b.h / 2 + (l.b.y < l.a.y ? -7 : 14)}"${side ? ' text-anchor="end"' : ''}>${esc(note)}</text>` : '') + `</g>`;
+  });
+  nodes.forEach((n, j) => {
+    const b = box(n.id), p = at.get(n.key), pad = 2 * TREE.PADX, starW = b.star ? textW(b.star, TREE.T2) + 8 : 0;
+    const cls = 'tbox' + (treePick && treePick.id === n.id ? ' sel' : lit && !lit.has(n.id) ? ' off' : '') + (hits.includes(n.id) ? ' found' : '') + (treeQuery && n.id === current ? ' current' : '');
+    s += `<g class="${cls}" data-tbox="${j}" transform="translate(${p.x},${p.y})"><title>${esc(b.tip)}</title>` +
+      `<rect class="flownode" width="${p.w}" height="${p.h}" rx="8" style="stroke:${b.g ? CATCOLOR(b.g) : 'var(--accent)'}"/>` +
+      `<text class="flowt1" x="${TREE.PADX}" y="17">${esc(clipText(b.title, p.w - pad - starW, TREE.T1))}</text>` +
+      `<text class="flowt2" x="${TREE.PADX}" y="31">${esc(clipText(b.sub, p.w - pad, TREE.T2))}</text>` +
+      (b.star ? `<text class="flowt2 tstar" x="${p.w - TREE.PADX}" y="17" text-anchor="end">${esc(b.star)}</text>` : '') +
+      (b.n ? `<g class="fbadge"><circle r="10"/><text>${esc(b.n)}</text></g>` : '') + `</g>`;
+  });
+  nodes.forEach((n, j) => {
+    if (!n.total) return;
+    const p = at.get(n.key), more = n.isOpen && n.more, label = !n.isOpen ? '+' + n.total : more ? t('tree.more', {n: n.more}) : '−';
+    const w = Math.max(20, textW(label, TREE.T2) + 14);
+    const x = side ? p.x + p.w + w / 2 - 6 : p.x + p.w / 2, y = side ? p.y + p.h / 2 : p.y + p.h + 7;
+    s += `<g class="tchip" data-tchip="${j}" transform="translate(${x},${y})"><title>${esc(n.isOpen ? (more ? t('tree.more_title') : t('tree.close')) : t('tree.open', {n: n.total}))}</title>` +
+      `<circle class="reach" r="16"/><rect x="${-w / 2}" y="-9" width="${w}" height="18" rx="9"/><text class="flowt2" y="3.5" text-anchor="middle">${esc(label)}</text></g>`;
+  });
+  world.innerHTML = s;
+  paintTreebar(src, tree, loose, left, nodes);
+  if (!fitted) treeNow.fitted = fitLayout();
+}
+
+// the switch, and what only one of the two layouts shows
+function paintLayout(){
+  const on = isTree();
+  document.getElementById('lmap').setAttribute('aria-pressed', String(!asTree));
+  document.getElementById('ltree').setAttribute('aria-pressed', String(asTree));
+  document.getElementById('hint').textContent = t(!on ? 'hint' : scene === 'flow' && flowPick === 'uc' ? 'tree.hint_usecase' : 'tree.hint');
+  treebar.hidden = !on;
+  if (!on){ tfind.hidden = true; document.getElementById('tscale').hidden = true; }
+}
+function paintTreebar(src, tree, loose, left, nodes){
+  const roots = document.getElementById('troot'), listed = !src.usecase && scene !== 'flow';
+  document.getElementById('trootwrap').hidden = !listed;
+  document.getElementById('tdir').hidden = !listed;
+  if (listed){
+    const key = [scene, showMuted, [...hiddenCks]].join();
+    if (roots.dataset.key !== key){
+      roots.dataset.key = key;
+      const option = (v, text) => `<option value="${esc(v)}">${esc(text)}</option>`;
+      const groups = src.groups || new Map([...new Set(F.map(f => clusterKey(f.p)))].map(c => [c, F.map((_, i) => i).filter(i => visible(i) && clusterKey(F[i].p) === c)]));
+      roots.innerHTML = [...groups].filter(g => g[1].length).sort((a, b) => a[0] < b[0] ? -1 : 1).map(([c, files]) => scene === 'ctx' ? option(c, c)
+        : `<optgroup label="${esc(c)}">${files.map(i => option(i, F[i].p.startsWith(c + '/') ? F[i].p.slice(c.length + 1) : F[i].p)).join('')}</optgroup>`).join('');
+    }
+    roots.value = scene === 'file' ? fileFocus : src.root;
+  }
+  treebar.querySelectorAll('[data-tdir]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.tdir === treeDir)));
+  treebar.querySelectorAll('[data-tside]').forEach(b => b.setAttribute('aria-pressed', String((b.dataset.tside === 'side') === treeSide[scene])));
+  // what a tree cannot say, next to it: how many links are not on screen
+  const all = tree.ids.length - 1 + loose.length, n = left.length;
+  document.getElementById('tloosewrap').hidden = !loose.length;
+  document.getElementById('tloose').checked = treeLoose;
+  document.getElementById('tloosetext').textContent = t('tree.left_out', {n});
+  document.getElementById('tcount').textContent = tree.ids.length === 1 ? t('tree.alone') : !loose.length ? t('tree.complete')
+    : t('tree.whole', {boxes: tree.ids.length, p: Math.max(1, Math.round(100 * loose.length / all))});
+  // Context and Packages stand for the whole repository: say what this root does not lead to
+  const missing = src.groups ? src.total - tree.ids.length : 0;
+  if (missing) document.getElementById('tcount').textContent += ' · ' + t('tree.unreached', {n: missing});
+  const scale = document.getElementById('tscale');
+  const drawn = treeNow.lines.filter(l => l.loose);
+  scale.hidden = !src.unit && !drawn.length;
+  scale.innerHTML = (!src.unit ? '' : `<b>${esc(t('tree.unit.' + src.unit))}</b>` + [1, 10, 100].map(x =>
+    `<span><i style="height:${lineWidth(x).toFixed(1)}px"></i>${x}</span>`).join('')) +
+    (drawn.some(l => !l.cycle) ? `<span><i class="gap"></i>${esc(t('tree.line.out'))}</span>` : '') +
+    (drawn.some(l => l.cycle) ? `<span><i class="gap back"></i>${esc(t('tree.line.back'))}</span>` : '');
+  tfind.hidden = treeQuery === null;
+  if (treeQuery !== null){
+    const {hits, byId} = treeNow, asked = treeQuery.trim(), closed = hits.filter(id => !byId.has(id)).length;
+    document.getElementById('tfindn').textContent = !asked ? '' : hits.length ? t('tree.find.at', {n: treeTurn + 1, total: hits.length}) : '';
+    document.getElementById('tfindnote').textContent = asked && !hits.length ? t('tree.find.none') : closed ? t('tree.find.closed', {n: closed}) : '';
+    document.getElementById('tfindmap').hidden = !(asked && !hits.length);
+  }
+}
+// The space between the tree bar and the hint. Trees are never blown up past 1.2.
+function fitWhole(){
+  let bb;
+  try { bb = world.getBBox(); } catch(e){ return null; }
+  const W = svg.clientWidth, top = treebar.offsetHeight, free = Math.max(svg.clientHeight - top - 34, 1);
+  if (!bb.width || !W) return null;
+  k = Math.min(W / (bb.width + 40), free / (bb.height + 40), 1.2);
+  tx = (W - bb.width * k) / 2 - bb.x * k;
+  ty = top + (free - bb.height * k) / 2 - bb.y * k;
+  apply();
+  return {bb, W, top, free};
+}
+// A tree opens readable: when all of it would shrink the labels too far it opens at the
+// size of fitTree(), with its root on screen, and the rest is a pan away.
+function fitLayout(){
+  const room = treeNow && fitWhole();
+  if (!room) return false;
+  if (k >= TREE_MIN_K) return true;
+  k = TREE_MIN_K;
+  const {bb, W, top, free} = room, p = treeNow.at.get(treeNow.top.key);
+  const spareX = W - bb.width * k, spareY = free - bb.height * k;
+  tx = spareX > 0 ? spareX / 2 - bb.x * k : treeNow.side ? 24 - p.x * k : W / 2 - (p.x + p.w / 2) * k;
+  ty = spareY > 0 ? top + spareY / 2 - bb.y * k : treeNow.side ? top + free / 2 - (p.y + p.h / 2) * k : top + 20 - p.y * k;
+  apply();
+  return true;
+}
+// the box that was touched stays under the pointer while the rest makes room
+function keepInPlace(key, change){
+  const a = treeNow.at.get(key); change(); renderTree();
+  const b = treeNow.at.get(key);
+  if (a && b){ tx += (a.x - b.x) * k; ty += (a.y - b.y) * k; apply(); }
+}
+// Two quick clicks on one box start the tree there. Told apart here and not by `dblclick`,
+// because the first click redraws the box and the browser then sees two targets.
+let lastTap = {id: null, at: 0};
+function treeClick(el, at){
+  if (el.dataset.tchip != null){
+    const n = treeNow.nodes[+el.dataset.tchip];
+    keepInPlace(n.key, () => n.isOpen && n.more ? treeWide.add(n.key) : treeOpen.set(n.key, !n.isOpen));
+  } else if (el.dataset.tlink != null){
+    const l = treeNow.lines[+el.dataset.tlink];
+    treePick = {from: l.from, to: l.to}; renderTree(); linkDetail(l);
+  } else {
+    const {id} = treeNow.nodes[+el.dataset.tbox], twice = lastTap.id === id && at - lastTap.at < 400;
+    lastTap = {id: twice ? null : id, at};
+    if (twice){ rootAt(id); return; }
+    treePick = {id}; renderTree(); boxDetail(id);
+  }
+}
+// Another root for the tree on screen: the same selection the map would have made.
+function rootAt(id){
+  if (treeNow.src.usecase){ const x = treeNow.src.step(id); if (x) go('file', {i: x.i}); return; }
+  if (scene === 'ctx'){ treeFolder = id; render(); return; }
+  if (scene === 'pac'){ selectFile(id); return; }
+  const {i, s} = symOf(id), symbol = s && s !== '<module>' ? s : null;
+  if (scene === 'file'){ go('file', {i, sym: symbol}); symDetail(); }
+  else openCallTree(i, symbol);
+}
+function boxDetail(id){
+  const {src} = treeNow;
+  if (scene === 'ctx') folderDetail(id);
+  else if (scene === 'pac') selectFile(id, false);
+  else if (src.usecase){ if (id === 'uc') setUC(activeUC); else selectFile(src.step(id).i, false); return; }
+  else { const {i, s} = symOf(id); if (s && s !== '<module>') symDetail(i, s); else selectFile(i, false); }
+  if (id !== src.root) dbody.insertAdjacentHTML('afterbegin', `<button class="opensym troot" data-troot>${esc(t('tree.as_root'))}</button>`);
+}
+function folderDetail(c){
+  const files = treeNow.src.groups.get(c);
+  dtitle.textContent = t('detail.folder');
+  dbody.innerHTML = `<div class="path">${esc(c)}</div><h3>${esc(t('detail.files', {n: files.length}))}</h3><ul>` +
+    files.map(i => `<li class="sym">${fileLink(i)}</li>`).join('') + `</ul>`;
+}
+// What a line stands for: its imports, its calls and the use-cases that take that step.
+const LINK_ROWS = 40;
+const LINK_VERB = {has: 'link.has', runs: 'link.runs', ref: 'link.ref'};
+function linkDetail(l){
+  const {src} = treeNow, list = (key, rows) => !rows.length ? '' : `<h3>${esc(t(key, {n: rows.length}))}</h3><ul>` +
+    rows.slice(0, LINK_ROWS).map(r => `<li class="sym">${r}</li>`).join('') + `</ul>` +
+    (rows.length > LINK_ROWS ? `<div class="muted">${esc(t('link.more', {n: rows.length - LINK_ROWS}))}</div>` : '');
+  const symLink = (i, s) => `<a class="symlink" data-opensym="${i}" data-sym="${esc(s)}">${esc(s === '<module>' ? t('detail.module_level') : s)}</a>`;
+  const ucs = (key, js, note) => !js.length ? '' : `<h3>${esc(t(key, {n: js.length}))}</h3>` + (note ? `<div class="muted">${esc(t(note))}</div>` : '') +
+    `<ul>${js.map(j => `<li><a class="filelink" data-setuc="${j}">${esc(UCS[j].name)}</a></li>`).join('')}</ul>`;
+  // the arrow of a "used by" tree points at the user: say it in the direction of the code
+  const back = treeDir === 'in' && listedScene() && l.link.k !== 'has', a = back ? l.to : l.from, b = back ? l.from : l.to;
+  const name = id => treeNow.box(id).title;
+  let verb = 'link.imports', body = '', pairs = [];
+  if (src.usecase){
+    const x = src.step(l.to), from = l.from === 'uc' ? null : src.step(l.from);
+    verb = 'link.next';
+    body = `<p>${esc(x.r || '')}</p>` + (x.why ? `<div class="muted">${esc(x.why)}</div>` : '');
+    if (from) pairs = [[from.i, x.i]];
+  } else if (src.symbols){
+    const from = symOf(a), to = symOf(b);
+    verb = LINK_VERB[l.link.k] || 'link.calls';
+    if (l.link.line) body = `<div class="muted">${fileLink(from.i)} :${l.link.line}${l.link.n > 1 ? ' · ×' + l.link.n : ''}${l.link.via.length ? ' · ' + esc(t('detail.via', {names: l.link.via.join(', ')})) : ''}</div>`;
+    body += `<div class="sym">${from.s ? symLink(from.i, from.s) : fileLink(from.i)} → ${to.s ? symLink(to.i, to.s) : fileLink(to.i)}</div>`;
+    pairs = [[from.i, to.i]];
+  } else {
+    pairs = l.link.pairs;
+    const calls = pairs.flatMap(([p, q]) => GRAPH.out[p].x.filter(e => e[1] === q).map(e => `${symLink(p, e[0])} → ${symLink(q, e[2])} <span class="muted">:${e[3]}</span>`));
+    body = (scene === 'ctx' ? list('link.import_list', pairs.map(([p, q]) => `${fileLink(p)} → ${fileLink(q)}`)) : '') + list('link.call_list', calls) +
+      (calls.length ? '' : `<p class="muted">${esc(t('link.no_calls'))}</p>`);
+  }
+  const {cross, both} = usecasesOn(UCS, pairs);
+  dtitle.textContent = t('link.title');
+  dbody.innerHTML = `<strong>${esc(t(verb, {a: name(a), b: name(b)}))}</strong>` + body +
+    ucs('link.ucs_cross', cross) + ucs('link.ucs_both', both, 'link.ucs_both_note');
+}
+const listedScene = () => scene !== 'flow';
+
+// arrow heads of the tree layout: one per colour and size, so a head grows with its line
+document.querySelector('#map defs').insertAdjacentHTML('beforeend', [['g', 'ink-3'], ['a', 'accent'], ['c', 'crit']].flatMap(([c, token]) =>
+  TREE.HEAD.map(size => `<marker id="t${c}${size}" viewBox="0 0 10 10" refX="1" refY="5" markerUnits="userSpaceOnUse" markerWidth="${size}" markerHeight="${size}" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--${token})"/></marker>`)).join(''));
+
+// ---- controls
+function setLayout(tree){ asTree = tree; treeSig = ''; treeQuery = null; flowDrawn = ''; render(); fitScene(); }
+document.getElementById('lmap').onclick = () => setLayout(false);
+document.getElementById('ltree').onclick = () => setLayout(true);
+document.getElementById('troot').addEventListener('change', e => {
+  rootAt(scene === 'ctx' ? e.target.value : scene === 'pac' ? +e.target.value : symId(+e.target.value, ''));
+});
+treebar.addEventListener('click', e => {
+  const d = e.target.closest('[data-tdir]'), side = e.target.closest('[data-tside]');
+  if (d){ treeDir = d.dataset.tdir; render(); }
+  if (side){ treeSide[scene] = side.dataset.tside === 'side'; offs.tree.clear(); offs.solo.clear(); renderTree(); fitLayout(); }
+});
+document.getElementById('tloose').addEventListener('change', e => { treeLoose = e.target.checked; renderTree(); });
+document.getElementById('tfindopen').onclick = () => openFind();
+// Find looks inside the tree on screen, closed branches included. On the map, and when the
+// tree has no match, the search of the header looks everywhere.
+function openFind(){
+  if (treeQuery === null) treeQuery = '';
+  renderTree(); tfindq.focus(); tfindq.select();
+}
+function closeFind(){ treeQuery = null; treeTurn = 0; tfindq.value = ''; renderTree(); }
+function goFound(step){
+  const {hits, tree} = treeNow; if (!hits.length) return;
+  treeTurn = (treeTurn + step + hits.length) % hits.length;
+  const path = treePath(tree, hits[treeTurn]);
+  path.slice(0, -1).forEach(key => treeOpen.set(key, true)); path.forEach(key => treePins.add(key));
+  renderTree();
+  const p = treeNow.at.get(path[path.length - 1]);
+  k = Math.max(k, TREE_MIN_K); tx = svg.clientWidth / 2 - (p.x + p.w / 2) * k; ty = svg.clientHeight / 2 - (p.y + p.h / 2) * k;
+  apply();
+}
+tfindq.addEventListener('input', () => { treeQuery = tfindq.value; treeTurn = 0; renderTree(); goFound(0); });
+tfind.addEventListener('keydown', e => {
+  if (e.key === 'Escape'){ e.stopPropagation(); closeFind(); }
+  else if (e.key === 'Enter' && e.target === tfindq){ e.preventDefault(); goFound(e.shiftKey ? -1 : 1); }
+});
+document.getElementById('tfindprev').onclick = () => goFound(-1);
+document.getElementById('tfindnext').onclick = () => goFound(1);
+document.getElementById('tfindclose').onclick = closeFind;
+document.getElementById('tfindmap').onclick = () => { input.value = treeQuery; closeFind(); input.focus(); input.dispatchEvent(new Event('input')); };
+// pressed again inside the field, the shortcut is the browser's own
+document.addEventListener('keydown', e => {
+  if (e.key.toLowerCase() !== 'f' || !(e.ctrlKey || e.metaKey) || e.shiftKey || e.altKey) return;
+  const field = isTree() ? tfindq : input;
+  if (document.activeElement === field) return;
+  e.preventDefault();
+  if (isTree()) openFind(); else { input.focus(); input.select(); }
+});
+
 // ==================== scene navigation ====================
 function go(sc, opts={}){
   scene = sc;
   if (sc === 'file' && opts.i != null){ fileFocus = opts.i; selSym = opts.sym || null; }
   if (sc !== 'file') selSym = null;
   render();
-  if (sc === 'flow') fitFlow(); else fit();
+  fitScene();
   if (sc === 'file') fileDetail();
 }
+function fitScene(){ return isTree() ? fitLayout() : scene === 'flow' ? fitFlow() : fit(); }
 document.getElementById('bctx').onclick = ()=> go('ctx');
 document.getElementById('bpac').onclick = ()=> go('pac');
 document.getElementById('bflow').onclick = ()=> go('flow');
 document.getElementById('bep').addEventListener('click', ()=>{ activeEp = -1; render(); });
 document.getElementById('btree').addEventListener('click', ()=>{ treeRoot = null; render(); });
 document.getElementById('bhid').addEventListener('click', ()=>{ hiddenCks.clear(); saveHidden(); render(); });
-// Esc goes up one level: search results > selected symbol > symbols/flow scene >
+// Esc goes up one level: search results > find and picked box of a tree > selected symbol > symbols/flow scene >
 // entry point or call tree root > selected file > active use-case > context
 document.addEventListener('keydown', e=>{
   if (e.key !== 'Escape') return;
   if (results.style.display === 'block'){ results.style.display='none'; input.value=''; searchHits=new Set(); paintState(); }
+  else if (isTree() && treeQuery !== null) closeFind();
+  else if (isTree() && treePick){ treePick = null; renderTree(); }
   else if (scene === 'file' && selSym){ selSym = null; paintFileEdges(); fileDetail(); }
   else if (scene === 'file' || scene === 'flow'){ go('pac'); }
   else if (activeEp >= 0){ activeEp = -1; render(); }
@@ -1608,6 +2384,7 @@ function fitTop(){
   return true;
 }
 function centerOn(i){
+  if (isTree()) return;          // a tree starts at the selected file already
   const c = nodeCenter(i);
   if (!c) return;
   k = Math.max(k, 1.4);
@@ -1624,7 +2401,7 @@ svg.addEventListener('wheel', e=>{
 }, {passive:false});
 document.getElementById('zin').onclick = ()=>{ k=Math.min(8,k*1.35); apply(); };
 document.getElementById('zout').onclick = ()=>{ k=Math.max(0.12,k/1.35); apply(); };
-document.getElementById('zfit').onclick = fit;
+document.getElementById('zfit').onclick = () => isTree() ? fitWhole() : fit();
 
 let pan = null, downEl = null, lastHit = null, drag = null, rafPending = false; // transient state of the current gesture
 function sceneRerender(){
@@ -1632,9 +2409,10 @@ function sceneRerender(){
   rafPending = true;
   requestAnimationFrame(()=>{ rafPending = false; render(); });
 }
-function dragTargetFor(el){
+function dragTargetFor(el, alone){
   // dragging: always in Context and Symbols; in Packages only with an active UC (per-UC arrangement)
   if (!el) return null;
+  if (el.dataset.tbox != null) return {map: alone ? 'solo' : 'tree', key: treeNow.nodes[+el.dataset.tbox].key};
   if (scene === 'ctx' && el.dataset.ck != null) return {map:'ctx', key: el.dataset.ck};
   if (scene === 'file' && el.classList.contains('pill')) return {map:'file', key: fileFocus + ':' + el.dataset.sym};
   if (scene === 'file' && el.dataset.stub != null)
@@ -1646,9 +2424,9 @@ function dragTargetFor(el){
 }
 svg.addEventListener('pointerdown', e=>{
   // stash the target NOW: setPointerCapture retargets pointerup to the svg
-  downEl = e.target.closest('[data-stacktoggle],[data-hidectx],[data-i],[data-sym],[data-stub],[data-ck]');
+  downEl = e.target.closest('[data-tbox],[data-tchip],[data-tlink],[data-stacktoggle],[data-hidectx],[data-i],[data-sym],[data-stub],[data-ck]');
   lastHit = downEl;
-  const dt = dragTargetFor(downEl);
+  const dt = dragTargetFor(downEl, e.shiftKey);
   if (dt){
     const base = offs[dt.map].get(dt.key) || {dx:0, dy:0};
     drag = {...dt, sx:e.clientX, sy:e.clientY, bdx:base.dx, bdy:base.dy};
@@ -1686,12 +2464,14 @@ svg.addEventListener('pointerup', e=>{
   // the folder-hiding cross consumes the click before the box click (which navigates to Packages)
   if (el.dataset.stacktoggle != null){ flowStack = !flowStack; renderFlow(); return; }
   if (el.dataset.hidectx != null){ hiddenCks.add(el.dataset.hidectx); saveHidden(); render(); return; }
+  if (isTree()){ treeClick(el, e.timeStamp); return; }
   if (el.dataset.i != null) selectFile(+el.dataset.i);
   else if (el.dataset.sym != null){ selSym = (selSym === el.dataset.sym ? null : el.dataset.sym); paintFileEdges(); symDetail(); }
   else if (el.dataset.stub != null) selectFile(+el.dataset.stub);
   else if (el.dataset.ck != null){ go('pac'); }
 });
 svg.addEventListener('dblclick', e=>{
+  if (isTree()) return;            // treeClick() counts the clicks of a tree
   // pointer capture retargets dblclick to the svg, so fall back to the last node pressed
   const el = e.target.closest('[data-i],[data-stub]') ||
              (lastHit && lastHit.closest('[data-i],[data-stub]'));
@@ -1703,9 +2483,8 @@ svg.addEventListener('pointerleave', ()=> tip.style.opacity = 0);
 
 // ==================== detail panel (file / symbol / entry point) ====================
 function fileLink(i){ return `<a class="filelink" data-go="${i}">${esc(baseName(F[i].p))}</a>`; }
-function selectFile(i){
-  selected = i;
-  if (scene === 'pac') paintState();
+function selectFile(i, reroot = true){
+  if (reroot){ selected = i; paintState(); }   // a box of a tree opens its panel and stays where it is
   const f = F[i];
   dtitle.textContent = t('detail.file');
   // the way back: a file opened from a use-case's Flow (a frame-only file above all,
@@ -1747,27 +2526,28 @@ function fileDetail(){
   dbody.innerHTML = `<div class="path">${esc(f.p)}</div>
     <div class="muted">${esc(t('detail.symbols_stats', {c:f.c.length, f:f.f.length, n:cd.n.length, x:cd.x.length}))}</div>
     <button class="opensym" data-tree="file">${esc(t('detail.call_tree_here'))}</button>
-    <p class="muted" style="font-size:.72rem">${esc(t('detail.symbols_help'))}</p>`;
+` +
+    (isTree() ? '' : `<p class="muted" style="font-size:.72rem">${esc(t('detail.symbols_help'))}</p>`);
 }
 // One row of "Calls" / "Called by". The two lists are the same edges read from each end.
 function relRow(r){
   const name = r.s === '<module>' ? t('detail.module_level') : r.s;
   const notes = (r.k === 'ref' ? [t('detail.ref')] : []).concat(
     r.via.length ? [t('detail.via', {names: r.via.join(', ')})] : []);
-  const where = r.i === fileFocus
+  const where = scene === 'file' && r.i === fileFocus
     ? `<a class="symlink" data-selsym="${esc(r.s)}">${esc(name)}</a>`
     : `<a class="symlink" data-opensym="${r.i}" data-sym="${esc(r.s)}">${esc(name)}</a> <span class="muted">${esc(t('detail.in'))}</span> <a class="filelink" data-openfile="${r.i}">${esc(baseName(F[r.i].p))}</a>`;
   return `<li class="sym">${where} <span class="muted">:${r.line}${notes.length ? ' · ' + esc(notes.join(' · ')) : ''}</span></li>`;
 }
-function symDetail(){
-  if (!selSym){ fileDetail(); return; }
-  const {calls, callers} = relations(GRAPH, fileFocus, selSym);
+function symDetail(i = fileFocus, sym = selSym){
+  if (!sym){ fileDetail(); return; }
+  const {calls, callers} = relations(GRAPH, i, sym);
   // a caller in a hidden category (tests) is counted, and listed once the toggle shows it
   const seen = callers.filter(r=>visible(r.i)), hidden = callers.length - seen.length;
   dtitle.textContent = t('detail.symbol');
-  dbody.innerHTML = `<div class="path">${esc(F[fileFocus].p)}</div>
-    <strong class="sym">${esc(selSym)}</strong>
-    <div><button class="opensym" data-tree="sym">${esc(t('detail.call_tree_here'))}</button></div>
+  dbody.innerHTML = `<div class="path">${esc(F[i].p)}</div>
+    <strong class="sym">${esc(sym)}</strong>
+    <div><button class="opensym" data-tree="sym" data-of="${i}" data-sym="${esc(sym)}">${esc(t('detail.call_tree_here'))}</button></div>
     <h3>${esc(t('detail.calls', {n: calls.length}))}</h3><ul>${calls.map(relRow).join('')}</ul>
     <h3>${esc(t('detail.called_by', {n: seen.length}))}</h3><ul>${seen.map(relRow).join('')}</ul>` +
     (hidden ? `<div class="muted" style="font-size:.7rem">${esc(t('detail.hidden', {n: hidden}))}</div>` : '');
@@ -1799,16 +2579,21 @@ dbody.addEventListener('change', e=>{
     saveSt(); refreshUCChips(); setUC(activeUC, {pick: false});   // repaint only
   }
 });
+// launcher of the Flow scene: a whole file, or one symbol of it
+function openCallTree(i, symbol){
+  treeRoot = {i, symbol};
+  activeEp = -1;
+  flowPick = 'tree';
+  go('flow');
+}
 dbody.addEventListener('click', e=>{
+  if (e.target.closest('[data-troot]')){ rootAt(treePick.id); return; }
   const su = e.target.closest('[data-setuc]');
   if (su){ setUC(+su.dataset.setuc); return; }
   const ct = e.target.closest('[data-tree]');
   if (ct){
-    // launcher of the Flow scene from the symbols scene: file level, or one symbol of it
-    treeRoot = {i: fileFocus, symbol: ct.dataset.tree === 'sym' ? selSym : null};
-    activeEp = -1;
-    flowPick = 'tree';
-    go('flow');
+    const one = ct.dataset.tree === 'sym';
+    openCallTree(one ? +ct.dataset.of : fileFocus, one ? ct.dataset.sym : null);
     return;
   }
   const a = e.target.closest('[data-go]');
@@ -1862,7 +2647,8 @@ function setUC(j, opts={}){
   uclist.querySelectorAll('.uc').forEach((el,i)=> el.classList.toggle('active', i===j));
   ucclear.hidden = j < 0;
   if (j >= 0){
-    if (scene === 'file') go('pac');
+    // in a tree the use-case is a drawing of its own, not an overlay
+    if (asTree && opts.pick !== false) go('flow'); else if (scene === 'file') go('pac');
     const u = UCS[j];
     dtitle.textContent = t('detail.usecase');
     const order = new Map();
@@ -1982,7 +2768,8 @@ function pickEntryPoint(j){
   treeRoot = null;
   flowPick = 'ep';
   const ep = ENTRY_POINTS[activeEp];
-  if (scene === 'ctx'){ render(); }        // Context: the entry point becomes a lens
+  if (asTree) go('flow');                  // a tree of its own, as for a use-case
+  else if (scene === 'ctx'){ render(); }   // Context: the entry point becomes a lens
   else if (scene === 'flow'){ render(); }  // Flow: redraw as this entry point's call tree
   else {
     if (scene !== 'pac') go('pac'); else render();
@@ -2093,11 +2880,11 @@ if (mutedCats.length){
   document.getElementById('mutedlabel').textContent = mutedCats.map(c=>(c.label||c.id).toLowerCase()).join(' + ');
 }
 document.getElementById('tgtests').addEventListener('change', e=>{
-  showMuted = e.target.checked; render(); fit();
+  showMuted = e.target.checked; render(); fitScene();
 });
 document.getElementById('tgstars').addEventListener('change', e=>{
   showStars = e.target.checked;
-  if (scene === 'pac') render();
+  if (scene === 'pac' || isTree()) render();
 });
 
 // ==================== boot ====================
@@ -2108,6 +2895,6 @@ document.getElementById('commitline').textContent =
 refreshUCChips();
 render();
 fit();
-window.addEventListener('resize', () => scene === 'flow' && treeTop ? fitTree() : isStackDrawn() ? fitTop() : fit());
+window.addEventListener('resize', fitScene);
 })();
 </script>

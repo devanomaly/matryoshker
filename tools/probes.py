@@ -307,7 +307,9 @@ STATE_PROBE_JS = r"""
     // above assumes they are off, and that assumption is worth asserting.
     toggles: {
       muted: !!document.getElementById('tgtests').checked,
-      stars: !!document.getElementById('tgstars').checked
+      stars: !!document.getElementById('tgstars').checked,
+      // absent before the tree layout existed: the map was the only drawing
+      tree: !!document.querySelector('#ltree[aria-pressed="true"]')
     }
   };
 }

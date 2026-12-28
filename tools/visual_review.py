@@ -190,12 +190,21 @@ def set_panel(page, state, header, body, want_open=True):
              f'{"open" if want_open else "closed"}')
 
 
+# state -> the scene it draws as a tree; every other state draws the map
+TREE_SCENES = {'context_tree': 'context', 'packages_tree': 'packages', 'symbols_tree': 'symbols',
+               'flow_usecase_tree': 'flow', 'flow_entry_point_tree': 'flow'}
+
+
 def drive(page, name, sel):
     """Puts the page into the named state, starting from a cold load."""
+    # A viewer from before the tree layout has no switch, and opens on the map already.
+    if name not in TREE_SCENES and page.locator('#lmap').count():
+        page.click('#lmap')
+        page.click('#bpac')
     if name == 'context':
         page.click('#bctx')
     elif name == 'packages':
-        pass  # the boot scene, and the empty selection state
+        pass  # the empty selection state
     elif name == 'symbols':
         page.dblclick(f'#world .node[data-i="{sel["focus"]}"]')
     elif name == 'symbols_symbol_selected':
@@ -239,6 +248,20 @@ def drive(page, name, sel):
         set_panel(page, name, '#starhdr', '#starlist')
     elif name == 'search_results':
         page.fill('#search', sel['query'])
+    elif name == 'context_tree':
+        pass  # the boot scene
+    elif name == 'packages_tree':
+        page.click('#bpac')
+    elif name == 'symbols_tree':
+        page.click('#bpac')
+        page.select_option('#troot', str(sel['focus']))
+        page.click(f'#dbody [data-open="{sel["focus"]}"]')
+    elif name == 'flow_usecase_tree':
+        set_panel(page, name, '#uchdr', '#ucwrap')
+        page.click(f'#uclist .uc[data-j="{sel["uc"]}"]')
+    elif name == 'flow_entry_point_tree':
+        set_panel(page, name, '#ephdr', '#eplist')
+        page.click('#eplist .ep >> nth=0')
     else:
         fail(f'unknown state: {name}')
 
@@ -310,17 +333,23 @@ def check_state(name, st):
     elif name == 'search_results':
         want(p['search']['open'], 'the search results are closed')
         want(p['search']['items'] > 0, 'the search results are empty')
+    elif name in TREE_SCENES:
+        in_scene(TREE_SCENES[name])
+        want(g['flow_nodes'] > 1, 'the tree has no branch')
+    want(st['toggles']['tree'] == (name in TREE_SCENES), 'the tree/map switch is on the wrong side')
     return bad
 
 
 def precondition(name, pre):
     """Returns a reason string when the state cannot be reached, else None."""
-    if name in ('flow_entry_point', 'flow_empty', 'context_entry_point_lens',
+    if name in TREE_SCENES and not pre['tree']:
+        return 'no tree layout'
+    if name in ('flow_entry_point', 'flow_entry_point_tree', 'flow_empty', 'context_entry_point_lens',
                 'entry_points_panel_open') and pre['entry_points'] < 1:
         return 'no entry points'
-    if name in ('flow_usecase', 'packages_usecase_overlay') and pre['uc_hops'] < 1:
+    if name in ('flow_usecase', 'flow_usecase_tree', 'packages_usecase_overlay') and pre['uc_hops'] < 1:
         return 'no use-case with hops'
-    if name in ('symbols', 'symbols_symbol_selected', 'flow_call_tree') \
+    if name in ('symbols', 'symbols_tree', 'symbols_symbol_selected', 'flow_call_tree') \
             and pre['focus_symbols'] < 1:
         return 'no visible file with symbols'
     if name == 'search_results' and pre['query_len'] < 2:
@@ -469,8 +498,10 @@ def cmd_run(args):
             # Run-level facts, on their own cold page so they never depend on --states.
             ctx, page, _e, _q = open_page()
             probe = page.evaluate(RUN_PROBE_JS)
+            has_tree = page.locator('#ltree').count() > 0
             ctx.close()
             pre = probe.pop('_pre')
+            pre['tree'] = has_tree
             sel = probe['selection']
             if args.focus_file:
                 idx = resolve_focus_file(builds, r, args.focus_file)

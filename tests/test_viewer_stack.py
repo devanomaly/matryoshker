@@ -207,7 +207,10 @@ def test_a_resize_keeps_the_stack_pinned_to_the_top(viewer_template):
     stack is drawn must go through fitTop() like every other refit (13.5)."""
     with open(viewer_template, encoding='utf-8') as fh:
         html = fh.read()
-    handler = re.search(r"addEventListener\('resize',\s*(.*?)\);\n", html)
-    assert handler, 'resize handler not found'
-    assert re.search(r'isStackDrawn\(\)\s*\?\s*fitTop\(\)\s*:\s*fit\(\)', handler.group(1)), (
-        'the resize handler must dispatch on isStackDrawn(), got: ' + handler.group(1))
+    assert "addEventListener('resize', fitScene);" in html, 'resize handler not found'
+    scene = re.search(r"function fitScene\(\)\{(.*?)\}\n", html)
+    assert scene and re.search(r"scene === 'flow'\s*\?\s*fitFlow\(\)", scene.group(1)), (
+        'fitScene() must leave the Flow scene to fitFlow()')
+    flow = re.search(r"function fitFlow\(\)\{(.*?)\}\n", html)
+    assert flow and re.search(r'isStackDrawn\(\)\s*\?\s*fitTop\(\)', flow.group(1)), (
+        'fitFlow() must dispatch on isStackDrawn()')

@@ -311,7 +311,7 @@ def test_the_file_panel_links_back_to_the_active_use_case(viewer_template):
     file never appears under "Use-cases passing here" (data-contract 7.4, 13.5)."""
     with open(viewer_template, encoding='utf-8') as fh:
         html = fh.read()
-    fn = extract_function(html, 'selectFile(i)')
+    fn = extract_function(html, 'selectFile(i')
     link = re.search(r'activeUC\s*>=\s*0\s*\?[^;]*?data-setuc="\$\{activeUC\}"', fn, re.S)
     assert link, ('selectFile must render a data-setuc link to the ACTIVE use-case, '
                   'guarded by activeUC >= 0')

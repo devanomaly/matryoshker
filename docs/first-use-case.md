@@ -231,7 +231,7 @@ hops. Contract: §5.4, §5.5 and §11 of the data contract.
 
 ## 7. What you should see
 
-Open `matryoshker.html`.
+Open `matryoshker.html`, click **map** at the top right, then *Packages*.
 
 - Sidebar, *Use-cases*: seven entries; yours is last, with an `inferred` chip.
 - Sidebar, *Entry points*, group *Other*: an entry named *Member renews a loan before it

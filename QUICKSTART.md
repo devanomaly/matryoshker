@@ -41,7 +41,7 @@ matryoshker.html: 133KB
 ```
 
 Open `matryoshker.html` in a browser (double-click it, or serve the directory
-statically). It opens in the **Packages** scene; the README's five-minute tour says what
+statically). It opens in the **Context** scene, drawn as a tree; the README's five-minute tour says what
 to click. `config/example-ddd.json` builds the same fixture with no route parser, which
 is the shape of a project that has use-cases but no Django/DRF routes.
 
@@ -224,8 +224,8 @@ page makes exactly one external request, the Google Fonts `<link>` in its `<head
 or behind a CSP that blocks it, the map is fully functional and falls back to the system
 fonts.
 
-It opens in **Packages**; *Context* goes up one level, double-clicking a file goes down
-to **Symbols**, and **Flow** appears in the breadcrumb once a use-case or entry point is
+It opens in **Context**, drawn as a tree; the switch at the top right draws the map instead.
+**Packages** goes down one level, double-clicking a file on the map goes down to **Symbols**, and **Flow** appears in the breadcrumb once a use-case or entry point is
 active. Esc goes up one level. The theme follows the host environment (system
 preference, or the host's `data-theme`). Node layouts and status drafts live in
 `localStorage`, per commit and per browser; a status draft is not a change to the
