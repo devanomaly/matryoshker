@@ -192,6 +192,21 @@ def go():
         kept()
     _inner()
 '''},
+    'a nested function handed to another one is run by that one, if at all': {'app.py': '''
+from tools import run, real
+def later(job): return job()
+def go():
+    def _inner():
+        return real()
+    run()
+    return later(_inner)
+'''},
+    'a lambda given to sorted runs there': {'app.py': '''
+from tools import run, real
+def go():
+    kept = lambda: real()
+    return sorted([1], key=lambda item: run())
+'''},
     'a class body has names of its own': {'app.py': '''
 from tools import run, real
 class Desk:
@@ -429,25 +444,41 @@ DIAMOND = '''
 class A:
     def go(self): return "A"
 class B(A):
-    def work(self): return super().go()
+    def go(self): return "B"
+    def work(self):
+        def _inner(): return self.go()
+        return super().go()
 class C(A):
     def go(self): return "C"
 class D(B, C):
-    pass
+    def past(self): return super(B, self).go()
+    def named(self): return A.go(self)
+    def lost(self): return super(type(self), self).go()
 '''
 
 
-@pytest.mark.parametrize('made, target', [('B()', 'A'), ('D()', 'C')])
-def test_super_goes_where_the_object_sends_it(tmp_path, monkeypatch, made, target):
-    """Every object whose class has the code contributes its own answer, and says so."""
-    files = {'app.py': DIAMOND + f'\ndef go():\n    return {made}.work()\n'}
+@pytest.mark.parametrize('made, method, target', [
+    ('B', 'work', 'A'), ('D', 'work', 'C'), ('D', 'past', 'C'), ('D', 'named', 'A'),
+    ('D', 'lost', 'B')])
+def test_a_method_is_looked_up_where_the_code_and_the_object_say(
+        tmp_path, monkeypatch, made, method, target):
+    """`super()`, `super(Class, self)` and `Base.go(self)` each start somewhere else in the
+    MRO of the object. The edges that hold for its class, and what `runs` lists, are what
+    Python ran; a `super` whose class is not in the source is on record instead."""
+    files = {'app.py': DIAMOND + f'\ndef go():\n    return {made}().{method}()\n'}
     write(tmp_path, files)
-    lines = files['app.py'].splitlines()
-    ran = {lines[line - 2] for _, _, line in executed(tmp_path, 'work', monkeypatch)}
-    assert ran == {f'class {target}:' if target == 'A' else f'class {target}(A):'}
-    edges = {(symbol, tuple(extra.get('on', ()))) for source, _, symbol, _, extra
-             in PyIndex(str(tmp_path), list(files)).calls('app.py') if source == 'B.work'}
-    assert edges == {('A.go', ('B',)), ('C.go', ('D',))}
+    index = PyIndex(str(tmp_path), list(files))
+    assert executed(tmp_path, method, monkeypatch) == {
+        ('app.py', 'go', first_line(index, 'app.py', target, 'go'))}
+    said = [symbol for source, _, symbol, _, extra in said_to_run(index, 'app.py')
+            if source.endswith('.' + method) and ('app.py', made) in extra.get('on', [('app.py', made)])]
+    assert said == ([] if method == 'lost' else [f'{target}.go'])
+    assert index.runs('app.py', made, method)[1:] == [('app.py', symbol) for symbol in said]
+    # what a nested function nobody calls would run is named, and no more
+    assert ('B.work', 'B.go', 'ref') in {(source, symbol, extra.get('k'))
+                                         for source, _, symbol, _, extra in index.calls('app.py')}
+    assert {text: found for (_, _, text), found in index.ambiguous.items()} == {
+        'super(type(self), self)': ['app.py:D', 'app.py:B', 'app.py:C', 'app.py:A']}
 
 
 def test_a_name_set_to_none_stops_the_search_for_an_inherited_method(tmp_path):
@@ -798,6 +829,8 @@ def python_finds(root, importer, name, ahead=(), installed=(), module=None):
 
 
 PYPROJECT = '[project]\nname = "sample"\n'
+NAMESPACE = {'cli.py': 'import ns.client\n', 'service.py': 'def run(): pass\n',
+             'ns/service.py': 'def run(): pass\n', 'ns/client.py': 'from service import run\n'}
 LAYOUTS = {
     'a file of that name among the tests is not the standard library': dict(
         files={'tests/json.py': 'def loads(s): return "mock"\n',
@@ -826,11 +859,17 @@ LAYOUTS = {
         files={'tool/__init__.py': '', 'tool/config.py': '', 'extras/config.py': '',
                'tool/check.py': 'import config\nif __name__ == "__main__":\n    pass\n'},
         importer='tool/check.py', name='config', leads='tool/config.py'),
-    'unless the folder above its package has the name': dict(
+    'unless the folder above its package has the name: run as a module, it finds that': dict(
         files={'tool/__init__.py': '', 'tool/config.py': '', 'config.py': '',
                'tool/check.py': 'import config\nif __name__ == "__main__":\n    pass\n'},
-        importer='tool/check.py', name='config', module=('', 'tool.check'),
-        leads='config.py'),
+        importer='tool/check.py', name='config', module=('', 'tool.check'), leads=None,
+        either=[('', 'config.py'), ('tool', 'tool/config.py')]),
+    'a folder with no __init__ and the one above it both have the name': dict(
+        files=NAMESPACE, importer='ns/client.py', name='service', module=('', 'ns.client'),
+        leads=None, either=[('ns', 'ns/service.py'), ('', 'service.py')]),
+    'the same, with the folder the program starts in in the config': dict(
+        files=NAMESPACE, importer='ns/client.py', name='service', module=('', 'ns.client'),
+        roots=['.'], leads='service.py'),
     'a module of a package that is no script does not look beside it': dict(
         files={'shop/__init__.py': '', 'shop/queue_kit.py': 'import queue_kit\n',
                'shop/tasks.py': 'from queue_kit import task\n'},
@@ -878,6 +917,11 @@ LAYOUTS = {
                'lib/json.py': '', 'tests/test_h.py': 'import helper, json\n'},
         importer='tests/test_h.py', name='helper', ahead=['lib'], leads='lib/helper.py',
         imports=['lib/helper.py', 'lib/json.py']),
+    'the pythonpath of pytest is not on the path of the application': dict(
+        files={'pytest.ini': '[pytest]\npythonpath = tests\n', 'tests/service.py': '',
+               'app.py': 'import service\n'},
+        importer='app.py', name='service', leads=None,
+        homonyms=[('tests', 'tests/service.py')]),
     'the pythonpath of pytest goes ahead of the standard library': dict(
         files={'pyproject.toml': '[tool.pytest.ini_options]\npythonpath = [\n  "lib",\n]\n',
                'lib/json.py': '', 'tests/test_h.py': 'import json\n'},
@@ -913,9 +957,15 @@ LAYOUTS = {
 def test_an_import_leads_where_python_finds_the_module(name, tmp_path):
     case = LAYOUTS[name]
     write(tmp_path, case['files'])
-    assert python_finds(tmp_path, case.get('script', case['importer']), case['name'],
-                        case.get('ahead', ()),
-                        case.get('installed', ()), case.get('module')) == case['leads']
+    found = python_finds(tmp_path, case['importer'], case['name'], case.get('ahead', ()),
+                         case.get('installed', ()), case.get('module'))
+    if 'either' in case:
+        # run as a script the same file finds the other one, so the index names both
+        other = python_finds(tmp_path, case['importer'], case['name'])
+        assert {found, other} == {file for _, file in case['either']} and found != other
+        case = dict(case, homonyms=case['either'])
+    else:
+        assert found == case['leads']
     index = PyIndex(str(tmp_path), [p for p in case['files'] if p.endswith('.py')],
                     quiet=True, roots=case.get('roots', ()))
     assert index.find_module(case['name'], case['importer']) == case['leads']

@@ -120,7 +120,7 @@ JSON object. Schema: `schemas/config.schema.json` (draft-07). A config MAY carry
 | `test_path_marker` | string \| null | `"/tests"` | Substring that marks test files. `""` or `null` disables the check. |
 | `test_category` | string | `"tests"` | Category assigned when `test_path_marker` matches. |
 | `hop_path_prefixes` | array of strings | `[]` | Folders a cited path is also looked for in (section 5.3). |
-| `python_roots` | array of strings | `[]` | Folders, relative to the repository root (`"."` is the root), that are on Python's import path although nothing in the repository says so: a `PYTHONPATH` set by a Dockerfile, a `sys.path` change in a settings file. Tried in order, ahead of the standard library (8.2). |
+| `python_roots` | array of strings | `[]` | Folders, relative to the repository root (`"."` is the root), that are on Python's import path although nothing in the repository says so: a `PYTHONPATH` set by a Dockerfile, a `sys.path` change in a settings file, the folder the program is started in. Tried in order, ahead of the standard library, and a file under one of them is taken to be started there (8.2). |
 | `entry_points` | object `{ "parsers": [...] }` | absent | Route parsers to run (section 6.3). Absent or `parsers: []` → no parser runs. |
 
 Aliases and deprecated keys:
@@ -843,7 +843,8 @@ followed by `<path:rest>`.
 
 An inherited method also says what it `runs`: methods reached through `self` and `super()`,
 looked up from the mounted class, so an override counts and the version it replaces does
-not. Naming a method without calling it does not count. Where the way goes through the
+not. Where each search starts, and what a nested function runs, is read as for the call
+edges (8.2). Naming a method without calling it does not count. Where the way goes through the
 framework, the parser holds a table of its classes and of what each of their methods calls
 (`update` calls `get_object`, `get_serializer` and `perform_update`). The tests ask the
 installed classes, without the table, what every method a handler can reach calls on its
@@ -1173,8 +1174,9 @@ a library's), to a function (`delay` on a task function) or to an inherited meth
 `self` says that every call behind the edge is made
 on the object the caller itself runs on, so the class of that object decides which method
 runs: `true` through `self` or `cls`, `"super"` when one of them goes through `super()` or a
-base class that is named and given `self`; `on` names the classes of the object for which
-the call leads there. On an edge with `self` they are classes of the caller's own object,
+base class that is named and given `self`; `on` lists the classes of the object for which
+the call leads there, each as `[file index, "Class"]`: two classes of the same name in two
+files are two classes. On an edge with `self` they are classes of the caller's own object,
 listed when other classes make the call lead somewhere else, or out of the map. On any other edge they are the
 classes of the object the method was called on, listed when one of them is not the class
 that declares it. `k` and `via` together say that what ran was the attribute and not the
@@ -1271,10 +1273,24 @@ target. It also adds declarations the extractor does not see (a class under `if`
   `self.go()`, the `go` the class itself finds and the one of every class that inherits the
   code and finds another. A class with no `go` of its own (a mixin) still gets the edges of
   the classes that use it. All of them carry `self` (section 8). A property is not a target.
+- **Where the search starts is read in one place**, for these edges and for `runs` (6.4).
+  `self.go()` starts at the class of the object, `super().go()` past the class the code is
+  in, `super(Class, self).go()` past `Class`, all three in the resolution order of the
+  object; `Base.go(self)`, with `Base` one of the bases, is the `go` of `Base` whatever the
+  object. A `super(...)` whose class the source does not give (`super(type(self), self)`)
+  makes no edge, and is reported with the names that have several meanings.
 - A method called on another object says the class of that object when it is not the one
-  that declares the method (`Sub().list()` with `list` declared in `Base`: `on: ["Sub"]`).
+  that declares the method (`Sub().list()` with `list` declared in `Base`:
+  `on: [[2, "Sub"]]`, `Sub` being declared in `files[2]`).
 - A caller is `Class.method`, a function, the class (for code in its body) or `<module>`.
-  A nested function belongs to the one that contains it.
+  A nested function or a lambda belongs to the one that contains it, **and declaring it
+  does not run it**. Its decorators and defaults run where it is declared. Its body counts
+  as run when its host calls it (`inner()`, by any name it was given, or where it is
+  written), runs it through an attribute as for any function (`inner.delay()`), or gives it
+  to Python's own `sorted`, `min`, `max`, `map` or `filter`. One that is only returned, kept
+  or handed to anything else (a wrapper a decorator returns, a callback for `on_commit`)
+  leaves mentions (`k: "ref"`) of what it would call: who runs it, and whether, is not in
+  the host. A comprehension or a generator expression is read as part of its host.
 - One edge per `(caller, target)`; `isinstance` and its like are not uses. An edge reached
   both on the caller's own object and on another one says neither `self` nor `on`.
 - **A call on an attribute is a call of the attribute.** `target.__name__.upper()` leaves a
@@ -1301,31 +1317,41 @@ target. It also adds declarations the extractor does not see (a class under `if`
 would have on its path, in this order, and the first that holds `a` as a file or as a
 package with `__init__.py` answers for the whole name:
 
-1. the folders that hold the importer, nearest first: the one it runs in (its own, or the
-   one above its outermost package), then each folder above that holds Python of its own,
-   up to the repository root;
-2. after the first of those, the folders of `python_roots` (3.1) and pytest's `pythonpath`
-   (`pytest.ini`, `tox.ini`, `setup.cfg`, `pyproject.toml`), the latter for the files under
-   the folder of the file that sets it;
-3. for a file with `if __name__ == "__main__":` inside a package, its own folder, last;
-4. what packaging metadata installs, wherever the importer is, when exactly one such
+1. the folder the program is started in. That is one of the folders that hold the
+   importer: its own (or the one above its outermost package), each folder above that
+   holds Python of its own, up to the repository root, and, for a file with
+   `if __name__ == "__main__":` inside a package, the folder of the file;
+2. the folders of `python_roots` (3.1), in order;
+3. what packaging metadata installs, wherever the importer is, when exactly one such
    folder answers: the folders named by setuptools (`package-dir`, `packages.find.where`
    in `pyproject.toml`, `setup.cfg` or `setup.py`), Poetry (`packages`, `from`) or Hatch
    (`packages`, `sources`); with none of those keys, `src/` beside the project file when
    there is one, else the folder of the project file. A `pyproject.toml` counts when it
    has `[project]`, `[build-system]` or a table of one of those tools;
-5. bare folders (no `__init__.py`) of that name, after every regular package.
+4. bare folders (no `__init__.py`) of that name in the folders of steps 1 and 2, after
+   every regular package.
+
+**Which folder the program is started in is not in the source**, so each candidate of
+step 1 is tried by itself, and the answers must be the same file. `service.py` at the root
+and another beside the importer are two answers: started at the root Python finds the
+first, started in the folder of the importer the second. Two cases are settled. A file
+pytest runs (`test_*.py`, `*_test.py`, `conftest.py`) is started in its nearest candidate,
+and only such a file has pytest's `pythonpath` (`pytest.ini`, `tox.ini`, `setup.cfg`,
+`pyproject.toml`, for the files under the folder of the file that sets it) after
+`python_roots`: what the tests alone can import is not a target of the application. And a
+file under a folder of `python_roots` is started in the nearest such folder, so listing
+`"."` says that the program is started at the root.
 
 A name of the standard library (`sys.stdlib_module_names` of the Python that builds the
 map) is Python's own: only a file or a package of steps 1 and 2 takes it, as it would by
 standing ahead of the library on the path, and nothing takes the modules Python has
-loaded before it looks at a project (`sys`, `os`, `io`, `time`, ...). **A file of the
-right name in a folder that none of this puts on the path is not the target**: the import
-has no edge, and `prep_data.py` says on stderr which imports those are, with the files of
-that name and the folders to list in `python_roots` if Python does look there
-(`imports: N imports name a module that is in the repository but not on the import path
-of the file, ...`). `tests/test_truth_python.py` starts a fresh Python on each layout and
-compares.
+loaded before it looks at a project (`sys`, `os`, `io`, `time`, ...). **An import whose
+target depends on where the program is started, and a file of the right name in a folder
+that none of this puts on the path, make no edge**: `prep_data.py` says on stderr which
+imports those are, with the files each may mean and the folders to list in `python_roots`
+(`imports: N imports name a module the repository has in a folder that may not be on the
+import path of the file, ...`). `tests/test_truth_python.py` starts a fresh Python on each
+layout and compares.
 
 In the viewer, the block between the sentinels `graph core` in `viewer/template.html`
 turns `calls` into both directions of every edge, builds the call trees and ranks the

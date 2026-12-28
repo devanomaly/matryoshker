@@ -209,9 +209,14 @@ def collect_from_usecases(raw_ucs, find_file, totals, missing=None):
 
 
 def indexed_calls(index, path, path_index):
-    """(internal, cross) edges of a Python file, resolved by a PyIndex."""
+    """(internal, cross) edges of a Python file, resolved by a PyIndex.
+
+    The classes an edge holds for (`on`) are written as [file index, class].
+    """
     internal, cross = [], []
     for caller, target, symbol, line, extra in index.calls(path):
+        if 'on' in extra:
+            extra = dict(extra, on=[[path_index[file], cls] for file, cls in extra['on']])
         tail = [extra] if extra else []
         if target == path:
             internal.append([caller, symbol, line] + tail)
