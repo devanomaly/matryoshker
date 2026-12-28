@@ -316,7 +316,8 @@ class Code:
 
     def _whole(self):
         if self._all is None:
-            self._all = PyIndex(self.repo, self.files, quiet=True, roots=self.roots)
+            self._all = PyIndex(self.repo, self.files, quiet=True, roots=self.roots,
+                                carried=set(self.files))
         return self._all
 
     def declaration(self, path, symbol):

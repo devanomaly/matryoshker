@@ -289,9 +289,9 @@ def go(): return Sub().list()
     'the base class calls the hook on another object of its own class': {'base.py': '''
 from tools import bad
 class Base:
-    def list(self, other: "Base"): return other.go()
+    def list(self): return Base().go()
     def go(self): return bad()
-''', 'app.py': SUB + 'def go(): return Sub().list(Base())\n'},
+''', 'app.py': SUB + 'def go(): return Sub().list()\n'},
     'the object changes on the way down': {'base.py': BASE + '''
 class Wrap(Base):
     def go(self): return Base().list()

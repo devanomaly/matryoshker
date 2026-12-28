@@ -799,7 +799,7 @@ def decorated(node, *names):
 class PyIndex:
     """The parsed Python modules of one extraction."""
 
-    def __init__(self, repo_root, paths, quiet=False, roots=()):
+    def __init__(self, repo_root, paths, quiet=False, roots=(), carried=None):
         self.modules, self.failed, self.missing = {}, [], []
         self.quiet = quiet
         self.paths = {p for p in paths if p.endswith('.py')}
@@ -829,7 +829,7 @@ class PyIndex:
                 self._dirs.add('/'.join(parts[:n]))
         # folders Python looks in besides those that hold the importer: the ones the
         # config lists (`roots`), then what the project's own metadata says
-        self._installed, self._ahead = declared_roots(repo_root, self._dirs)
+        self._installed, self._ahead = declared_roots(repo_root, self._dirs, carried)
         self._given = [r for r in (folder_under('', root) for root in roots) if r is not None]
         # imports left without a target although a file of that name exists, as
         # {(importer, module text): [(folder it would be found from, file)]}
@@ -1070,12 +1070,32 @@ class PyIndex:
         object made in sight, what it is annotated as.
 
         `obj: Base = Child()` is a Child. An annotation speaks for a value the source does
-        not show, one that comes from outside, and one known by an annotation itself.
+        not show, one that comes from outside, and one known by an annotation itself. It
+        also does when the two disagree and the class is a factory: `book: Book = BookFactory()`.
         """
         if annotation is not None and (
                 entity is None or entity.rest or entity.typed or entity.kind == 'external'):
             return self._annotation(path, annotation) or entity
+        if annotation is not None and entity.kind == 'instance' and \
+                self._may_make_another(entity.path, entity.name):
+            declared = self._annotation(path, annotation)
+            if declared is not None and \
+                    (declared.path, declared.name) not in self.mro(entity.path, entity.name) \
+                    and not self._is_protocol(declared.path, declared.name):
+                return declared
         return entity
+
+    def _may_make_another(self, path, name):
+        """Whether calling a class may give an object of another one: a factory whose
+        `__new__` or metaclass, or a base the project does not declare, decides it."""
+        plain = ('object', 'ABC', 'Generic', 'Protocol')
+        return any(base.split('.')[-1] not in plain for base in self.external_bases(path, name)) \
+            or any('__new__' in info.methods or any(k.arg == 'metaclass' and getattr(
+                k.value, 'attr', getattr(k.value, 'id', '')) != 'ABCMeta' for k in info.node.keywords)
+                for info in (self.class_info(*owner) for owner in self.mro(path, name)) if info)
+
+    def _is_protocol(self, path, name):
+        return any(base.split('.')[-1] == 'Protocol' for base in self.external_bases(path, name))
 
     # ------------------------------------------------------------ classes
 
@@ -1567,14 +1587,17 @@ def project_folders(read):
     return (named or [None]) if is_project or setup.strip() else [], ahead
 
 
-def declared_roots(repo_root, folders):
+def declared_roots(repo_root, folders, carried=None):
     """(installed, {folder: put ahead}): where the project's own files say imports start.
 
     Packaging metadata makes its packages importable from anywhere once installed, after
     the standard library. pytest's `pythonpath` goes ahead of it, for the code under the
-    file that sets it. Only folders that hold Python of the extraction count.
+    file that sets it. Only folders that hold Python of the extraction count. `carried`,
+    when given, lists the files that may be read: what is not in the commit says nothing.
     """
     def text_of(folder, name):
+        if carried is not None and (f'{folder}/{name}' if folder else name) not in carried:
+            return ''
         try:
             with open(os.path.join(repo_root, *folder.split('/'), name), encoding='utf-8',
                       errors='replace') as fh:

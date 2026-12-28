@@ -1040,3 +1040,23 @@ def test_pre_commit_itself_runs_the_hook_of_this_checkout(tmp_path, repo):
     code, said = pre_commit()
     assert code == 1 and 'file not found in the extraction' in said, said
 
+
+
+@needs_git
+def test_packaging_metadata_git_does_not_have_changes_no_answer(repo):
+    """It says where an import leads, and so which class an inherited method comes from."""
+    (repo / 'lib/src/kit').mkdir(parents=True)
+    (repo / 'lib/src/kit/__init__.py').write_text('', encoding='utf-8')
+    (repo / 'lib/src/kit/base.py').write_text('class Base:\n    def run(self): pass\n',
+                                              encoding='utf-8')
+    (repo / 'app/child.py').write_text('from kit.base import Base\n\n\nclass Child(Base):\n'
+                                       '    pass\n', encoding='utf-8')
+    register(repo, hops=['app/child.py:Child.run'])
+    git(repo, 'init', '-q')
+    git(repo, 'add', '-A')
+    assert run(repo) == check.STALE_EXIT
+    (repo / 'lib/pyproject.toml').write_text(
+        '[build-system]\nrequires = ["setuptools"]\n\n[project]\nname = "kit"\n', encoding='utf-8')
+    assert run(repo) == check.STALE_EXIT
+    git(repo, 'add', '-A')
+    assert run(repo) == 0

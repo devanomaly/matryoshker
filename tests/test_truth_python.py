@@ -342,6 +342,17 @@ class Holder:
 def go():
     return Holder.part.run()
 '''},
+    'a class that answers to a protocol': {'app.py': '''
+from collections import UserDict
+from typing import Protocol
+class Runs(Protocol):
+    def run(self): ...
+class Real(UserDict):
+    def run(self): return 1
+def go():
+    obj: Runs = Real()
+    return obj.run()
+'''},
     'the default of a field wins over its annotation': {'app.py': '''
 from dataclasses import dataclass
 from shapes import Base, Child
@@ -922,3 +933,34 @@ def test_no_file_takes_the_name_of_a_module_python_already_has(name, tmp_path):
     write(tmp_path, files)
     assert python_finds(tmp_path, 'app.py', name) is None
     assert PyIndex(str(tmp_path), list(files), quiet=True).find_module(name, 'app.py') is None
+
+
+FACTORY = {
+    'made.py': '''
+from shapes import Child
+class Meta(type):
+    def __call__(cls): return Child()
+class ShapeFactory(metaclass=Meta):
+    def run(self): return self
+class Making:
+    def __new__(cls): return Child()
+    def run(self): return self
+''',
+    'app.py': '''
+from shapes import Child
+from made import Making, ShapeFactory
+def go():
+    obj: Child = FACTORY()
+    return obj.run()
+'''}
+
+
+@pytest.mark.parametrize('factory', ['ShapeFactory', 'Making'])
+def test_a_factory_is_not_the_object_it_makes(tmp_path, monkeypatch, factory):
+    """The constructor names one class, and the annotation the one that arrives."""
+    files = dict(FACTORY, **{'shapes.py': SHAPES})
+    files['app.py'] = files['app.py'].replace('FACTORY', factory)
+    write(tmp_path, files)
+    ran = {(path, name) for path, name, _ in executed(tmp_path, 'go', monkeypatch)}
+    said = {(path, name) for path, name, _ in drawn(PyIndex(str(tmp_path), list(files)), 'go')}
+    assert ('shapes.py', 'run') in ran & said and said <= ran
