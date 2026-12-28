@@ -82,6 +82,19 @@ DEFAULTS = {
 # Keys whose items must all be strings.
 STRING_LISTS = ('entry_points', 'hops', 'rules')
 
+# Why a citation is listed as broken in the map (`ucs[].broken[].why`, data-contract 7.4).
+BROKEN_CODES = ('no_citation', 'leading_slash', 'no_file', 'ambiguous_file', 'no_symbol',
+                'ambiguous_symbol')
+
+
+class Reason(str):
+    """Why a citation does not hold: the sentence for stderr, with its code for the map."""
+
+    def __new__(cls, code, text):
+        reason = super().__new__(cls, text)
+        reason.code = code
+        return reason
+
 
 def canonical_status(value, name, report=True):
     """Map a raw status to its canonical value, warning once about unknown ones."""
@@ -152,31 +165,27 @@ def load_usecases(path, label='--ucs', report_status=True):
 def make_file_finder(path_index, hop_path_prefixes=()):
     """Resolve a cited path against the index of extracted files.
 
-    Tries the path as written, then behind each configured prefix. Only a citation that is
-    a bare file name is also looked for in any folder, and accepted when a single file has
-    that name: a path that names a folder means that folder, and a file of the same name
-    somewhere else is not it. Returns (index, None) on success or (None, reason) when the
-    citation has to be dropped (data-contract 5.3).
+    A path is exact: it is the file at that path, or the file at that path behind one of
+    the configured prefixes, and never a file of the same name somewhere else. It has to be
+    one file: when the path exists as written and behind a prefix, or behind two prefixes,
+    none is chosen, or deleting one would hand the citation over to the other. Returns
+    (index, None) on success or (None, reason) when the citation has to be dropped
+    (data-contract 5.3).
     """
     prefixes = [p if p.endswith('/') else p + '/' for p in hop_path_prefixes]
 
     def find_file(path):
-        if path in path_index:
-            return path_index[path], None
-        for prefix in prefixes:
-            candidate = prefix + path
-            if candidate in path_index:
-                return path_index[candidate], None
-        basename = path.split('/')[-1]
-        hits = [p for p in path_index if p == basename or p.endswith('/' + basename)]
-        if '/' in path:
-            hint = f'; {hits[0]} has the same name' if len(hits) == 1 else ''
-            return None, f'file not found in the extraction{hint}'
+        hits = [p for p in dict.fromkeys([path] + [prefix + path for prefix in prefixes])
+                if p in path_index]
         if len(hits) == 1:
             return path_index[hits[0]], None
-        if len(hits) > 1:
-            return None, f'ambiguous file name ({len(hits)} files end with /{basename})'
-        return None, 'file not found in the extraction'
+        if hits:
+            return None, Reason('ambiguous_file', 'ambiguous path with hop_path_prefixes: '
+                                f'{", ".join(hits[:-1])} and {hits[-1]} exist')
+        basename = path.split('/')[-1]
+        same = [p for p in path_index if p == basename or p.endswith('/' + basename)]
+        hint = f'; {same[0]} has the same name' if len(same) == 1 else ''
+        return None, Reason('no_file', f'file not found in the extraction{hint}')
 
     return find_file
 
@@ -192,10 +201,11 @@ def find_citation(text, in_parentheses=False):
     """
     candidates = list(CITATION.finditer(text))
     if not candidates:
-        return None, 'no file citation'
+        return None, Reason('no_citation', 'no file citation')
     candidates = [m for m in candidates if not m.group(1).startswith('/')]
     if not candidates:
-        return None, 'a path is written from the repository root, without a leading "/"'
+        return None, Reason('leading_slash', 'a path is written from the repository root, '
+                                             'without a leading "/"')
     first = candidates[0]
     if in_parentheses and not first.group(2):
         for match in candidates[1:]:
@@ -262,10 +272,10 @@ def parse_entry_point(raw, find_file, default_label=''):
 def resolve_use_case(uc, find_file, report=None):
     """Resolve the hops and the declared entry points of one use-case.
 
-    Returns {'name', 'hops', 'hop_raw', 'hops_dropped', 'entry_points',
-    'entry_points_dropped'}: `hop_raw` is parallel to `hops` so the caller can quote
-    the original line when a symbol does not check out, and the *_dropped lists hold
-    (raw citation, reason) pairs. `report`, when given, is called with the result so
+    Returns {'name', 'hops', 'hop_raw', 'hops_dropped', 'entry_points', 'entry_point_raw',
+    'entry_points_dropped'}: `hop_raw` is parallel to `hops`, and `entry_point_raw` to
+    `entry_points`, so the caller can quote the original line when a symbol does not
+    check out, and the *_dropped lists hold (raw citation, reason) pairs. `report`, when given, is called with the result so
     a caller can print the stderr block of data-contract 5.5.
     """
     name = uc['name']
@@ -278,16 +288,18 @@ def resolve_use_case(uc, find_file, report=None):
         hops.append(hop)
         hop_raw.append(raw)
 
-    entry_points, entry_points_dropped = [], []
+    entry_points, entry_point_raw, entry_points_dropped = [], [], []
     for raw in uc.get('entry_points', []):
         entry_point, reason = parse_entry_point(raw, find_file, name)
         if entry_point is None:
             entry_points_dropped.append((raw, reason))
             continue
         entry_points.append(entry_point)
+        entry_point_raw.append(raw)
 
     result = {'name': name, 'hops': hops, 'hop_raw': hop_raw, 'hops_dropped': hops_dropped,
-              'entry_points': entry_points, 'entry_points_dropped': entry_points_dropped}
+              'entry_points': entry_points, 'entry_point_raw': entry_point_raw,
+              'entry_points_dropped': entry_points_dropped}
     if report is not None:
         report(result)
     return result

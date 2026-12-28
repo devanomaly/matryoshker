@@ -1,4 +1,5 @@
 """test_check.py — the freshness gate (docs/data-contract.md, section 10.7)."""
+import inspect
 import json
 import os
 import re
@@ -91,10 +92,22 @@ def test_outdated_is_the_way_out_and_is_reported(repo, capsys):
     assert '1 use-cases marked outdated and not checked' in capsys.readouterr().out
 
 
-def test_an_outdated_frame_is_left_out_and_counted(repo, capsys):
-    register(repo, frames=[{'id': 'F1', 'hop': 'app/gone.py:x', 'status': 'outdated'}])
+ACTIVE = ['human-verified', 'agent-verified', 'inferred', 'hypothesis']
+OUTDATED_FRAME = [{'id': 'F1', 'edge': 'entry', 'hop': 'app/loans.py:Loans.open'},
+                  {'id': 'F2', 'parent': 'F1', 'edge': 'call', 'hop': 'app/gone.py:x',
+                   'status': 'outdated'}]
+
+
+@pytest.mark.parametrize('status', ACTIVE)
+def test_an_outdated_frame_does_not_excuse_its_citation(repo, capsys, status):
+    """Only the whole use-case marked outdated is left out."""
+    register(repo, status, frames=OUTDATED_FRAME)
+    assert run(repo) == check.STALE_EXIT
+    assert 'frame [file not found in the extraction]: app/gone.py:x' in capsys.readouterr().err
+    assert run(repo, '--seal') == check.STALE_EXIT
+    register(repo, 'outdated', frames=OUTDATED_FRAME)
     assert run(repo) == 0
-    assert '1 frames marked outdated and not checked' in capsys.readouterr().out
+    assert 'frames marked outdated' not in capsys.readouterr().out
 
 
 def test_the_check_never_writes_to_the_registry(repo):
@@ -166,6 +179,74 @@ def test_only_the_lines_of_code_count_and_a_string_is_code(repo, capsys):
     assert run(repo) == check.STALE_EXIT
 
 
+IN_A_METHOD = ('class A:\n    def run(self):\n        if self:\n'
+               '            return """SELECT a\nFROM t\n  WHERE b\n"""\n')
+
+
+@pytest.mark.parametrize('source, old, new', [
+    (IN_A_METHOD, '\nFROM t', '\n    FROM t'),                # as deep as the method
+    (IN_A_METHOD, '\nFROM t', '\n        FROM t'),
+    (IN_A_METHOD, '\n  WHERE b', '\n      WHERE b'),
+    (IN_A_METHOD, '\n  WHERE b', '\nWHERE b'),
+    (IN_A_METHOD, 'b\n"""', 'b\n    """'),                    # before the closing quotes
+    (IN_A_METHOD, 'b\n"""', 'b  \n"""'),
+    (IN_A_METHOD, 'a\nFROM', 'a\n\nFROM'),
+    (IN_A_METHOD.replace('"""SELECT', 'f"""{self}'), '\nFROM t', '\n    FROM t'),
+    (IN_A_METHOD.replace('"""SELECT', 'rb"""SELECT'), '\nFROM t', '\n    FROM t'),
+    ("class A:\n    def run(self):\n        return 'a\\\nb'\n", '\nb', '\n    b'),
+    ('class A:\n    def run(self):\n        return ("""a\nb""",\n"""c\nd""")\n',
+     '\nd', '\n    d'),
+], ids=range(11))
+def test_the_text_of_a_string_in_an_indented_method_is_never_reindented(repo, source, old, new):
+    sealed(repo, source, 'app/loans.py:A.run')
+    before = python_value(source)
+    edit(repo, old, new)
+    assert python_value((repo / 'app/loans.py').read_text(encoding='utf-8')) != before
+    assert run(repo) == check.STALE_EXIT
+
+
+def python_value(source):
+    scope = {}
+    exec(compile(source, 'cited.py', 'exec'), scope)
+    return scope['A']().run()
+
+
+def test_moving_a_method_in_or_out_keeps_its_seal_and_its_strings(repo):
+    """Outer indentation is not code; the lines of a string are not indentation."""
+    sealed(repo, IN_A_METHOD, 'app/loans.py:A.run')
+    code, quotes, text = IN_A_METHOD.partition('"""')
+    deeper = 'if True:\n' + ''.join('    ' + line for line in code.splitlines(True)) + \
+        quotes + text
+    assert python_value(deeper) == python_value(IN_A_METHOD)
+    (repo / 'app/loans.py').write_text(deeper, encoding='utf-8')
+    assert run(repo) == 0
+
+
+@pytest.mark.parametrize('citation', ['app/loans.py:A.run', 'app/loans.py:3', 'app/loans.py',
+                                      'app/notes.txt'])
+def test_bytes_that_are_not_utf8_are_told_apart(repo, citation):
+    source = b'# -*- coding: latin-1 -*-\nclass A:\n    def run(self): return "caf\xe9"\n'
+    for name in ('loans.py', 'notes.txt'):
+        (repo / 'app' / name).write_bytes(source)
+    register(repo, hops=[citation])
+    assert run(repo, '--seal') == 0 and run(repo) == 0
+    for name in ('loans.py', 'notes.txt'):
+        (repo / 'app' / name).write_bytes(source.replace(b'\xe9', b'\xe8'))
+    assert run(repo) == check.STALE_EXIT
+
+
+def test_a_cited_line_is_a_line_of_the_file_and_nothing_else_ends_one(repo):
+    """A form feed or a line separator inside a string is text, not the end of a line."""
+    path = repo / 'app/loans.py'
+    path.write_text('A = "a\x0cb"\nB = 2\nC = 3\n', encoding='utf-8')
+    register(repo, hops=['app/loans.py:1-2'])
+    assert run(repo, '--seal') == 0 and run(repo) == 0
+    path.write_text('A = "a\x1cb"\nB = 2\nC = 3\n', encoding='utf-8')
+    assert run(repo) == check.STALE_EXIT
+    register(repo, hops=['app/loans.py:4'])
+    assert run(repo) == check.STALE_EXIT
+
+
 def test_an_inherited_method_is_sealed_where_it_is_declared(repo, capsys):
     base, child = repo / 'app/base.py', repo / 'app/child.py'
     base.write_text('class Base:\n    def run(self):\n        return 1\n', encoding='utf-8')
@@ -234,6 +315,167 @@ def test_deleting_the_lock_is_no_way_out_when_it_is_required(repo, capsys):
 
 
 # ---------------------------------------------------------------------------
+# What a name means once the module has run
+# ---------------------------------------------------------------------------
+
+def python_has(source, symbol):
+    """Whether Python, having run the module, still has a declaration of it under that name."""
+    scope = {'__name__': 'cited'}
+    exec(compile(source, 'cited.py', 'exec'), scope)
+    try:
+        found = scope[symbol.split('.')[0]]
+        for part in symbol.split('.')[1:]:
+            found = inspect.getattr_static(found, part)
+    except (KeyError, AttributeError):
+        return False
+    found = getattr(found, 'fget', None) or getattr(found, '__func__', found)
+    found = inspect.unwrap(found)
+    return inspect.isclass(found) and found.__module__ == 'cited' or \
+        inspect.isfunction(found) and found.__code__.co_filename == 'cited.py'
+
+
+RUN = 'def run():\n    return 1\n'
+A_RUN = 'class A:\n    def run(self):\n        return 1\n'
+BASE = 'class Base:\n    def run(self):\n        return 0\n\n\n'
+GONE = [
+    ('run', RUN + 'del run\n'),
+    ('run', RUN + 'run = None\n'),
+    ('run', RUN + 'from os.path import join as run\n'),
+    ('run', RUN + 'import os as run\n'),
+    ('run', RUN + 'run, other = None, 1\n'),
+    ('run', 'import io\n\n\n' + RUN + 'with io.StringIO() as run:\n    pass\n'),
+    ('run', RUN + '(run := 2)\n'),
+    ('run', RUN + 'try:\n    pass\nfinally:\n    del run\n'),
+    ('A.run', A_RUN + '    run = None\n'),
+    ('A.run', A_RUN + '    del run\n'),
+    ('A.run', A_RUN + '    from os.path import join as run\n'),
+    ('A.run', A_RUN + 'del A\n'),
+    ('A.run', A_RUN + 'A = None\n'),
+    ('A', A_RUN + 'A = None\n'),
+    ('B.run', BASE + 'class A(Base):\n    def run(self):\n        return 1\n    run = None\n'
+              '\n\nclass B(A):\n    pass\n'),
+]
+KEPT = [
+    ('run', RUN),
+    ('run', 'import functools\n\n\n' + RUN + 'run = functools.lru_cache(run)\n'),
+    ('run', 'import functools\n\n\n@functools.lru_cache\n' + RUN),
+    ('run', 'import sys\nif sys.argv:\n    def run():\n        return 1\nelse:\n'
+            '    def run():\n        return 2\n'),
+    ('run', RUN + 'if not run:\n    run = None\n'),
+    ('run', RUN + 'if not run:\n    del run\n'),
+    ('run', 'try:\n    from nowhere import run\nexcept ImportError:\n    def run():\n'
+            '        return 1\n'),
+    ('run', 'run = None\n' + RUN),
+    ('run', RUN + 'for run in ():\n    pass\n'),
+    ('run', RUN + 'class run:\n    pass\n'),
+    ('run', RUN + 'def reset():\n    global run\n    run = None\n'),
+    ('run', 'async def run():\n    return 1\n'),
+    ('run', RUN + 'from os.path import *\n'),
+    ('A.run', A_RUN),
+    ('A.run', A_RUN + '    run = staticmethod(run)\n'),
+    ('A.run', 'class A:\n    @property\n    def run(self):\n        return 1\n\n'
+              '    @run.setter\n    def run(self, value):\n        pass\n'),
+    ('A.run', BASE + 'class A(Base):\n    def run(self):\n        return 1\n    del run\n'),
+    ('B.run', BASE + 'class A(Base):\n    def run(self):\n        return 1\n    del run\n'
+              '\n\nclass B(A):\n    pass\n'),
+    ('A', A_RUN + 'A = type(A.__name__, (A,), {})\n'),
+]
+
+
+@pytest.mark.parametrize('symbol, source', GONE, ids=range(len(GONE)))
+def test_a_name_python_no_longer_gives_to_the_declaration_fails(repo, capsys, symbol, source):
+    assert not python_has(source, symbol)
+    (repo / 'app/loans.py').write_text(source, encoding='utf-8')
+    register(repo, 'inferred', hops=[f'app/loans.py:{symbol}'])
+    assert run(repo) == check.STALE_EXIT
+    assert f'{symbol} is not declared in app/loans.py' in capsys.readouterr().err
+
+
+@pytest.mark.parametrize('symbol, source', KEPT, ids=range(len(KEPT)))
+def test_a_name_that_may_still_mean_the_declaration_holds(repo, symbol, source):
+    assert python_has(source, symbol)
+    (repo / 'app/loans.py').write_text(source, encoding='utf-8')
+    register(repo, 'inferred', hops=[f'app/loans.py:{symbol}'])
+    assert run(repo) == 0
+
+
+def sealed(repo, source, citation='app/loans.py:run'):
+    (repo / 'app/loans.py').write_text(source, encoding='utf-8')
+    register(repo, hops=[citation])
+    assert run(repo, '--seal') == 0 and run(repo) == 0
+
+
+@pytest.mark.parametrize('source, old, new', [
+    # the getter of a property that has a setter
+    ('class A:\n    @property\n    def run(self):\n        return 1\n\n'
+     '    @run.setter\n    def run(self, value):\n        pass\n', 'return 1', 'return 2'),
+    # each branch that may declare it
+    ('import sys\nif sys.argv:\n    def run():\n        return 1\nelse:\n'
+     '    def run():\n        return 2\n', 'return 1', 'return 3'),
+    ('import sys\nif sys.argv:\n    def run():\n        return 1\nelse:\n'
+     '    def run():\n        return 2\n', 'return 2', 'return 3'),
+    # what wraps it, and what may replace it
+    (RUN + 'run = staticmethod(run)\n', 'staticmethod(run)', 'classmethod(run)'),
+    (RUN + 'if not run:\n    run = None\n', 'run = None', 'run = 1'),
+    (RUN, 'return 1\n', 'return 1\nif not run:\n    del run\n'),
+], ids=range(6))
+def test_every_declaration_behind_the_name_is_sealed(repo, source, old, new):
+    sealed(repo, source, 'app/loans.py:A.run' if 'class A' in source else 'app/loans.py:run')
+    edit(repo, old, new)
+    assert run(repo) == check.STALE_EXIT
+
+
+def test_what_no_longer_stands_behind_the_name_is_not_sealed(repo):
+    sealed(repo, 'def run():\n    return 0\n\n\n' + RUN)
+    edit(repo, 'return 0', 'return 5')
+    assert run(repo) == 0
+
+
+def test_a_method_cited_by_its_bare_name_is_sealed_with_its_class(repo, capsys):
+    """The same code under another class, or outside any, is not the method that was read."""
+    sealed(repo, A_RUN)
+    (repo / 'app/loans.py').write_text(A_RUN.replace('class A', 'class B'), encoding='utf-8')
+    assert run(repo) == check.STALE_EXIT
+    assert 'not the one that was verified' in capsys.readouterr().err
+    sealed(repo, RUN)
+    (repo / 'app/loans.py').write_text(
+        'class B:\n    @staticmethod\n    def run():\n        return 1\n', encoding='utf-8')
+    assert run(repo) == check.STALE_EXIT
+    lock = json.loads((repo / 'docs/matryoshker/usecases.lock.json').read_text('utf-8'))
+    assert '@' not in lock['use_cases']['UC-01 Lend']['app/loans.py:run']
+    sealed(repo, A_RUN)
+    lock = json.loads((repo / 'docs/matryoshker/usecases.lock.json').read_text('utf-8'))
+    assert lock['use_cases']['UC-01 Lend']['app/loans.py:run'].endswith('@app/loans.py:A.run')
+
+
+def test_a_bare_name_that_several_classes_declare_is_ambiguous(repo, capsys):
+    source = A_RUN + '\n\n' + A_RUN.replace('class A', 'class B')
+    (repo / 'app/loans.py').write_text(source, encoding='utf-8')
+    register(repo, 'inferred', hops=['app/loans.py:run'])
+    assert run(repo) == check.STALE_EXIT
+    assert 'run is a method of A and B in app/loans.py: write the class too' \
+        in capsys.readouterr().err
+    # a class the module no longer has does not count
+    (repo / 'app/loans.py').write_text(source + 'del B\n', encoding='utf-8')
+    assert run(repo) == 0
+
+
+def test_a_deleted_override_lets_the_inherited_method_through(repo, capsys):
+    (repo / 'app/base.py').write_text(BASE, encoding='utf-8')
+    child = 'from app.base import Base\n\n\nclass A(Base):\n    def run(self):\n' \
+            '        return 1\n    del run\n'
+    (repo / 'app/loans.py').write_text(child, encoding='utf-8')
+    register(repo, hops=['app/loans.py:A.run'])
+    assert run(repo, '--seal') == 0
+    lock = json.loads((repo / 'docs/matryoshker/usecases.lock.json').read_text('utf-8'))
+    assert lock['use_cases']['UC-01 Lend']['app/loans.py:A.run'].endswith('@app/base.py:Base.run')
+    edit(repo, 'return 1', 'return 2')              # the override Python no longer has
+    assert run(repo) == 0
+    (repo / 'app/base.py').write_text(BASE.replace('return 0', 'return 9'), encoding='utf-8')
+    assert run(repo) == check.STALE_EXIT
+
+
+# ---------------------------------------------------------------------------
 # Which file a citation means
 # ---------------------------------------------------------------------------
 
@@ -246,6 +488,35 @@ def test_a_file_of_the_same_name_does_not_stand_in_for_a_deleted_one(repo, capsy
     assert run(repo) == check.STALE_EXIT
     assert 'file not found in the extraction; other/loans.py has the same name' \
         in capsys.readouterr().err
+
+
+def test_a_bare_file_name_is_a_file_at_the_root(repo, capsys):
+    """A file of that name in a folder is another file: it never takes the citation over."""
+    for path in ('desk.py', 'app/desk.py'):
+        (repo / path).write_text(f'def run():\n    return "{path}"\n', encoding='utf-8')
+    register(repo, 'inferred', hops=['desk.py:run'])
+    assert run(repo) == 0
+    (repo / 'desk.py').unlink()
+    assert run(repo) == check.STALE_EXIT
+    assert 'file not found in the extraction; app/desk.py has the same name' \
+        in capsys.readouterr().err
+    register(repo, 'inferred', hops=['app/desk.py:run'])
+    assert run(repo) == 0
+
+
+def test_a_prefix_never_hands_a_citation_over_to_another_file(repo, capsys):
+    """With a prefix a path may be two files. Then it is none, before one of them goes."""
+    for path in ('desk.py', 'app/desk.py'):
+        (repo / path).write_text(f'def run():\n    return "{path}"\n', encoding='utf-8')
+    (repo / 'docs/matryoshker/config.json').write_text(json.dumps(
+        {'repo': 'd', 'categories': [{'id': 'a', 'name': 'A', 'layer': 0, 'color': '#888888'}],
+         'rules': [], 'default_category': 'a', 'hop_path_prefixes': ['app']}), encoding='utf-8')
+    register(repo, 'inferred', hops=['desk.py:run'])
+    assert run(repo) == check.STALE_EXIT
+    assert 'ambiguous path with hop_path_prefixes: desk.py and app/desk.py exist' \
+        in capsys.readouterr().err
+    register(repo, 'inferred', hops=['loans.py:desk', 'app/desk.py:run'])
+    assert run(repo) == 0
 
 
 def test_the_explanation_does_not_stand_in_for_the_citation(repo):
@@ -330,6 +601,77 @@ def published(repo, tmp_path):
              os.path.join(REPO_ROOT, 'viewer/template.html'))
         return str(html)
     return build
+
+
+@pytest.fixture
+def strict_build(repo, published, tmp_path):
+    """The exit code of the two build steps that read the registry, with --strict."""
+    def build():
+        published()
+        ucs = str(repo / 'docs/matryoshker/usecases.json')
+        given = ['--es', str(tmp_path / 'es.json'), '--imports', str(tmp_path / 'im.json'),
+                 '--config', str(tmp_path / 'config.json'), '--ucs', ucs, '--repo', str(repo),
+                 '--strict']
+        return max(subprocess.run(
+            [sys.executable, os.path.join(REPO_ROOT, 'pipeline', script), *given, '--out',
+             str(tmp_path / 'strict.json')], capture_output=True).returncode
+            for script in ('prep_data.py', 'prep_extra.py'))
+    return build
+
+
+@pytest.mark.parametrize('broken', [
+    {'hops': ['app/loans.py:desk', 'app/gone.py:x']},
+    {'entry_points': ['http: GET /x (app/gone.py:x)']},
+    {'frames': OUTDATED_FRAME},
+    {'frames': [OUTDATED_FRAME[0], dict(OUTDATED_FRAME[1], status='inferred')]},
+], ids=['hop', 'entry point', 'outdated frame', 'frame'])
+@pytest.mark.parametrize('status', ACTIVE + ['outdated'])
+def test_the_strict_build_and_the_check_leave_out_the_same_use_cases(
+        repo, strict_build, status, broken):
+    """Whatever citation breaks, marking the whole use-case outdated is the one way out."""
+    register(repo, status, **broken)
+    stale = 0 if status == 'outdated' else check.STALE_EXIT
+    assert (strict_build(), run(repo)) == (stale, stale)
+
+
+@pytest.mark.parametrize('status', ACTIVE + ['outdated'])
+def test_the_strict_build_lets_an_outdated_use_case_have_a_hop_no_frame_cites(
+        repo, strict_build, status):
+    register(repo, status, hops=['app/loans.py:desk'], frames=OUTDATED_FRAME[:1])
+    assert strict_build() == (0 if status == 'outdated' else check.STALE_EXIT)
+
+
+def embedded(html):
+    with open(html, encoding='utf-8') as fh:
+        return json.loads(re.search(r'<script type="application/json" id="data">(.*?)</script>',
+                                    fh.read(), re.S).group(1))
+
+
+def test_the_map_keeps_what_broke_and_is_still_the_map_of_this_registry(repo, published):
+    """What broke comes from the code, like the proof of a frame: the registry is the same."""
+    register(repo, 'outdated', hops=['app/gone.py:x — went away', 'app/loans.py:Loans.shut'],
+             entry_points=['http: GET /x (app/gone.py:x)', 'app/loans.py:Loans.shut'],
+             frames=[{'id': 'F1', 'edge': 'entry', 'hop': 'app/loans.py:Loans.open'},
+                     {'id': 'F2', 'parent': 'F1', 'hop': 'app/nowhere.py:y'},
+                     {'id': 'F3', 'parent': 'F1', 'hop': 'app/loans.py:Loans.shut'}])
+    html = published()
+    assert embedded(html)['ucs'][0]['broken'] == [
+        {'k': 'hop', 'c': 'app/gone.py:x — went away', 'why': 'no_file'},
+        {'k': 'hop', 'c': 'app/loans.py:Loans.shut', 'why': 'no_symbol'},
+        {'k': 'entry', 'c': 'http: GET /x (app/gone.py:x)', 'why': 'no_file'},
+        {'k': 'entry', 'c': 'app/loans.py:Loans.shut', 'why': 'no_symbol'},
+        {'k': 'frame', 'c': 'app/nowhere.py:y', 'why': 'no_file'},
+        {'k': 'frame', 'c': 'app/loans.py:Loans.shut', 'why': 'no_symbol'}]
+    assert run(repo, '--html', html) == 0
+    edit(repo, '    def check(self', '    def shut(self')           # the code catches up
+    assert run(repo, '--html', html) == 0
+    register(repo, 'outdated', hops=['app/loans.py:Loans.shut'])
+    assert run(repo, '--html', html) == check.STALE_EXIT
+
+
+def test_a_use_case_with_nothing_broken_has_no_such_key(repo, published):
+    register(repo, **FULL)
+    assert 'broken' not in embedded(published())['ucs'][0]
 
 
 FULL = {'goal': 'lend', 'rules': ['one each'], 'seam_crossing': False,

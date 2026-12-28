@@ -20,7 +20,8 @@ Three questions, each stricter than the one before:
 
 A use-case marked `outdated` is not checked: it already says what a failure would say.
 That is the way out when a citation cannot be fixed right away, and it is visible on the
-map. The check never edits a status.
+map. It is the only one: the status of a frame excuses nothing. The check never edits a
+status.
 
 Exit codes: 0 clean, 3 something is stale, 1 bad input. Reference: docs/data-contract.md,
 section 10.7.
@@ -43,9 +44,8 @@ try:
     from gitignore import ignore_filter
     from prep_data import LINE_REF, build_ucs
     from prep_extra import collect_from_usecases
-    from pyindex import PyIndex
-    from usecases import (canonical_status, load_usecases, make_file_finder,
-                          parse_entry_point, parse_hop)
+    from pyindex import PyIndex, declaration, method_owners
+    from usecases import load_usecases, make_file_finder, parse_entry_point, parse_hop
 except ImportError:  # run as a module: python -m pipeline.check
     from pipeline._common import norm_path, read_json, warn, write_text
     from pipeline.config import load_config
@@ -53,9 +53,9 @@ except ImportError:  # run as a module: python -m pipeline.check
     from pipeline.gitignore import ignore_filter
     from pipeline.prep_data import LINE_REF, build_ucs
     from pipeline.prep_extra import collect_from_usecases
-    from pipeline.pyindex import PyIndex
-    from pipeline.usecases import (canonical_status, load_usecases, make_file_finder,
-                                   parse_entry_point, parse_hop)
+    from pipeline.pyindex import PyIndex, declaration, method_owners
+    from pipeline.usecases import (load_usecases, make_file_finder, parse_entry_point,
+                                   parse_hop)
 
 STALE_EXIT = 3
 VERIFIED = ('human-verified', 'agent-verified')
@@ -144,16 +144,26 @@ def require_tracked(repo, path, label):
                          'run "git add" on it')
 
 
+# What a byte that is not UTF-8 becomes when a file is read (surrogateescape): one
+# character each, so that two different bytes never read the same.
+NOT_UTF8 = re.compile('[\udc80-\udcff]')
+
+
 def text_lines(source):
-    """The lines of a Python source that are code, as {line number: text}.
+    """({line number: text} of the lines of a Python source that are code, {the numbers of
+    the lines that start inside a string}).
 
     Blank lines, lines that are only a comment and trailing spaces are left out. A line
-    inside a string is part of the string and stays exactly as it is.
+    inside a string is part of the string and stays exactly as it is: its start is text,
+    not indentation.
     """
     lines = source.split('\n')
     kept = {n: line.rstrip() for n, line in enumerate(lines, 1) if line.strip()}
-    opened = []
-    for token in tokenize.generate_tokens(io.StringIO(source).readline):
+    opened, inside = [], set()
+    # the tokenizer only has to say where comments and strings are: the columns of a
+    # line do not change when a byte it could not read is given a letter
+    readable = io.StringIO(NOT_UTF8.sub('x', source)).readline
+    for token in tokenize.generate_tokens(readable):
         kind, (first, column), (last, _) = tokenize.tok_name[token.type], token.start, token.end
         if kind == 'COMMENT' and not lines[first - 1][:column].strip():
             kept.pop(first, None)
@@ -165,7 +175,14 @@ def text_lines(source):
             # the last line of the string goes on with code: only its end is trimmed
             kept.update({n: lines[n - 1] for n in range(first, last)})
             kept[last] = lines[last - 1].rstrip()
-    return kept
+            inside.update(range(first + 1, last + 1))
+    return kept, inside
+
+
+def file_lines(text):
+    """The lines of a file as an editor numbers them: only a line feed ends one."""
+    lines = text.split('\n')
+    return lines[:-1] if lines[-1] == '' else lines
 
 
 class Code:
@@ -176,10 +193,15 @@ class Code:
         self._some, self._all, self._text, self._lines = {}, None, {}, {}
 
     def text(self, path):
+        """The text of a file, with the line ends of any system as line feeds.
+
+        A byte that is not UTF-8 stays apart from every other one (NOT_UTF8), so that a
+        file in another encoding is still fingerprinted byte by byte.
+        """
         if path not in self._text:
-            with open(os.path.join(self.repo, *path.split('/')), encoding='utf-8-sig',
-                      errors='replace') as fh:
-                self._text[path] = fh.read()
+            with open(os.path.join(self.repo, *path.split('/')), 'rb') as fh:
+                text = fh.read().decode('utf-8-sig', 'surrogateescape')
+            self._text[path] = text.replace('\r\n', '\n').replace('\r', '\n')
         return self._text[path]
 
     def _index(self, path):
@@ -187,33 +209,19 @@ class Code:
             self._some[path] = PyIndex(self.repo, [path], quiet=True)
         return self._some[path]
 
-    def declaration(self, path, symbol):
-        """(file, qualified name, syntax node) of what a Python citation names, or None.
-
-        The one place that answers it, for the check and for the fingerprint alike. An
-        inherited method is the one Python would run: the file and class that declare it.
-        """
-        module = self._index(path).modules.get(path)
-        if module is None:
-            return None
-        owner, _, name = symbol.rpartition('.')
-        if not owner:
-            if name in module.classes:
-                return path, name, module.classes[name].node
-            if name in module.functions:
-                return path, name, module.functions[name]
-            return next(((path, f'{c.name}.{name}', c.methods[name])
-                         for c in module.classes.values() if name in c.methods), None)
-        info = module.classes.get(owner)
-        if info is None:
-            return None
-        if name in info.methods:
-            return path, symbol, info.methods[name]
+    def _whole(self):
         if self._all is None:
             self._all = PyIndex(self.repo, self.files, quiet=True)
-        found = self._all.find_method(path, owner, name)
-        return found and (found[0], f'{found[1]}.{name}',
-                          self._all.class_info(*found).methods[name])
+        return self._all
+
+    def declaration(self, path, symbol):
+        """(file, qualified name, statements) of what a Python citation names, or None.
+
+        The one place that answers it, for the check and for the fingerprint alike: what the
+        name means once its module has run (pyindex.declaration). Every file is parsed only
+        when a method has to be looked for in the classes the cited one inherits from.
+        """
+        return declaration(self._index(path), path, symbol, self._whole)
 
     def missing(self, path, symbol):
         """Why a citation does not hold, or None when it does.
@@ -226,25 +234,33 @@ class Code:
             return None
         if LINE_REF.match(symbol):
             first, last = line_range(symbol)
-            count = len(self.text(path).splitlines())
+            count = len(file_lines(self.text(path)))
             return None if 0 < first <= last <= count \
                 else f'{path} has {count} lines, not {symbol}'
         if path.endswith('.py'):
             if path not in self._index(path).modules:
                 return f'{path} does not parse as Python {sys.version_info[0]}.{sys.version_info[1]}'
-            return None if self.declaration(path, symbol) \
-                else f'{symbol} is not declared in {path}'
+            if self.declaration(path, symbol):
+                return None
+            owners = method_owners(self._index(path).modules[path], symbol)
+            if len(owners) > 1:
+                return f'{symbol} is a method of {" and ".join(owners)} in {path}: ' \
+                       'write the class too'
+            return f'{symbol} is not declared in {path}'
         last = symbol.split('.')[-1]
         if re.search(rf'(?<!\w){re.escape(last)}(?!\w)', self.text(path)):
             return None
         return f'{symbol} does not appear in {path}'
 
     def _python(self, path, first, last, indent):
-        """The code of some lines of a Python file, less the indentation of the first."""
+        """The code of some lines of a Python file, less the indentation of the first.
+
+        A line that starts inside a string has no indentation to take away.
+        """
         if path not in self._lines:
             self._lines[path] = text_lines(self.text(path))
-        kept = self._lines[path]
-        return [kept[n][indent:] if not kept[n][:indent].strip() else kept[n]
+        kept, inside = self._lines[path]
+        return [kept[n] if n in inside or kept[n][:indent].strip() else kept[n][indent:]
                 for n in range(first, last + 1) if n in kept]
 
     def fingerprint(self, path, symbol):
@@ -252,25 +268,33 @@ class Code:
 
         Of Python, outer indentation, blank lines, trailing spaces and lines that are only a
         comment do not count. It is text, not a syntax tree, so every Python version agrees
-        on it. An inherited method carries the name of the class that declares it, because
+        on it. Every statement that still stands behind the name counts: the getter of a
+        property and its setter, each branch that declares it, what wraps it. A citation
+        that is not the file and qualified name of what was found carries them, because
         another class taking over is a change even when the code is the same.
         """
         found = self.declaration(path, symbol) if path.endswith('.py') and symbol else None
         where = ''
         if symbol and LINE_REF.match(symbol):
             first, last = line_range(symbol)
-            lines = self.text(path).splitlines()[first - 1:last]
+            lines = file_lines(self.text(path))[first - 1:last]
         elif found:
-            source, name, node = found
-            first = min([node.lineno] + [d.lineno for d in node.decorator_list])
-            lines = self._python(source, first, node.end_lineno, node.col_offset)
-            if (source, name) != (path, symbol) and '.' in symbol:
+            source, name, statements = found
+            lines, last = [], 0
+            for node in statements:
+                first = min([node.lineno] + [d.lineno for d in
+                                             getattr(node, 'decorator_list', ())])
+                if first > last:                    # not inside the one before
+                    lines += self._python(source, first, node.end_lineno, node.col_offset)
+                    last = node.end_lineno
+            if (source, name) != (path, symbol):
                 where = f'@{source}:{name}'
         elif path in self._index(path).modules:
             lines = self._python(path, 1, self.text(path).count('\n') + 1, 0)
         else:
             lines = [self.text(path)]
-        return hashlib.sha256('\n'.join(lines).encode('utf-8')).hexdigest()[:16] + where
+        return hashlib.sha256('\n'.join(lines).encode('utf-8', 'surrogateescape')
+                              ).hexdigest()[:16] + where
 
 
 def line_range(reference):
@@ -280,26 +304,21 @@ def line_range(reference):
 
 
 def citations(uc):
-    """([(kind, raw citation)] of everything a use-case cites, how many frames were left
-    out because they are marked `outdated`)."""
-    out = [('hop', raw) for raw in uc['hops']] + [('entry point', raw)
-                                                  for raw in uc['entry_points']]
-    skipped = 0
-    for frame in uc.get('frames') or []:
-        if not isinstance(frame, dict):
-            continue
-        if canonical_status(frame.get('status') or uc['status'], uc['name'],
-                            False) == 'outdated':
-            skipped += 1
-        else:
-            out.append(('frame', str(frame.get('hop') or '')))
-    return out, skipped
+    """[(kind, raw citation)] of everything a use-case cites.
+
+    The status of a frame does not take its citation out: only the whole use-case
+    marked `outdated` is left unchecked.
+    """
+    return [('hop', raw) for raw in uc['hops']] + \
+        [('entry point', raw) for raw in uc['entry_points']] + \
+        [('frame', str(frame.get('hop') or '')) for frame in uc.get('frames') or []
+         if isinstance(frame, dict)]
 
 
 def examine(uc, code, find_file):
     """(problems, {cited 'path:symbol'}) of one use-case."""
     problems, cited = [], []
-    for kind, raw in citations(uc)[0]:
+    for kind, raw in citations(uc):
         parse = parse_entry_point if kind == 'entry point' else parse_hop
         found, reason = parse(raw, find_file)
         if found is not None:
@@ -340,7 +359,8 @@ def compare_html(html, ucs, find_file, files):
 
     Everything the registry puts in a map is compared: names and their order, status, actor,
     goal, rules, hops with role and kind, frames, and the declared entry points. What the
-    extraction puts there (files, imports, calls, routes, the proof of a frame) is not.
+    extraction puts there (files, imports, calls, routes, the proof of a frame, the list of
+    the citations that broke) is not.
     """
     with open(html, encoding='utf-8') as fh:
         found = re.search(r'<script type="application/json" id="data">(.*?)</script>',
@@ -354,8 +374,8 @@ def compare_html(html, ucs, find_file, files):
         spots = [dict(s, i=names[s['i']]) for s in uc['hops']]
         frames = [dict({k: v for k, v in f.items() if k not in ('proof', 'why', 'ok')},
                        i=names[f['i']]) for f in uc.get('frames') or []]
-        return dict({k: v for k, v in uc.items() if k != 'seam'}, hops=spots, frames=frames,
-                    seam=bool(uc.get('seam')))
+        return dict({k: v for k, v in uc.items() if k not in ('seam', 'broken')}, hops=spots,
+                    frames=frames, seam=bool(uc.get('seam')))
 
     totals = dict.fromkeys(('hops', 'dropped', 'use_cases', 'resolved'), 0)
     blank = [{'p': p, 'c': [], 'f': []} for p in files]
@@ -412,14 +432,13 @@ def main(argv=None):
                 or not isinstance(lock.get('use_cases'), dict):
             raise SystemExit(f'--lock: {lock_path} is not a version {LOCK_VERSION} lock file')
 
-    stale, skipped, sealed, total, skipped_frames = [], [], {}, 0, 0
+    stale, skipped, sealed, total = [], [], {}, 0
     for uc in ucs:
         if uc['status'] == 'outdated':
             skipped.append(uc['name'])
             continue
         problems, cited = examine(uc, code, find_file)
         total += len(cited)
-        skipped_frames += citations(uc)[1]
         if uc['status'] in VERIFIED and (args.seal or lock is not None):
             now = fingerprints(cited, code)
             sealed[uc['name']] = now
@@ -456,9 +475,7 @@ def main(argv=None):
         write_text(lock_path, body, '--lock')
         print(f'sealed {len(sealed)} verified use-cases -> {lock_path}')
         return
-    left = [f'{len(skipped)} use-cases'] if skipped else []
-    left += [f'{skipped_frames} frames'] if skipped_frames else []
-    note = f', {" and ".join(left)} marked outdated and not checked' if left else ''
+    note = f', {len(skipped)} use-cases marked outdated and not checked' if skipped else ''
     print(f'check: {len(ucs) - len(skipped)} use-cases, {total} citations, all current{note}')
 
 

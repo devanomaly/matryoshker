@@ -80,9 +80,36 @@ def test_find_file_configured_prefix_multiple_tried_in_order():
     assert find_file('a.py') == (0, None)
 
 
-def test_find_file_unique_basename_match():
-    find_file = usecases.make_file_finder({'pkg/deep/nested/x.py': 3})
-    assert find_file('x.py') == (3, None)
+def test_find_file_a_bare_name_is_a_file_at_the_root_and_no_other():
+    find_file = usecases.make_file_finder({'pkg/deep/nested/x.py': 3, 'y.py': 4})
+    assert find_file('y.py') == (4, None)
+    assert find_file('x.py') == (
+        None, 'file not found in the extraction; pkg/deep/nested/x.py has the same name')
+
+
+@pytest.mark.parametrize('paths, prefixes, reason', [
+    (['a.py', 'src/a.py'], ['src'],
+     'ambiguous path with hop_path_prefixes: a.py and src/a.py exist'),
+    (['src/a.py', 'lib/a.py'], ['src/', 'lib/'],
+     'ambiguous path with hop_path_prefixes: src/a.py and lib/a.py exist'),
+    (['a.py', 'src/a.py', 'lib/a.py'], ['src/', 'lib/'],
+     'ambiguous path with hop_path_prefixes: a.py, src/a.py and lib/a.py exist'),
+])
+def test_find_file_a_path_that_a_prefix_makes_two_files_is_none_of_them(
+        paths, prefixes, reason):
+    """Else deleting the first would hand every citation of it over to the second."""
+    find_file = usecases.make_file_finder({p: n for n, p in enumerate(paths)}, prefixes)
+    assert find_file('a.py') == (None, reason)
+    assert find_file('a.py')[1].code == 'ambiguous_file'
+    for path in paths[1:]:
+        assert find_file(path) == (paths.index(path), None)
+    find_file = usecases.make_file_finder({paths[-1]: 7}, prefixes)
+    assert find_file('a.py') == (7, None)
+
+
+def test_find_file_a_prefix_listed_twice_is_one_file():
+    find_file = usecases.make_file_finder({'src/a.py': 0}, ['src', 'src/'])
+    assert find_file('a.py') == (0, None)
 
 
 def test_find_file_a_path_with_a_folder_means_that_folder():
@@ -112,11 +139,21 @@ def test_a_path_from_the_root_of_the_disk_is_refused_with_the_reason():
         None, 'a path is written from the repository root, without a leading "/"')
 
 
-def test_find_file_ambiguous_basename_is_dropped_with_reason():
+def test_find_file_a_bare_name_several_files_have_names_none_of_them():
     find_file = usecases.make_file_finder({'a/x.py': 0, 'b/x.py': 1})
-    index, reason = find_file('x.py')
-    assert index is None
-    assert reason == 'ambiguous file name (2 files end with /x.py)'
+    assert find_file('x.py') == (None, 'file not found in the extraction')
+
+
+@pytest.mark.parametrize('raw, code', [
+    ('no citation here', 'no_citation'),
+    ('/src/a.py:run', 'leading_slash'),
+    ('src/gone.py:run', 'no_file'),
+])
+def test_every_reason_a_citation_is_dropped_for_has_a_code(raw, code):
+    find_file = usecases.make_file_finder({'src/a.py': 0})
+    for parse in (usecases.parse_hop, usecases.parse_entry_point):
+        found, reason = parse(raw, find_file)
+        assert found is None and reason.code == code and code in usecases.BROKEN_CODES
 
 
 def test_find_file_not_found():

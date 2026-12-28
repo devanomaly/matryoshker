@@ -158,6 +158,8 @@ def collect_from_usecases(raw_ucs, find_file, totals):
         totals['dropped'] += len(dropped)
         if dropped:
             totals['use_cases'] += 1
+        if uc.get('status') == 'outdated':      # says so already: --strict lets it be
+            totals['dropped_outdated'] = totals.get('dropped_outdated', 0) + len(dropped)
         report_citations(resolved['name'], 'entry points', len(entries),
                          len(entries) + len(dropped), dropped)
 
@@ -305,7 +307,7 @@ def main():
         warn(f'entry points: {len(parsed)} from parsers, {len(declared)} declared, '
              f'{len(fallback)} fallback, {merged_away} duplicates merged')
 
-    dropped = totals['dropped'] + parser_drops()
+    dropped = totals['dropped'] - totals.get('dropped_outdated', 0) + parser_drops()
     if args.strict and dropped:
         warn(f'strict: {dropped} citations dropped')
         raise SystemExit(STRICT_EXIT)

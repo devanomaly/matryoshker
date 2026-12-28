@@ -68,10 +68,18 @@ class Entity:
 
 
 class ClassInfo:
-    def __init__(self, name, node):
+    """A class as its body leaves it.
+
+    `methods` holds the methods the class has once its body has run, and `live` every
+    statement behind each of them (`behind`). A name the body deletes is in neither
+    `methods` nor `attrs`, so the class it inherits from answers for it; a method the body
+    replaces with another value is in `attrs` alone.
+    """
+
+    def __init__(self, name, node, flow=None):
         self.name, self.node = name, node
         self.bases = node.bases
-        self.methods, self.attrs = {}, {}
+        self.methods, self.attrs, self.live = {}, {}, {}
         for stmt in flat_body(node.body):
             if isinstance(stmt, FUNCTIONS):
                 self.methods[stmt.name] = stmt
@@ -79,6 +87,19 @@ class ClassInfo:
                 for target, value in assignments(stmt):
                     if isinstance(target, ast.Name):
                         self.attrs.setdefault(target.id, []).append(value)
+        end = flow.ends.get(id(node)) if flow is not None else None
+        for method in list(self.methods) if end is not None else ():
+            declared, statements = behind(flow, method, end.get(method, ()))
+            declared = [d for d in declared if isinstance(d, FUNCTIONS)]
+            if declared:
+                self.methods[method], self.live[method] = declared[-1], statements
+            else:
+                del self.methods[method]
+                self.attrs.setdefault(method, [])
+        for attr in list(self.attrs) if end is not None else ():
+            held = end.get(attr, ())
+            if held and all(isinstance(b.node, ast.Delete) for b in held):
+                del self.attrs[attr]
         # `self.x = ...` in any method, and `self.x: T`
         self.self_attrs, self.self_types = {}, {}
         for method in self.methods.values():
@@ -99,9 +120,10 @@ class Module:
         self.classes, self.functions, self.values = {}, {}, {}
         self.imports, self.stars = {}, []       # name -> (module text, name | None)
         self.import_nodes = []                  # every import statement, at any depth
+        self.flow = Flow(tree)
         for stmt in flat_body(tree.body):
             if isinstance(stmt, ast.ClassDef):
-                self.classes[stmt.name] = ClassInfo(stmt.name, stmt)
+                self.classes[stmt.name] = ClassInfo(stmt.name, stmt, self.flow)
             elif isinstance(stmt, FUNCTIONS):
                 self.functions[stmt.name] = stmt
             elif isinstance(stmt, (ast.Import, ast.ImportFrom)):
@@ -113,7 +135,17 @@ class Module:
         for node in ast.walk(tree):
             if isinstance(node, (ast.Import, ast.ImportFrom)):
                 self.import_nodes.append(node)
-        self.flow = Flow(tree)
+
+    def declared(self, name):
+        """(declarations, statements) behind a module-level name once the module has run."""
+        return behind(self.flow, name, self.flow.at_end(name))
+
+    def classes_named(self, name):
+        """The ClassInfo of every class the name may still mean once the module has run."""
+        known = self.classes.get(name)
+        return [known if known is not None and known.node is node
+                else ClassInfo(name, node, self.flow)
+                for node in self.declared(name)[0] if isinstance(node, ast.ClassDef)]
 
     def exports(self, name):
         """Whether `from module import *` brings `name`, going by `__all__` if it is literal."""
@@ -121,6 +153,84 @@ class Module:
         if len(listed) == 1 and isinstance(listed[0], (ast.List, ast.Tuple)):
             return any(isinstance(e, ast.Constant) and e.value == name for e in listed[0].elts)
         return not name.startswith('_')
+
+
+def behind(flow, name, bindings):
+    """(declarations, statements) a name still stands for, given the bindings it may have.
+
+    A `def` or a `class` is a declaration. A statement that makes the value of the name
+    out of what the name held (`run = cache(run)`, `@run.setter`) keeps what was behind
+    it, and any other one hides it. With several bindings (the branches of an `if`) each
+    counts. `statements` lists every statement met on the way, the declarations among
+    them, and both are in source order.
+    """
+    declared, statements, todo, seen = [], {}, list(bindings), set()
+    while todo:
+        binding = todo.pop()
+        node = binding.node
+        if id(binding) in seen or node is None:
+            continue
+        seen.add(id(binding))
+        statements[id(node)] = node
+        if binding.kind == 'star':                  # it may or may not bind the name
+            todo += binding.before
+            continue
+        if isinstance(node, FUNCTIONS + (ast.ClassDef,)):
+            declared.append(node)
+            parts = node.decorator_list
+        elif binding.kind == 'value' and binding.value is not None:
+            parts = [binding.value]
+        else:
+            continue
+        for part in parts:
+            for read in ast.walk(part):
+                if isinstance(read, ast.Name) and read.id == name:
+                    todo += flow.reads.get(id(read), ())
+    if not declared:
+        return [], []
+    place = lambda node: (node.lineno, node.col_offset)
+    return sorted(declared, key=place), sorted(statements.values(), key=place)
+
+
+def declaration(index, path, symbol, whole=None):
+    """(file, qualified name, statements) of what a citation names, or None.
+
+    The name must still mean a class, a function or a method once its module has run
+    (`behind`), and `statements` is all that stands behind it. A bare name is looked for at
+    module level, then as a method of the one class that declares it. A method the class
+    does not declare is the one Python would run: the file and class that declare it, found
+    in `whole()`, the index of every file, when the one given holds this file alone.
+    """
+    module = index.modules.get(path)
+    if module is None:
+        return None
+    owner, _, name = symbol.rpartition('.')
+    if not owner:
+        statements = module.declared(name)[1]
+        if statements:
+            return path, name, statements
+        owners = method_owners(module, name)
+        if len(owners) != 1:
+            return None
+        owner = owners[0]
+    infos = module.classes_named(owner)
+    statements = [s for info in infos for s in info.live.get(name, ())]
+    if statements:
+        return path, f'{owner}.{name}', statements
+    if not infos or any(name in info.attrs for info in infos):
+        return None
+    index = whole() if whole is not None else index
+    found = index.find_method(path, owner, name)
+    info = index.class_info(*found) if found else None
+    if info is None or name not in info.live:
+        return None
+    return found[0], f'{found[1]}.{name}', info.live[name]
+
+
+def method_owners(module, name):
+    """The classes of a module that declare a method of this name, in source order."""
+    return [owner for owner in module.classes
+            if any(name in info.live for info in module.classes_named(owner))]
 
 
 def flat_body(body):
@@ -183,15 +293,17 @@ class Binding:
     module), 'value' (an expression), 'self' (the first parameter of a method), 'star' (an
     `import *`, which may or may not bind the name; `before` is what held until then) or
     'opaque' (a parameter, a loop variable: bound to something the source does not say).
-    `annotations` is the {name: annotation} of the scope the name belongs to.
+    `annotations` is the {name: annotation} of the scope the name belongs to, and `node` the
+    statement (or parameter, handler, pattern) that binds it: a `del` is an 'opaque' binding
+    whose node is the `ast.Delete`.
     """
 
-    __slots__ = ('kind', 'value', 'before', 'annotations', 'order')
+    __slots__ = ('kind', 'value', 'before', 'annotations', 'order', 'node')
 
     def __init__(self, kind, value=None, before=(), annotations=None):
         self.kind, self.value, self.before = kind, value, before
         self.annotations = {} if annotations is None else annotations
-        self.order = 0
+        self.order, self.node = 0, None
 
 
 OPAQUE = Binding('opaque')
@@ -216,11 +328,12 @@ class Flow:
     `reads` maps the id of a name node to the set of its possible bindings. One binding is
     an answer; several are one only when they all mean the same thing. `if`, `try`, `match`
     and loops keep every branch that can still be running at the end of it. The body of a
-    function reads its module as it is once the module has run.
+    function reads its module as it is once the module has run. `ends` maps the id of a
+    class statement to the bindings its body leaves, by name.
     """
 
     def __init__(self, tree):
-        self.reads, self.owners, self._made = {}, {}, {}
+        self.reads, self.owners, self._made, self.ends = {}, {}, {}, {}
         # names some function binds in a scope that is not its own: whatever they held may
         # have been replaced by the time they are read
         self._global, self._nonlocal = rebound_names(tree)
@@ -294,7 +407,7 @@ class Flow:
         if key not in self._made:
             made = Binding(kind, value, before, block.annotations)
             self._made[key] = frozenset([made])
-            made.order = len(self._made)
+            made.order, made.node = len(self._made), node
             block.bound.setdefault(name, set()).add(made)
         return self._made[key]
 
@@ -398,7 +511,9 @@ class Flow:
                 self._expression(part, block, env)
             owner = stmt.name if block.kind == 'module' else None
             inner = Block('class', block, owner, closure=env, shadow=block.shadow)
-            self._body(stmt.body, inner, {})
+            end = self._body(stmt.body, inner, {})
+            self.ends[id(stmt)] = end if end is not None else {
+                name: frozenset(found) for name, found in inner.bound.items()}
             for key, (node, own, held, order, shadow) in inner.deferred.items():
                 # a method sees the scopes around the class, not the class body
                 block.deferred[key] = (node, own, dict(env), order, shadow)
