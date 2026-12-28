@@ -202,17 +202,18 @@ Both variants below were run. **A wrong symbol** — hop 1 cited as
 ```
 UC Member renews a loan before it is due: 4/4 hops resolved
   unverified symbol [LoanService.extend not declared in lending/services/loan_service.py]: lending/services/loan_service.py:LoanService.extend — refuses when the title has a queue or the renewals are used up
-files=25 imports=33 ucs=7 hops=42 -> out/data.json (11KB)
+strict: 1 cited symbols missing
 ```
 
-The hop still counts (`4/4`, `hops=42`), still draws on the map with the wrong name,
-and the exit code is **0 even with `--strict`**. The only trace is that stderr line.
-Read the stderr, or run the freshness gate, which fails on it:
+The hop still counts (`4/4`), but the file is Python and the build read it, so the miss
+is proved: with `--strict` the build stops at step 2 with exit code 3 and writes no
+HTML. Without `--strict` it exits 0 and the hop draws on the map with the wrong name,
+listed under its use-case as a broken citation. The freshness gate fails on it too:
 
 ```
 $ python pipeline/check.py --repo examples/sample-drf --ucs examples/sample-drf/usecases.json
 UC Member renews a loan before it is due [inferred]: 1 stale
-  hop [LoanService.extend is not declared in lending/services/loan_service.py]: lending/services/loan_service.py:LoanService.extend — refuses when the title has a queue or the renewals are used up
+  hop [LoanService.extend not declared in lending/services/loan_service.py]: lending/services/loan_service.py:LoanService.extend — refuses when the title has a queue or the renewals are used up
 check: 1 of 7 use-cases no longer describe the code. Fix the citation, or set the status to "outdated" until someone does.
 ```
 
@@ -279,7 +280,7 @@ first two rows into a failed check, and the last two as well once the registry i
 
 | Change | What the build says | What you do |
 |---|---|---|
-| `renew` renamed to `extend` | `unverified symbol [LoanService.renew not declared in ...]`, exit 0 | fix the citation; status unchanged only if the behavior is |
+| `renew` renamed to `extend` | `unverified symbol [LoanService.renew not declared in ...]`, exit 3 with `--strict` | fix the citation; status unchanged only if the behavior is |
 | `loan_service.py` moved or split | `dropped [file not found ...]`, exit 3 with `--strict` | fix the path (or add the directory to `hop_path_prefixes` in the config, §5.3) |
 | a view starts calling `renew` | nothing — the extraction changes, the registry does not | add `"entry_points": ["http: ... (catalog/views.py:BookViewSet)"]`, maybe a hop; `notes` is now stale |
 | `MAX_RENEWALS` becomes 3 | nothing | the rule text and hop 2's role are stale; only a read catches this |

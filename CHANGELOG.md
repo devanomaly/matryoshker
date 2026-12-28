@@ -18,6 +18,13 @@ All notable changes to this project are documented in this file.
   (and so does `--strict`), applies only the exclusion files the commit carries, and no
   longer takes a comment for a symbol. The map lists the citations that broke
   (`ucs[].broken`).
+- **One rule says what a citation resolves to**, for the build, `--strict` and the gate.
+  `--strict` now fails on a symbol a Python file does not have, and an entry point that
+  names one is marked instead of offering a call tree. `del A.run` or `A.run = None` after
+  the class takes the method away; a seal covers the test a declaration sits under, so a
+  lock with a conditional declaration has to be sealed again. `check.py --html` compares
+  every citation as written, in order: rebuild the map once. A registry, config or lock
+  that is a symbolic link is refused.
 - **Search finds routes and use-cases**, ranks exact names first, finds a route from a
   pasted URL and always says how many results it left out. The entry points panel gains a
   filter, and the routes of one view are folded under it.
