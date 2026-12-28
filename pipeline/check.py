@@ -38,19 +38,19 @@ import sys
 import tokenize
 
 try:
-    from _common import norm_path, read_json, warn, write_text
+    from _common import BS, norm_path, read_json, warn, write_text
     from config import load_config
     from entry_points import merge_entry_points
-    from gitignore import ignore_filter
+    from gitignore import exclusion_files, ignore_filter
     from prep_data import LINE_REF, build_ucs
     from prep_extra import collect_from_usecases
     from pyindex import PyIndex, declaration, method_owners
     from usecases import load_usecases, make_file_finder, parse_entry_point, parse_hop
 except ImportError:  # run as a module: python -m pipeline.check
-    from pipeline._common import norm_path, read_json, warn, write_text
+    from pipeline._common import BS, norm_path, read_json, warn, write_text
     from pipeline.config import load_config
     from pipeline.entry_points import merge_entry_points
-    from pipeline.gitignore import ignore_filter
+    from pipeline.gitignore import exclusion_files, ignore_filter
     from pipeline.prep_data import LINE_REF, build_ucs
     from pipeline.prep_extra import collect_from_usecases
     from pipeline.pyindex import PyIndex, declaration, method_owners
@@ -88,13 +88,16 @@ def parse_args(argv=None):
 
 
 def git_files(folder, *paths):
-    """What git tracks under a folder, relative to it, or None outside git."""
+    """What git tracks under a folder, as {path relative to it: whether git holds it as a
+    symbolic link}, or None outside git."""
     try:
-        listed = subprocess.run(['git', '-C', folder, 'ls-files', '-z', '--', *paths],
+        listed = subprocess.run(['git', '-C', folder, 'ls-files', '-s', '-z', '--', *paths],
                                 capture_output=True, check=True).stdout
     except (OSError, subprocess.CalledProcessError):
         return None
-    return [f for f in listed.decode('utf-8', 'surrogateescape').split('\0') if f]
+    entries = [e.partition('\t') for e in listed.decode('utf-8', 'surrogateescape').split('\0')
+               if e]
+    return {path: mode.startswith('120000') for mode, _, path in entries}
 
 
 def repo_files(repo, exclude):
@@ -104,16 +107,23 @@ def repo_files(repo, exclude):
     leaves out (gitignore.py). The index, not the working tree, decides what exists: in a
     pre-commit hook a file being deleted by the commit is already gone, and an untracked
     one does not count. A symbolic link is not a file of the repository, nor is anything
-    reached through one: it may lead anywhere on the machine that runs the check.
+    reached through one: it may lead anywhere on the machine that runs the check. The same
+    goes for the exclusion files: one the commit does not carry is said and not applied.
     """
-    files = git_files(repo)
-    if files is None:
+    tracked = git_files(repo)
+    if tracked is None:
         files = []
         for folder, dirs, names in os.walk(repo):
             dirs[:] = sorted(d for d in dirs if not d.startswith('.') and d != 'node_modules')
             files += [norm_path(os.path.relpath(os.path.join(folder, n), repo))
                       for n in sorted(names)]
-    ignored = ignore_filter(repo, [p.strip() for p in exclude.split(',') if p.strip()])
+    else:
+        files = [f for f, link in tracked.items() if not link]
+    applied, left_out = exclusion_files(repo, tracked)
+    for name, why in left_out:
+        warn(f'check: {name} {why}, so it is not applied')
+    ignored = ignore_filter(repo, [p.strip() for p in exclude.split(',') if p.strip()],
+                            applied)
     linked = {'': False}
 
     def through_link(path):
@@ -139,7 +149,7 @@ def require_tracked(repo, path, label):
         return
     if not real.startswith(root + os.sep):
         raise SystemExit(f'{label}: {path} is a link that leads outside the repository')
-    if git_files(folder, name) == []:
+    if git_files(folder, name) == {}:
         raise SystemExit(f'{label}: {path} is not tracked by git, so no one else would see it: '
                          'run "git add" on it')
 
@@ -185,12 +195,107 @@ def file_lines(text):
     return lines[:-1] if lines[-1] == '' else lines
 
 
+# How a comment is written in the languages this check has no parser for, by file
+# extension: (what starts one that runs to the end of the line, the pairs that open and
+# close one, the quotes of a string, whether the line kind needs a space before it).
+# A language that is not here has no comment taken out.
+SLASHES = (('//',), (('/*', '*/'),), '"\'`', False)
+HASHES = (('#',), (), '"\'', True)
+DASHES = (('--',), (('/*', '*/'),), '"\'', True)
+MARKUP = ((), (('<!--', '-->'),), '', False)
+COMMENTS = dict(
+    [(ext, SLASHES) for ext in ('js', 'jsx', 'mjs', 'cjs', 'ts', 'tsx', 'mts', 'cts', 'java',
+                                'kt', 'kts', 'go', 'rs', 'c', 'h', 'cpp', 'cc', 'cxx', 'hpp',
+                                'hxx', 'cs', 'swift', 'scala', 'sc', 'dart', 'proto')] +
+    [(ext, HASHES) for ext in ('rb', 'rake', 'sh', 'bash', 'zsh', 'yaml', 'yml', 'toml', 'tf',
+                               'tfvars', 'pyi', 'graphql', 'gql')] +
+    [(ext, DASHES) for ext in ('sql', 'lua')] +
+    [(ext, MARKUP) for ext in ('html', 'htm', 'vue', 'svelte', 'xml', 'xsl', 'xsd')])
+SCRIPT = re.compile(r'(<script\b[^>]*>)(.*?)(</script\s*>)', re.S | re.I)
+
+
+def string_end(text, at):
+    """Where the string that opens at `at` closes, or -1 when it is not one.
+
+    Only a backquote string may go past the end of its line, so an apostrophe in prose or
+    a quote in a regular expression does not swallow the code after it.
+    """
+    quote, at = text[at], at + 1
+    while at < len(text):
+        if text[at] == BS:
+            at += 1
+        elif text[at] == quote:
+            return at
+        elif text[at] == '\n' and quote != '`':
+            return -1
+        at += 1
+    return -1
+
+
+def without_comments(text, line, block, quotes, spaced):
+    """`text` with a space in place of each comment.
+
+    It errs on the side of leaving text in: a marker inside a string or after a backslash
+    is not a comment, a comment that never closes is not one, and with `spaced` the line
+    kind only counts at the start of a line or after a space (`url#anchor`, `$#`).
+    """
+    out, at = [], 0
+    while at < len(text):
+        char = text[at]
+        end = string_end(text, at) if char in quotes else -1
+        if char == BS or end > 0:
+            end = at + 1 if char == BS else end
+            out.append(text[at:end + 1])
+            at = end + 1
+            continue
+        end = -1
+        if any(text.startswith(marker, at) for marker in line) and (
+                not spaced or at == 0 or text[at - 1].isspace()):
+            end = text.find('\n', at)
+            end = len(text) if end < 0 else end
+        for start, close in block if end < 0 else ():
+            if text.startswith(start, at):
+                closed = text.find(close, at + len(start))
+                end = closed + len(close) if closed >= 0 else -1
+                break
+        if end < 0:
+            out.append(char)
+            at += 1
+        else:
+            out.append(' ')
+            at = end
+    return ''.join(out)
+
+
+def code_text(path, text):
+    """The text of a file in a language without a parser here, less its comments.
+
+    In a page, the comments of the markup and, inside each script, those of the script.
+    """
+    kind = COMMENTS.get(path.rpartition('.')[2].lower())
+    if kind is None:
+        return text
+    if kind is not MARKUP:
+        return without_comments(text, *kind)
+    out, at = [], 0
+    for script in SCRIPT.finditer(text):
+        out += [without_comments(text[at:script.start()], *MARKUP), script.group(1),
+                without_comments(script.group(2), *SLASHES), script.group(3)]
+        at = script.end()
+    return ''.join(out) + without_comments(text[at:], *MARKUP)
+
+
 class Code:
-    """What the repository declares, read on demand."""
+    """What the repository declares, read on demand.
+
+    `as_text` collects the (path, symbol) that were only looked for as a word in the text
+    of the file: found, and not proved to be declared.
+    """
 
     def __init__(self, repo, files):
         self.repo, self.files = repo, files
         self._some, self._all, self._text, self._lines = {}, None, {}, {}
+        self.as_text = set()
 
     def text(self, path):
         """The text of a file, with the line ends of any system as line feeds.
@@ -228,7 +333,8 @@ class Code:
 
         Python is answered from the syntax tree, an inherited method included; a file that
         does not parse has no answer, and that is a failure. In any other language the name
-        must at least appear in the file as a whole word.
+        must at least appear in the file as a whole word, outside the comments this check
+        knows how to tell (COMMENTS): that is no proof, and `as_text` remembers it.
         """
         if not symbol:
             return None
@@ -248,7 +354,8 @@ class Code:
                        'write the class too'
             return f'{symbol} is not declared in {path}'
         last = symbol.split('.')[-1]
-        if re.search(rf'(?<!\w){re.escape(last)}(?!\w)', self.text(path)):
+        if re.search(rf'(?<!\w){re.escape(last)}(?!\w)', code_text(path, self.text(path))):
+            self.as_text.add((path, symbol))
             return None
         return f'{symbol} does not appear in {path}'
 
@@ -432,13 +539,14 @@ def main(argv=None):
                 or not isinstance(lock.get('use_cases'), dict):
             raise SystemExit(f'--lock: {lock_path} is not a version {LOCK_VERSION} lock file')
 
-    stale, skipped, sealed, total = [], [], {}, 0
+    stale, skipped, sealed, total, as_text = [], [], {}, 0, 0
     for uc in ucs:
         if uc['status'] == 'outdated':
             skipped.append(uc['name'])
             continue
         problems, cited = examine(uc, code, find_file)
         total += len(cited)
+        as_text += len(code.as_text.intersection(cited))
         if uc['status'] in VERIFIED and (args.seal or lock is not None):
             now = fingerprints(cited, code)
             sealed[uc['name']] = now
@@ -476,6 +584,9 @@ def main(argv=None):
         print(f'sealed {len(sealed)} verified use-cases -> {lock_path}')
         return
     note = f', {len(skipped)} use-cases marked outdated and not checked' if skipped else ''
+    if as_text:
+        note += f'; {as_text} of them were only found as text, in a language this check ' \
+                'does not parse'
     print(f'check: {len(ucs) - len(skipped)} use-cases, {total} citations, all current{note}')
 
 

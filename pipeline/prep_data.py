@@ -460,8 +460,8 @@ def build_ucs(raw_ucs, files, find_file, totals, imports=(), index=None):
             note = unverified_symbol(entry['symbol'] or '', files[entry['i']], index)
             if isinstance(note, Reason):
                 notes.append((raw, note))
-        report_citations(resolved['name'], 'entry points', len(entries), len(entries), (),
-                         notes)
+        report_citations(resolved['name'], 'entry points', len(entries),
+                         len(entries) + len(resolved['entry_points_dropped']), (), notes)
         broken += broken_citations('entry', resolved['entry_points_dropped'], notes)
 
         record = {'name': uc['name'], 'actor': uc['actor'], 'goal': uc['goal'],

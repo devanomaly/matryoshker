@@ -3,6 +3,7 @@ import inspect
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -476,6 +477,88 @@ def test_a_deleted_override_lets_the_inherited_method_through(repo, capsys):
 
 
 # ---------------------------------------------------------------------------
+# A language this check does not parse
+# ---------------------------------------------------------------------------
+
+ONLY_IN_A_COMMENT = [
+    ('page.js', '// run was removed\nexport function other() {}\n'),
+    ('page.js', 'export function other() {} // run\n'),
+    ('page.js', '/* run\n   was here */\nexport function other() {}\n'),
+    ('page.js', 'const other = "x"; // run "quoted"\n'),
+    ('page.js', 'const other = `one\ntwo`; // run\n'),
+    ('page.js', "const other = 'it\\'s'; // run\n"),
+    ('page.tsx', 'const other = <p>text</p>; /** run */\n'),
+    ('page.go', 'package main\n\n// run does things\nfunc other() {}\n'),
+    ('page.java', 'class Other {\n    /* run */ void other() {}\n}\n'),
+    ('page.rs', '/// run\nfn other() {}\n'),
+    ('page.rb', '# run was removed\ndef other; end\n'),
+    ('page.rb', 'def other; end # run\n'),
+    ('page.sh', '#!/bin/sh\n# run\nother() { :; }\n'),
+    ('page.yml', 'other: 1  # run\n'),
+    ('page.pyi', 'def other() -> int: ...  # run\n'),
+    ('page.sql', 'SELECT other -- run\nFROM t;\n'),
+    ('page.sql', '/* run */ SELECT other FROM t;\n'),
+    ('page.html', '<p>other</p><!-- run -->\n'),
+    ('page.vue', '<template><!-- run --><p/></template>\n<script>\n// run\n'
+                 'const other = 1 /* run */\n</script>\n'),
+]
+NOT_A_COMMENT = [
+    ('page.js', 'const url = "http://x/"; function run() {}\n'),
+    ('page.js', "const url = 'http://x/'; function run() {}\n"),
+    ('page.js', 'const text = `\n// a line of text ${run()}\n`\n'),
+    ('page.js', 'const s = "a\\"// b"; run()\n'),
+    ('page.js', 'const re = /\\/\\//; function run() {}\n'),
+    ('page.js', 'const x = 1 /* never closed\nfunction run() {}\n'),
+    ('page.js', "const s = \"it's\"; const t = 'a // b'; run()\n"),
+    ('page.jsx', "const a = <p>Don't</p>; const b = 'x'; function run() {}\n"),
+    ('page.go', 'var s = `raw // text`; func run() {}\n'),
+    ('page.rb', 'x = "#{run}"\n'),
+    ('page.rb', "x = '#'; def run; end\n"),
+    ('page.sh', 'echo "$#"; n=${#list}; run\n'),
+    ('page.yml', 'url: http://x/#run\n'),
+    ('page.sql', "SELECT '--', run FROM t;\n"),
+    ('page.sql', 'SELECT a--run\nFROM t;\n'),
+    ('page.html', '<a href="//cdn/x">run</a>\n'),
+    ('page.vue', '<template><a href="//x">run</a></template>\n'),
+    ('page.vue', '<script>\nconst url = "//x"; const run = 1\n</script>\n'),
+    ('page.css', '.a { background: url(//x/run.png) }\n'),
+    ('page.md', 'See // run\n'),
+    ('page.txt', '# run\n'),
+]
+
+
+@pytest.mark.parametrize('name, source', ONLY_IN_A_COMMENT, ids=range(len(ONLY_IN_A_COMMENT)))
+def test_a_name_that_is_only_in_a_comment_is_not_in_the_file(repo, capsys, name, source):
+    (repo / 'app' / name).write_text(source, encoding='utf-8')
+    register(repo, 'inferred', hops=[f'app/{name}:run'])
+    assert run(repo) == check.STALE_EXIT
+    assert f'run does not appear in app/{name}' in capsys.readouterr().err
+    register(repo, 'inferred', hops=[f'app/{name}:other'])
+    assert run(repo) == 0
+
+
+@pytest.mark.parametrize('name, source', NOT_A_COMMENT, ids=range(len(NOT_A_COMMENT)))
+def test_what_may_not_be_a_comment_is_left_in(repo, name, source):
+    """A check that fails on code that is there is worse than one that misses a comment."""
+    (repo / 'app' / name).write_text(source, encoding='utf-8')
+    register(repo, 'inferred', hops=[f'app/{name}:run'])
+    assert run(repo) == 0
+
+
+def test_the_summary_says_how_many_citations_were_only_found_as_text(repo, capsys):
+    (repo / 'app/page.js').write_text('export function openDesk() {}\n', encoding='utf-8')
+    register(repo, 'inferred', hops=['app/loans.py:desk', 'app/page.vue:openDesk',
+                                     'app/page.js:openDesk', 'app/page.js', 'app/page.js:1'])
+    assert run(repo) == 0
+    assert capsys.readouterr().out == (
+        'check: 1 use-cases, 5 citations, all current; 2 of them were only found as text, '
+        'in a language this check does not parse\n')
+    register(repo, 'inferred', hops=['app/loans.py:desk', 'app/page.js', 'app/page.js:1'])
+    assert run(repo) == 0
+    assert capsys.readouterr().out == 'check: 1 use-cases, 3 citations, all current\n'
+
+
+# ---------------------------------------------------------------------------
 # Which file a citation means
 # ---------------------------------------------------------------------------
 
@@ -813,3 +896,147 @@ def test_the_hook_and_the_action_answer_the_same(tmp_path, repo, where):
     assert both('--exclude', 'app/ , "$(id)"', exclude='app/ , "$(id)"') == (3, 3)
     (root / where / 'app/loans.py').unlink()
     assert both() == (3, 3)
+
+
+def committing(repo, *args):
+    """The exit code of the hook inside a real `git commit`, started the way pre-commit
+    starts a `language: script` hook: the entry itself, from the root, with git's own
+    environment around it. Files git does not track are still there."""
+    with open(os.path.join(REPO_ROOT, '.pre-commit-hooks.yaml'), encoding='utf-8') as fh:
+        entry = re.search(r'^  entry: (\S+)$', fh.read(), re.M).group(1)
+    code = repo / '.git/hook-exit'
+    script = repo / '.git/hooks/pre-commit'
+    script.write_text('#!/bin/sh\n%s\necho $? > %s\nexit "$(cat %s)"\n' % (
+        shlex.join([os.path.join(REPO_ROOT, entry), *args]), shlex.quote(str(code)),
+        shlex.quote(str(code))), encoding='utf-8')
+    script.chmod(0o755)
+    done = subprocess.run(['git', '-C', str(repo), '-c', 'user.name=t', '-c', 'user.email=t@t',
+                           'commit', '-q', '--allow-empty', '-m', 'try'],
+                          capture_output=True, text=True)
+    hooked = int(code.read_text(encoding='utf-8'))
+    assert (done.returncode == 0) == (hooked == 0), done.stderr
+    return hooked
+
+
+def clean_checkout(repo, to):
+    """What a runner checks out: the files of the index and nothing else."""
+    shutil.rmtree(to, ignore_errors=True)
+    git(repo, 'checkout-index', '-a', f'--prefix={to}{os.sep}')
+    return to
+
+
+LOCAL = {                        # exclusion files and folders a commit would not carry
+    'a root file': {'.understandignore': 'app/loans.py\n'},
+    'a file of the data folder': {'.ua/.understandignore': 'app/\n'},
+    'a file of the older data folder': {'.understand-anything/.understandignore': 'app/\n'},
+    'both': {'.understandignore': 'loans.py\n', '.ua/.understandignore': 'app/\n'},
+}
+
+
+@needs_git
+@pytest.mark.skipif(os.name != 'posix', reason='the action and the hook run in a POSIX shell')
+@pytest.mark.parametrize('local', LOCAL)
+def test_an_exclusion_file_git_does_not_have_changes_no_answer(tmp_path, repo, local):
+    """The commit is checked the same in the work tree it was made in and anywhere else."""
+    register(repo, 'inferred', hops=['app/loans.py:desk'])
+    git(repo, 'init', '-q')
+    git(repo, 'add', '-A')
+    for path, text in LOCAL[local].items():
+        (repo / path).parent.mkdir(exist_ok=True)
+        (repo / path).write_text(text, encoding='utf-8')
+    done = subprocess.run([sys.executable, os.path.join(REPO_ROOT, 'pipeline/check.py')],
+                          cwd=repo, capture_output=True, text=True)
+    assert done.returncode == 0
+    for path in LOCAL[local]:
+        assert f'check: {path} is not tracked by git, so it is not applied' in done.stderr
+    assert (committing(repo), action(clean_checkout(repo, tmp_path / 'clean'))) == (0, 0)
+    git(repo, 'add', '-A')                           # now the commit carries them
+    assert (committing(repo), action(clean_checkout(repo, tmp_path / 'clean'))) == (3, 3)
+
+
+@needs_git
+@pytest.mark.skipif(os.name != 'posix', reason='the action and the hook run in a POSIX shell')
+def test_the_data_folder_is_the_one_git_has(tmp_path, repo):
+    """An older data folder that only exists here does not hide the tracked exclusions."""
+    register(repo, 'inferred', hops=['app/loans.py:desk'])
+    (repo / '.ua').mkdir()
+    (repo / '.ua/.understandignore').write_text('app/\n', encoding='utf-8')
+    git(repo, 'init', '-q')
+    git(repo, 'add', '-A')
+    (repo / '.understand-anything').mkdir()
+    (repo / '.understand-anything/graph.json').write_text('{}', encoding='utf-8')
+    assert (committing(repo), action(clean_checkout(repo, tmp_path / 'clean'))) == (3, 3)
+    git(repo, 'add', '-A')                           # tracked: the extractor reads that one
+    assert (committing(repo), action(clean_checkout(repo, tmp_path / 'clean'))) == (0, 0)
+
+
+@needs_git
+@pytest.mark.parametrize('linked', ['.understandignore', '.ua/.understandignore', '.ua'])
+def test_an_exclusion_file_behind_a_link_is_not_applied(tmp_path, repo, capsys, linked):
+    """Tracked or not, in git or not: what a link leads to is not the repository's."""
+    outside = tmp_path / 'outside'
+    (outside / '.ua').mkdir(parents=True)
+    for path in (outside / '.understandignore', outside / '.ua/.understandignore'):
+        path.write_text('app/\n', encoding='utf-8')
+    register(repo, 'inferred', hops=['app/loans.py:desk'])
+    (repo / linked).parent.mkdir(exist_ok=True)
+    try:
+        os.symlink(outside / linked, repo / linked)
+    except OSError:
+        pytest.skip('this system does not let the test create a link')
+    name = linked if linked.endswith('ignore') else '.ua/.understandignore'
+    assert run(repo) == 0                            # outside git
+    assert f'check: {name} is a symbolic link, or behind one, so it is not applied' \
+        in capsys.readouterr().err
+    git(repo, 'init', '-q')
+    git(repo, 'add', '-A')
+    assert run(repo) == 0
+    assert f'check: {name} is ' in capsys.readouterr().err
+    if os.name == 'posix':
+        assert action(clean_checkout(repo, tmp_path / 'clean')) == 0
+
+
+def test_outside_git_an_exclusion_file_is_applied(repo, capsys):
+    register(repo, 'inferred', hops=['app/loans.py:desk'])
+    (repo / '.understandignore').write_text('app/\n', encoding='utf-8')
+    assert run(repo) == check.STALE_EXIT
+    assert 'not applied' not in capsys.readouterr().err
+
+
+@needs_git
+@pytest.mark.skipif(os.name != 'posix', reason='the action and the hook run in a POSIX shell')
+def test_a_file_the_commit_takes_out_is_gone_for_the_hook_and_for_the_action(tmp_path, repo):
+    register(repo, 'inferred', hops=['app/loans.py:desk'])
+    git(repo, 'init', '-q')
+    git(repo, 'add', '-A')
+    assert (committing(repo), action(clean_checkout(repo, tmp_path / 'clean'))) == (0, 0)
+    git(repo, 'rm', '-q', '--cached', 'app/loans.py')        # still on the disk
+    assert (committing(repo), action(clean_checkout(repo, tmp_path / 'clean'))) == (3, 3)
+
+
+@needs_git
+@pytest.mark.skipif(shutil.which('pre-commit') is None, reason='pre-commit is not installed')
+def test_pre_commit_itself_runs_the_hook_of_this_checkout(tmp_path, repo):
+    """`pre-commit try-repo` reads .pre-commit-hooks.yaml here and runs the hook there."""
+    if not os.path.exists(os.path.join(REPO_ROOT, '.git')):
+        pytest.skip('this copy of the repository is not a git checkout')
+    register(repo, 'inferred', hops=['app/loans.py:desk'])
+    git(repo, 'init', '-q')
+    git(repo, 'add', '-A')
+    git(repo, 'commit', '-q', '-m', 'one')
+    (repo / '.understandignore').write_text('app/\n', encoding='utf-8')
+
+    def pre_commit():
+        done = subprocess.run(
+            ['pre-commit', 'try-repo', REPO_ROOT, 'matryoshker-check', '--all-files',
+             '--verbose'], cwd=repo, capture_output=True, text=True,
+            env=dict(os.environ, PRE_COMMIT_HOME=str(tmp_path / 'home')))
+        return done.returncode, done.stdout + done.stderr
+
+    code, said = pre_commit()
+    assert code == 0, said
+    assert '.understandignore is not tracked by git, so it is not applied' in said
+    git(repo, 'rm', '-q', 'app/loans.py')
+    code, said = pre_commit()
+    assert code == 1 and 'file not found in the extraction' in said, said
+
