@@ -13,6 +13,11 @@ All notable changes to this project are documented in this file.
   fingerprints the code each verified use-case cites, and a later change to that code fails
   the check until someone re-reads it; `--require-lock` makes that mandatory. Data contract,
   section 10.7.
+- **The gate checks what a name means once its module has run**, seals every statement
+  behind it without touching a string, excuses only a use-case marked `outdated` as a whole
+  (and so does `--strict`), applies only the exclusion files the commit carries, and no
+  longer takes a comment for a symbol. The map lists the citations that broke
+  (`ucs[].broken`).
 - **Search finds routes and use-cases**, ranks exact names first, finds a route from a
   pasted URL and always says how many results it left out. The entry points panel gains a
   filter, and the routes of one view are folded under it.
@@ -31,8 +36,8 @@ All notable changes to this project are documented in this file.
 - **A citation means the path it says.** `old/views.py:run` used to fall back to any other
   `views.py` when the file was gone; now it is dropped, and the reason names the other file.
   When the cited file is missing, a file mentioned in the role no longer takes its place. A
-  bare file name still works. A registry that relied on it has to write the whole path, or
-  set `hop_path_prefixes`.
+  bare file name is a file at the root, and with `hop_path_prefixes` a path that is two
+  files is dropped as ambiguous. A registry that relied on either has to write the whole path.
 - **The `django-drf` parser follows the whole url configuration** instead of matching two
   regular expressions: `include()`, routers under any name, function views, `@action`,
   nested and merged routers, real mount points from `ROOT_URLCONF`. It emits one entry per

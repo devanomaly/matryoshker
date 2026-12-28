@@ -119,7 +119,7 @@ JSON object. Schema: `schemas/config.schema.json` (draft-07). A config MAY carry
 | `fallback_category` | string | `"other"` | Category of files no rule matches and that are not tests. |
 | `test_path_marker` | string \| null | `"/tests"` | Substring that marks test files. `""` or `null` disables the check. |
 | `test_category` | string | `"tests"` | Category assigned when `test_path_marker` matches. |
-| `hop_path_prefixes` | array of strings | `[]` | Prefixes tried when a cited path does not resolve as written (section 5.3). |
+| `hop_path_prefixes` | array of strings | `[]` | Folders a cited path is also looked for in (section 5.3). |
 | `entry_points` | object `{ "parsers": [...] }` | absent | Route parsers to run (section 6.3). Absent or `parsers: []` → no parser runs. |
 
 Aliases and deprecated keys:
@@ -263,6 +263,11 @@ Canonical values and their v1 aliases:
 | `hypothesis` | `hipotese`, `hipótese` | not yet confirmed against the code |
 | `outdated` | `desatualizado` | the code contradicts it (keep it; the divergence is information) |
 
+`outdated` is the one status that excuses a citation the code no longer has: `check.py`
+(10.7) does not check such a use-case, and `--strict` (10.3, 10.4) does not fail because of
+it. Under every other status each hop, entry point and frame has to exist, and the map lists
+the ones that do not (`ucs[].broken`, 7.4).
+
 The pipeline maps aliases to the canonical value silently. Any other value →
 `warning: UC <name>: unknown status "<value>", using "inferred"`. `data.json` and the
 viewer only ever contain canonical values.
@@ -319,7 +324,7 @@ A frame is an object, not a string:
 | `hop` | hop citation, the grammar of §5.1 | **required** | which file and symbol this frame is |
 | `role` | string | `""` | what the frame does, truncated at `ROLE_MAX_LEN` |
 | `registry` | string | `""` | free text tying the frame back to the flat registry (`hop 3`, `frame only`, …). Never parsed: the viewer prints it verbatim |
-| `status` | status value (4.2), aliases accepted | the use-case's status | the epistemic status of **this frame** |
+| `status` | status value (4.2), aliases accepted | the use-case's status | the epistemic status of **this frame**. It excuses nothing: the citation of an `outdated` frame has to exist like any other, unless the whole use-case is `outdated` |
 | `status_reason` | string | `""` | why. The prefix `mock:` means "executed with mocked data" — it is a note, not a sixth status |
 | any other key | any | — | kept in the file, ignored by the pipeline |
 
@@ -360,8 +365,9 @@ tool ships no generator: it resolves, checks and draws what it is given. They go
 the moment the code moves, so re-produce a use-case's frames when a file one of its hops
 cites changes. `--strict` (§10.3) catches part of that staleness and only part: it fails
 on a frame whose **file** is gone (dropped), on a frame detached from its stack, and on a
-hop no frame cites. It does **not** fail on a renamed symbol (an `unverified symbol`
-warning, §5.4) nor on a `fail` proof (§7.4), which is a finding to read, not a gate.
+hop no frame cites, in any use-case that is not marked `outdated`. It does **not** fail on a
+renamed symbol (an `unverified symbol` warning, §5.4; `check.py` does, §10.7) nor on a `fail`
+proof (§7.4), which is a finding to read, not a gate.
 Nothing in the pipeline or the viewer holds a list of file names, symbol names or flows
 that a human has to keep current.
 
@@ -510,32 +516,50 @@ This is a superset of the v1 behavior for well-formed hops (`citation — role`)
 additionally keeps the role when the separator is missing and skips path-looking
 tokens inside labels (`/v1/books.json (views.py:X)`).
 
-`find_file(path)` (built by `make_file_finder(path_index, hop_path_prefixes)`) tries,
-in order, and returns `(index, None)` at the first hit:
+`find_file(path)` (built by `make_file_finder(path_index, hop_path_prefixes)`) looks for
+`path` exactly as written and for `prefix + path` with each prefix of
+`config.hop_path_prefixes` (a prefix without a trailing `/` gets one appended before
+joining). Then:
 
-1. `path` exactly;
-2. `prefix + path` for each prefix of `config.hop_path_prefixes`, in config order
-   (a prefix without a trailing `/` gets one appended before joining);
-3. only when `path` has no `/`: every extracted path `p` such that `p == path` or
-   `p.endswith('/' + path)`. Exactly one hit → resolved; more than one →
-   `(None, "ambiguous file name (N files end with /<path>)")`.
+- exactly one of them is a file of the extraction → `(index, None)`;
+- more than one is → `(None, "ambiguous path with hop_path_prefixes: <a> and <b> exist")`.
+  None is chosen, not even the one written in full: if it were, deleting it would hand the
+  citation over to the other without a word. Rename one of the files, or drop the prefix
+  and write the paths from the root;
+- none is → `(None, "file not found in the extraction")`.
 
-Otherwise `(None, "file not found in the extraction")`. A path that names a folder means that
-folder: a file of the same name elsewhere is mentioned in the reason (`; other/views.py has
-the same name`) and is never used. Write the whole path in a registry; a bare file name is
-accepted and follows the file if it moves.
+**A path is exact.** It is never a file of the same name in another folder, and a bare file
+name is a file at the root (or right behind a prefix). When a single file elsewhere has
+that name the reason says so (`; other/views.py has the same name`), and that file is
+never used.
+
+Every reason of this section is a `Reason`: the sentence, plus a short code (`no_citation`,
+`leading_slash`, `no_file`, `ambiguous_file`) that the map keeps (`ucs[].broken`, 7.4).
 
 Matching is case-sensitive and uses the paths exactly as the extractor wrote them.
 
 ### 5.4 Symbol verification (warning only)
 
-After a hop resolves, `prep_data.py` checks the symbol against `files[i]`:
-`A.b` → class `A` exists and `b` is in its methods; `X` → a class `X`, a function `X`
-or a method `X` of any class exists. With `--repo`, a method that `A` inherits from a class
-of the repository counts as well. Numeric line references and empty symbols are not
-checked. A miss does **not** drop the hop; it prints
+After a hop resolves, `prep_data.py` checks its symbol. Numeric line references and empty
+symbols are not checked.
+
+- **A Python file read from `--repo`** is answered the way `check.py` answers (10.7): the
+  name has to mean a class, a function or a method **once the module has run**. `A.b` is a
+  method `b` that class `A` declares, or inherits from a class of the repository; `X` is a
+  class or a function `X` of the module, else the method `X` of the one class that declares
+  it (when several do: `X is a method of A and B in <path>: write the class too`). A name
+  the module deletes, gives another value or imports over is not declared any more; one a
+  branch may still leave declared is.
+- **Any other file** — another language, a build without `--repo`, a file Python cannot
+  parse — is answered from the extractor's lists in `files[i]`: `A.b` → class `A` exists
+  and `b` is in its methods; `X` → a class `X`, a function `X` or a method `X` of any
+  class exists.
+
+A miss does **not** drop the hop; it prints
 `  unverified symbol [<symbol> not declared in <path>]: <raw hop>`. The hop still appears
-on the map, so authors must fix it in the registry.
+on the map, so authors must fix it in the registry. A miss of the first kind is a proof, so
+the map also lists it (`ucs[].broken`, 7.4). The symbols of frames (7.4) and of declared
+entry points are checked the same way; for an entry point only the first kind is reported.
 
 ### 5.5 Reporting (stderr) and totals
 
@@ -548,6 +572,7 @@ UC <name>: <resolved>/<total> hops resolved
   unverified symbol [<symbol> not declared in <path>]: <raw hop>
 UC <name>: <resolved>/<total> entry points resolved
   dropped [<reason>]: <raw entry point>
+  unverified symbol [<symbol> not declared in <path>]: <raw entry point>
 UC <name>: <resolved>/<total> frames resolved
   dropped [<reason>]: <raw frame citation>
   unverified symbol [<symbol> not declared in <path>]: <raw frame citation>
@@ -562,9 +587,13 @@ total: <resolved>/<total> frames resolved (<dropped> dropped in <n> use-cases)
 total: <resolved>/<total> entry points resolved (<dropped> dropped in <n> use-cases)
 ```
 
+The `entry points` block comes from `prep_extra.py` when it has a `dropped` line and from
+`prep_data.py` when it has an `unverified symbol` line, so one use-case may get both.
+
 Dropped citations never change the exit code (0) unless `--strict` is given
-(section 10). A dropped entry-point citation is kept in the registry as documentation
-only: it produces no node.
+(section 10), and then only those of a use-case that is not marked `outdated` (4.2). A
+dropped entry-point citation is kept in the registry as documentation only: it produces no
+node. Whatever was dropped is also in the map, under its use-case (`ucs[].broken`, 7.4).
 
 ---
 
@@ -850,6 +879,8 @@ imports, the entry-point lens = BFS of depth 2 over out-edges, the `impIn` centr
 | `rules` | array of strings | `rules` (`regras_envolvidas`) |
 | `status` | canonical status | `status` after alias mapping |
 | `hops` | array of `{i, s, r}` plus optional `k` | resolved hops only, in registry order; `s` is `""` when the citation had no symbol |
+| `frames` | array, optional | the resolved call stack (below) |
+| `broken` | array, optional | the citations that did not hold (below) |
 
 `hops[].k` is derived from the role prefix of §5.1 and is one of `"branch"` or `"seam"`.
 It is **omitted** when the role has no prefix, so a registry that uses none produces the
@@ -1185,7 +1216,7 @@ python pipeline/prep_data.py --es <es-output.json> --imports <im-output.json> \
 | `--ucs` | no | use-case registry; without it `ucs = []` |
 | `--repo` | no | target repo root; its Python files are read again for their imports and declarations (8.2). `build.py` always passes it |
 | `--out` | yes | `data.json` to write (parent directory must exist) |
-| `--strict` | no | exit 3 if any hop or frame was dropped, or any hop has no frame |
+| `--strict` | no | exit 3 if any hop or frame was dropped, or any hop has no frame, in a use-case that is not marked `outdated` |
 
 stdout: `files=N imports=N ucs=N hops=N [frames=N ]-> <out> (NKB)` where `hops` counts
 resolved hops only and `frames`, present only when a registry declared frames (4.4),
@@ -1204,7 +1235,7 @@ python pipeline/prep_extra.py --es <es-output.json> --imports <im-output.json> -
 | `--config` | no | provides `entry_points.parsers` and `hop_path_prefixes`; without it no parser runs and no prefixes are tried |
 | `--ucs` | no | registry for sources 2 and 3; without it only parsers contribute |
 | `--repo` | when any parser declares `files` | target repo root the parser files are joined with, and whose Python files are read again to resolve calls (8.2); fatal `--repo: required because entry_points.parsers declares files` otherwise |
-| `--strict` | no | exit 3 if any entry-point citation or parser route was dropped |
+| `--strict` | no | exit 3 if any parser route was dropped, or any entry-point citation of a use-case that is not marked `outdated` |
 
 The v1 flag `--urls` is removed (argparse rejects it); use `entry_points.parsers`.
 
@@ -1274,51 +1305,84 @@ extraction, no network. The same commit always gives the same answer.
 
 | Flag | Default | Meaning |
 |---|---|---|
-| `--repo` | `.` | repository root. Its files are the ones git tracks (staged ones included), or every file when it is not a git repository. A symbolic link is not one of them, nor is anything behind one |
+| `--repo` | `.` | repository root. Its files are the ones git tracks (staged ones included), or every file when it is not a git repository. A symbolic link is not one of them, nor is anything behind one. Their content is read from the work tree |
 | `--ucs` | `<repo>/docs/matryoshker/usecases.json` | registry |
 | `--config` | `config.json` beside `--ucs`, when it exists | for `hop_path_prefixes` |
-| `--exclude` | none | the gitignore patterns the map is built without: a citation into them is not found. The extractor's own list and `.understandignore` are applied too |
+| `--exclude` | none | the gitignore patterns the map is built without: a citation into them is not found. The extractor's own list and the `.understandignore` files of the commit are applied too (below) |
 | `--lock` | `usecases.lock.json` beside `--ucs`, when it exists | fingerprints of verified code |
 | `--require-lock` | off | fail when there is no lock file, so that deleting it is not a way out |
 | `--html` | none | a built map to compare with the registry |
 | `--seal` | off | write the fingerprints and exit |
 
 1. **Citations.** Every hop, entry point and frame must name a file that exists (5.3) and,
-   when it names a symbol, one that file has. In Python the symbol must be declared there or
-   inherited by the class cited, and a file that does not parse fails; in any other language
-   the name must at least occur in the file as a whole word, which is weaker. A line
-   reference must be inside the file. The status does not matter, with one exception: a
-   use-case or a frame marked `outdated` is not checked, and the summary counts both.
+   when it names a symbol, one that file has. A line reference must be inside the file. The
+   status does not matter, neither the use-case's nor a frame's, with one exception: a
+   use-case that is `outdated` as a whole is not checked, and the summary counts those.
+   - **Python**: the name must still mean a class, a function or a method once its module
+     has run (5.4). `del run`, `run = None`, an import of the same name or any other
+     statement that gives the name another value takes the declaration away;
+     `run = cache(run)`, a decorator such as `@run.setter` and a branch that may or may not
+     run keep it. A method the class deletes is the one it inherits; one it replaces with
+     another value is gone. A bare name that is a method of several classes fails, naming
+     them. A file that does not parse fails.
+   - **Any other language**: the name must occur in the file as a whole word. Comments do
+     not count where the file extension says how they are written (`//` and `/* */`, `#`,
+     `--`, `<!-- -->` and the scripts of a page), and only where it is safe to tell: a
+     marker inside a string, or a comment that never closes, is left in, because failing on
+     code that is there is worse than missing a comment. This is a search, not a proof, and
+     the summary says how many citations passed that way.
 2. **The lock**, only when the file exists. `--seal` writes, for each `human-verified` or
    `agent-verified` use-case, a fingerprint of each citation: the source of the symbol, or of
    exactly the lines cited, or of the file when neither is given. In Python, lines that are
-   only a comment, blank lines, trailing spaces and outer indentation do not count, and the
-   text of a string does. An inherited method is fingerprinted where it is declared, together
-   with the name of that class. From then on the check also fails when sealed code changed,
-   when a verified use-case was never sealed, when a citation was added or taken out after
-   sealing, and when a sealed use-case left the registry. Sealing again is how someone says
-   they re-read it; the diff of the lock file shows which ones.
+   only a comment, blank lines, trailing spaces and outer indentation do not count. The text
+   of a string does, exactly: a line inside one is never re-indented or trimmed. Bytes that
+   are not UTF-8 are kept apart, so a file in another encoding is still compared byte by
+   byte; only the line ends of the three systems read the same. Every statement still behind
+   the name is part of the fingerprint: the getter of a property and its setter, each branch
+   that declares it, what wraps it or may replace it. The fingerprint also carries the file
+   and qualified name of what was found whenever the citation does not spell them: an
+   inherited method names the class that declares it, and a method cited by its bare name
+   names its class, so the same code under another class is a change. From then on the check
+   also fails when sealed code changed, when a verified use-case was never sealed, when a
+   citation was added or taken out after sealing, and when a sealed use-case left the
+   registry. Sealing again is how someone says they re-read it; the diff of the lock file
+   shows which ones.
 3. **The published map**, only with `--html`: everything the registry put in it must be the
    registry's (names and their order, status, actor, goal, rules, seam, hops with role and
    kind, frames, declared entry points). It does not say whether the *graph* in it is
-   current (files, imports, calls, routes, the proof of a frame); only a rebuild does.
+   current (files, imports, calls, routes, the proof of a frame, the `broken` list of a
+   use-case); only a rebuild does.
 
 A registry, config or lock file inside a git repository must be tracked by it (staged is
 enough), else exit code 1: a commit would come without it, and CI would answer something
 else than the machine it was written on.
 
+**Exclusion files.** The extractor reads `.understandignore` at the root and in its data
+folder (`.understand-anything/` when the repository has it, else `.ua/`). The check applies
+the ones a clean checkout of the commit would have, and no other: a file git does not
+track, and one that is a symbolic link or sits behind one (in git or not), is not applied,
+and stderr says so (`check: <file> is not tracked by git, so it is not applied`). Which data
+folder counts is decided by what git tracks as well. The extractor itself is not changed:
+**a local build still applies whatever exclusion file is on the disk**. So a map built on a
+machine that has a local `.understandignore` may leave out files, and drop citations, that
+the check and a build in CI keep. Commit the file, or pass the same patterns to both with
+`--exclude`, to make the two agree.
+
 It never writes to the registry and never changes a status. It also cannot tell whether a
 role, a rule or an order of hops is still true: a green check means the code that was cited
 is there (and, with a lock, unchanged), not that the explanation is right.
 
-stdout: `check: N use-cases, N citations, all current`. stderr on failure: one
+stdout: `check: N use-cases, N citations, all current`, followed when it applies by
+`, N use-cases marked outdated and not checked` and by `; N of them were only found as
+text, in a language this check does not parse`. stderr on failure: one
 `UC <name> [<status>]: N stale` per use-case with indented `  <kind> [<reason>]: <raw>`
 lines. Exit code 3.
 
 Two ways to run it ship with the repository: `.pre-commit-hooks.yaml` (hook id
 `matryoshker-check`) and `action.yml` (`uses: devanomaly/matryoshker@<commit SHA>`, inputs
 `repo`, `ucs`, `exclude`, `html`, `require-lock`). Both leave the defaults to `check.py`, so
-they answer the same. In CI, a pull request can change the lock or the registry along with
+they answer the same: the hook inside a commit, with the local files of a work tree around
+it, and the action on a clean checkout. In CI, a pull request can change the lock or the registry along with
 the code: that is visible in its diff, and only a review can judge it.
 
 ---
@@ -1330,7 +1394,7 @@ the code: that is visible in its diff, and only a review can judge it.
 | 0 | success — **even when hops or entry points were dropped** | all |
 | 1 | fatal input/usage error (`<flag>: <message>`), missing placeholder, index mismatch, unknown parser, build orchestration failure | all |
 | 2 | command-line syntax error (argparse) | all Python scripts |
-| 3 | `--strict` and at least one citation/route was dropped (`strict: N citations dropped`), or, in `prep_data`, a frame was dropped or a hop has no frame (`strict: N frames dropped`, `strict: N hops without a frame`, joined by `, ` when more than one applies) | `prep_data`, `prep_extra`, `build` |
+| 3 | `--strict` and at least one citation/route was dropped (`strict: N citations dropped`), or, in `prep_data`, a frame was dropped or a hop has no frame (`strict: N frames dropped`, `strict: N hops without a frame`, joined by `, ` when more than one applies). What a use-case marked `outdated` loses is reported and not counted | `prep_data`, `prep_extra`, `build` |
 | 3 | a use-case no longer describes the code (10.7) | `check` |
 | other | propagated from a failed step | `build.py` |
 
@@ -1352,6 +1416,10 @@ stderr line kinds, each on its own line, no other prefixes:
 - `parser <name> (<file>): dropped [<reason>]: <what>`;
 - `total: ...` summaries and the `entry points: ...` breakdown;
 - `build.py: step k/4 <name>` and `build.py: ... failed (exit N)`;
+- from `check.py` (10.7): `UC <name> [<status>]: N stale` with indented
+  `  <kind> [<reason>]: <raw>` lines, `check: <file> is not tracked by git, so it is not
+  applied`, `check: <file> is a symbolic link, or behind one, so it is not applied`, and the
+  closing `check: ...` lines;
 - the Python-version warning from `_common.warn_python_version`.
 
 Diagnostics are written through `_common.warn`, which degrades non-encodable characters
