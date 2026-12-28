@@ -136,20 +136,30 @@ def repo_files(repo, exclude):
             and os.path.isfile(os.path.join(repo, *f.split('/')))]
 
 
-def require_tracked(repo, path, label):
-    """Refuse a file of the repository that a commit would not carry.
+def refuse_link(repo, path, label):
+    """Refuse an input of the repository that is a symbolic link, or sits behind one.
 
-    With it the check would answer one thing here and another where the commit is checked
-    out. A registry kept outside the repository is the caller's business.
+    A commit carries the link and not what it leads to, so the check would read one thing
+    here and another, or nothing, where the commit is checked out. True when the path is
+    inside the repository: one kept outside it is the caller's business.
     """
+    at = os.path.abspath(repo)
+    if not os.path.abspath(path).startswith(at + os.sep):
+        return False
+    for part in os.path.relpath(os.path.abspath(path), at).split(os.sep):
+        at = os.path.join(at, part)
+        if os.path.islink(at):
+            raise SystemExit(f'{label}: {path} is a symbolic link, or behind one: a commit '
+                             'carries the link, not the file. Put the file itself there')
+    return True
+
+
+def require_tracked(repo, path, label):
+    """Refuse a file of the repository that a commit would not carry: with it the check
+    would answer one thing here and another where the commit is checked out."""
     folder, name = os.path.split(os.path.abspath(path))
-    root, real = os.path.realpath(repo), os.path.realpath(path)
-    if not os.path.isfile(path) or not os.path.abspath(path).startswith(
-            os.path.abspath(repo) + os.sep):
-        return
-    if not real.startswith(root + os.sep):
-        raise SystemExit(f'{label}: {path} is a link that leads outside the repository')
-    if git_files(folder, name) == {}:
+    if refuse_link(repo, path, label) and os.path.isfile(path) \
+            and git_files(folder, name) == {}:
         raise SystemExit(f'{label}: {path} is not tracked by git, so no one else would see it: '
                          'run "git add" on it')
 
@@ -518,9 +528,13 @@ def main(argv=None):
     ucs_path = args.ucs or os.path.join(args.repo, *DEFAULT_UCS.split('/'))
     beside = os.path.dirname(os.path.abspath(ucs_path))
     config_path = args.config or os.path.join(beside, 'config.json')
+    lock_path = args.lock or os.path.join(beside, 'usecases.lock.json')
+    for path, label in ((config_path, '--config'), (lock_path, '--lock'),
+                        (args.html, '--html')):
+        if path:
+            refuse_link(args.repo, path, label)     # also one that leads nowhere here
     config = load_config(config_path, '--config') \
         if args.config or os.path.isfile(config_path) else None
-    lock_path = args.lock or os.path.join(beside, 'usecases.lock.json')
 
     require_tracked(args.repo, ucs_path, '--ucs')
     if config is not None:

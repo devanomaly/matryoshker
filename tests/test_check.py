@@ -826,7 +826,7 @@ def test_in_a_git_repository_an_untracked_file_does_not_count(repo):
 
 @needs_git
 @pytest.mark.parametrize('name', ['usecases.json', 'usecases.lock.json', 'config.json'])
-def test_a_registry_or_a_lock_git_does_not_have_is_refused(repo, name):
+def test_a_registry_or_a_lock_git_does_not_have_is_refused(tmp_path, repo, name):
     """Elsewhere the commit would come without it, and the check would answer otherwise."""
     register(repo)
     (repo / 'docs/matryoshker/config.json').write_text(json.dumps(
@@ -838,6 +838,17 @@ def test_a_registry_or_a_lock_git_does_not_have_is_refused(repo, name):
     assert run(repo) == 0
     git(repo, 'rm', '-q', '--cached', f'docs/matryoshker/{name}')
     assert 'not tracked by git' in str(run(repo))
+    # A link in its place, tracked, to a file that is not: git has the link alone.
+    kept = repo / 'docs/matryoshker' / name
+    kept.replace(kept.with_name('local-' + name))
+    try:
+        os.symlink('local-' + name, kept)
+    except OSError:
+        pytest.skip('this system does not let the test create a link')
+    git(repo, 'add', f'docs/matryoshker/{name}')
+    assert f'{name} is a symbolic link' in str(run(repo))
+    if os.name == 'posix':
+        assert (committing(repo), action(clean_checkout(repo, tmp_path / 'clean'))) == (1, 1)
 
 
 @needs_git
@@ -864,7 +875,7 @@ def test_a_link_is_not_a_file_of_the_repository(repo, tmp_path):
     registry = repo / 'docs/matryoshker/usecases.json'
     registry.replace(tmp_path / 'outside/usecases.json')
     os.symlink(tmp_path / 'outside/usecases.json', registry)
-    assert 'outside the repository' in str(run(repo))
+    assert 'is a symbolic link' in str(run(repo))
 
 
 def hook(repo, *args):
