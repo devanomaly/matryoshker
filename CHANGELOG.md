@@ -33,6 +33,12 @@ All notable changes to this project are documented in this file.
   assignments and the class of the object count, and the build says on stderr which names it
   left without an edge because they may mean two things. Expect more edges and different
   *Stars* on the same code.
+- **Routes say nothing where the url configuration does not decide.** A list of two
+  patterns given to `include` keeps both; a url list changed through a second name
+  (`backup = urlpatterns`), in a module or in a router's `get_urls`, is read as Python runs
+  it. A list handed to code that is not followed, an `@action` whose `detail` is computed
+  and a converter whose `to_python` may refuse are no longer guessed: the first two are
+  drops that leave an unknown in their place, the third an empty `rx`.
 - **Python edges say nothing where the source does not decide.** An object made in sight
   wins over its annotation; an annotation several classes implement leaves a mention of the
   annotated class, a name bound in code that may not run makes no edge, and both are
