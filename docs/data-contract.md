@@ -780,12 +780,16 @@ because the project already says where it is mounted.
 **What it follows.** `path`, `re_path` and `url`; `include()` of a module, a list, a
 `(patterns, app_name)` pair or a router, named directly or through a constant: one that is
 imported, built from other constants with `+` or an f-string, or read from `settings` when
-one settings module of the project gives it. Lists built with `+`, `+=`, `.append`,
+one settings module of the project gives it. The pair is a tuple, as Django has it: a list
+is a list of patterns, whatever its length. Lists built with `+`, `+=`, `.append`,
 `.extend` or a comprehension, changed with `.insert`, `.pop`, `.clear`, `.reverse`, `del` or
 an assignment to an index or a slice, each with the meaning Python gives it (negative and
 out-of-range indexes included), or made again from what they were
-(`urlpatterns = format_suffix_patterns(urlpatterns)`). F-strings and constants in a route;
-`if` and `try` at module level; views that are classes, functions,
+(`urlpatterns = format_suffix_patterns(urlpatterns)`). A list is one list under every name
+it is given (`backup = urlpatterns`): a change through any of them counts, a change to a
+copy (`urlpatterns + []`, `[*urlpatterns]`) does not, and a name that gets another list
+later still means the first one where it was included before. F-strings and constants in a
+route; `if` and `try` at module level; views that are classes, functions,
 `X.as_view({"get": "list"})` or wrapped by a decorator call; converters registered with
 `register_converter`. Routers under any variable name, imported from another file,
 registered in a loop, nested (`Nested*Router`) or merged through `registry.extend`.
@@ -795,7 +799,8 @@ alias counts and a homonym does not. HTTP methods may be in a constant.
 **Router classes.** A router gives the standard routes only when the `get_urls` that runs
 is the REST framework's own. A class of the project that defines `get_urls` is read when
 it builds one list in a straight line (literals, `+`, `+=`, `.append`, `.extend`, `.insert`,
-a helper function or method of the project): `super().get_urls()` there is what the next
+a second name for the list, a helper function or method of the project):
+`super().get_urls()` there is what the next
 class in the method resolution order gives, at any depth and through mixins, and
 `super(Class, self)` and `Parent.get_urls(self)` are followed the same way. A
 `DefaultRouter` adds its index view and, to every route, the same route with a format
@@ -809,7 +814,8 @@ overridden ones included. One whose address an earlier pattern always takes neve
 and is not emitted: the same pattern, or `<pk>/` before `new/`. Only certain cases count: a
 pattern under an `if` or a `try`, or under a prefix Django matches once
 (`<path:p>/`, `(?:a|ab)`), takes nothing from the ones after it. A pattern that code outside
-the extraction answers takes its addresses like any other. When a change to a list puts a
+the extraction answers takes its addresses like any other, and one that also answers with
+a format suffix is never left out for its address alone. When a change to a list puts a
 pattern at a place the source does not give (`insert` at a computed index), stderr says
 where, and the pattern is emitted with an empty `rx`: it hides nothing and nothing hides it.
 
@@ -819,7 +825,8 @@ where, and the pattern is emitted with an empty `rx`: it hides nothing and nothi
 - one per method it serves, labelled `VERB /route`, `symbol` = `Class.method`: the
   standard actions of a viewset, `@action` and its `.mapping`, `get`/`post`/… of a plain
   view, inherited ones included (`via`), limited by `http_method_names`. Verbs that reach
-  the same method are joined: `PUT, PATCH /books/<pk>`;
+  the same method are joined: `PUT, PATCH /books/<pk>`. An `@action` needs a `detail` that
+  is `True` or `False`, written there or in a constant: it decides the address;
 - one per function view, with the verbs of `@api_view` when it has them.
 
 A regular expression is shown as a route: `(?P<pk>[^/.]+)` becomes `<pk>`, `(?:en|pt)/`
@@ -854,14 +861,20 @@ without a verb).
 
 What is mounted and cannot be followed is a drop, named by its mount and its line, and
 none of its routes is guessed: an `include` of a name made at run time or of what a function
-computes, a member of a url list that is no pattern the parser reads, a loop over something
-the source does not list, a list or a router that holds itself, a router class that
-redefines how its routes are built (`routes`, `get_routes`, a `get_urls` that is not a
-straight line or that calls into a class of a library). Each keeps its place as a subtree
-the parser cannot see into. No source stops the build: should the parser itself fail on a
-member of a list, that member alone is lost, as a drop whose reason starts with
-`the parser failed on it`. A condition on a setting's value is not evaluated: every branch
-is read.
+computes, a member of a url list that is no pattern the parser reads, a list or a router
+that holds itself, a router class that redefines how its routes are built (`routes`,
+`get_routes`, a `get_urls` that is not a straight line or that calls into a class of a
+library). Each keeps its place as a subtree the parser cannot see into. Two more are drops
+that leave such a subtree at the first place they could hold. A statement that names a url
+list and is none of the changes above (a function given the list, a loop over something
+the source does not list, a `while`) may have changed it in any way: the subtree is in
+front of the list, and the patterns the list had go out with an empty `rx`. When all it
+does with the list is `.append`, `.extend` or `+=`, the subtree comes after those patterns
+and they keep their place. An `@action` whose `detail` is computed has no route: the
+subtree is under the prefix of its viewset, where the actions on the whole list come. No
+source stops the build: should the parser itself fail on a member of a list, that member
+alone is lost, as a drop whose reason starts with `the parser failed on it`. A condition on
+a setting's value is not evaluated: every branch is read.
 
 ### 6.5 What an address takes: `rx`
 
@@ -892,11 +905,14 @@ itself reads it, so an escape or a class means what Python means:
 | `.` | `[^\n]`; `[\s\S]` under `(?s)` |
 | `$` at the end, `\Z` | the end, or the line break before it; the end |
 | `(?x)` | the pattern without its layout |
-| `\w`, `\b`, `(?i)`, `(?m)`, `(?L)`, a look-behind, a back-reference, a conditional, an atomic or possessive form, a character outside that plane, a converter whose pattern the source does not give | none: `rx` is `""` |
+| `\w`, `\b`, `(?i)`, `(?m)`, `(?L)`, a look-behind, a back-reference, a conditional, an atomic or possessive form, a character outside that plane, a converter whose pattern the source does not give or whose `to_python` may refuse what the pattern takes | none: `rx` is `""` |
 
 What Django does around the pattern is part of it. `re_path` searches, so a pattern with
 no `^` begins with `[\s\S]*?`, and a view's pattern with no `$` ends with `[\s\S]*`.
-`path()` takes the whole address, converters included, those of the project too. A prefix
+`path()` takes the whole address, converters included. A converter of the project counts
+when its `regex` is a literal and its `to_python` only returns what it is given; any other
+may raise `ValueError`, which sends Django on to the next route, and it is neither run nor
+guessed. A prefix
 is matched once before what hangs under it is tried, and never again in another way: one
 that could match in two ways is written `(?=(prefix))\1(?:)`, the only use `rx` makes of a
 capturing group and of a back-reference. A router's route has in `rx` what its address

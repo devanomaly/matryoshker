@@ -467,6 +467,10 @@ class Mount(namedtuple('Mount', 'route shape maybe rx groups plain loose suffix'
         """The same place under a prefix the source does not show."""
         return self._replace(rx=None, plain=False)
 
+    def below(self):
+        """Where the routes of a viewset registered here begin: after one slash."""
+        return self if self.route.endswith('/') else self.shown('/', '/')
+
     def item(self, place, verbs):
         """`[place, address, verbs]`, and the pattern when the address is not all of it:
         '' when there is no telling whether this is what answers."""
@@ -491,18 +495,22 @@ DRF_ROUTERS = {SIMPLE_ROUTER, 'rest_framework.routers.DefaultRouter'}
 STANDARD, ROOT = 'standard routes', 'root view'
 
 # One member of a url list: the expression, the loop names around it, whether a condition
-# decides if it is there, whether it is exactly one element, whether its place is unknown.
-Part = namedtuple('Part', 'node env maybe one loose', defaults=(False, True, False))
-# In the names of a Part: (list, its members) as they stood where the part was written.
-# `urlpatterns = [path('v2/', include(urlpatterns))] + urlpatterns` includes the old list.
+# decides if it is there, whether it is exactly one element, and (line, why) of the
+# statement that left its place unknown, if one did.
+Part = namedtuple('Part', 'node env maybe one loose', defaults=(False, True, None))
+# In the names of a Part: {name: the list it meant where the part was written}, for a name
+# that got another list since. `urlpatterns = [path('v2/', include(urlpatterns))] +
+# urlpatterns` includes the old list.
 HELD = '='
+# In the names of a Part that stands for what a statement may have put in a list: why the
+# statement, which is the node of the part, is not read.
+UNREAD = '?'
 
 
 def held(env, node):
-    """The members the list of a part had where the part was written, when `node` names
-    that list; else None."""
-    name, parts = env.get(HELD, (None, None))
-    return parts if isinstance(node, ast.Name) and node.id == name else None
+    """The list `node` named where a part was written, when the name got another one
+    since; else None."""
+    return env.get(HELD, {}).get(node.id) if isinstance(node, ast.Name) else None
 
 
 class Unread(Exception):
@@ -538,6 +546,15 @@ def integer(node):
     return None
 
 
+def gives_back(method):
+    """Whether a method does nothing but return its one argument, as it came."""
+    body = [stmt for stmt in method.body
+            if not (isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Constant))]
+    given = [arg.arg for arg in method.args.args[1:]]
+    return len(body) == 1 and isinstance(body[0], ast.Return) and len(given) == 1 \
+        and not method.decorator_list and getattr(body[0].value, 'id', None) == given[0]
+
+
 class Urls:
     """One pass over the url modules of a project."""
 
@@ -553,6 +570,7 @@ class Urls:
         self.vague = 0                        # texts read so far that were not all literal
         self._converters = None
         self.hidden = {}                      # router variable -> loops that hide registrations
+        self._lists = {}                      # url module -> {name: the Parts of its list}
         self._open = []                       # the lists and routers being read, outermost first
         self.roots = ()                       # the url modules a settings module names
         self.registrations = self._registrations()
@@ -776,7 +794,9 @@ class Urls:
         """{name: pattern} of the converters the project registers for `path()` routes.
 
         The pattern is None when it is not a literal `regex` of a class of the project,
-        when two registrations disagree, or when `to_python` may refuse a value.
+        when two registrations disagree, or when `to_python` may refuse a value the pattern
+        takes: Django then goes on to the next route. Only a `to_python` of the project
+        that gives back what it is given is sure not to; no other is run or read further.
         """
         if self._converters is not None:
             return self._converters
@@ -796,11 +816,9 @@ class Urls:
                     owner, values = self.index.class_values(entity.path, entity.name, 'regex')
                     value = self._constant(owner[0], values[-1])[1] if values else None
                     reader = self.index.find_method(entity.path, entity.name, 'to_python')
-                    refuses = reader is not None and any(
-                        isinstance(n, ast.Raise) for n in ast.walk(
-                            self.index.class_info(*reader).methods['to_python']))
                     if isinstance(value, ast.Constant) and isinstance(value.value, str) \
-                            and len(values) == 1 and not refuses:
+                            and len(values) == 1 and reader is not None and gives_back(
+                                self.index.class_info(*reader).methods['to_python']):
                         pattern = value.value
                 found[name] = pattern if found.get(name, pattern) == pattern else None
         return found
@@ -815,7 +833,7 @@ class Urls:
         self.reached.setdefault(path, set()).update(chain)
         held = self._urlpatterns(path)
         if held is not None:
-            self._list_variable(*held, mount, chain + (path,))
+            self._members(held[0], self._list_parts(*held), mount, chain + (path,))
         elif chain or path in self.roots:       # Django would not start without them
             self._lost(path, f'{path}: urlpatterns', mount, chain + (path,),
                        'a url module whose urlpatterns the source does not show')
@@ -829,11 +847,15 @@ class Urls:
             held = held or (self._urlpatterns(source, depth + 1) if source else None)
         return held
 
-    def _list_variable(self, path, name, mount, chain):
-        """Everything a module-level list holds, in its order, at the end of the module."""
-        self._open.append((path, name))
+    def _members(self, path, parts, mount, chain, node=None):
+        """Everything a list of the module `path` holds, in its order."""
+        if any(parts is seen for seen in self._open):
+            raise Unread(node, 'a list that holds itself')
+        self._open.append(parts)
         try:
-            for part in self._list_parts(path, name):
+            for part in parts:
+                if part.loose:
+                    self.unplaced[path, part.loose[0]] = part.loose[1]
                 self._part(path, part, mount, chain)
         finally:
             self._open.pop()
@@ -841,7 +863,8 @@ class Urls:
     def _part(self, path, part, mount, chain):
         """One member of a url list. Whatever goes wrong while reading it loses that member
         and no other, and is said: no source may stop the build."""
-        mount = mount._replace(maybe=mount.maybe or part.maybe, loose=mount.loose or part.loose)
+        mount = mount._replace(maybe=mount.maybe or part.maybe,
+                               loose=mount.loose or bool(part.loose))
         self._safely(path, part.node, mount, chain,
                      lambda: self.patterns(path, part.node, mount, chain, part.env))
 
@@ -858,29 +881,39 @@ class Urls:
     def _lost(self, path, node, mount, chain, reason):
         """Report an expression that mounts something this parser could not follow. It may
         still answer addresses under its mount, so it keeps its place as an unknown."""
-        text = ast.unparse(node) if isinstance(node, ast.AST) else str(node)
+        text = (ast.unparse(node) if isinstance(node, ast.AST) else str(node)).split('\n')[0]
         text = text if len(text) <= 60 else text[:57] + '...'
         self.drop(path, reason, f'/{mount.route.lstrip("/")} line {getattr(node, "lineno", 0)}: '
                                 f'{text}')
         self._subtree(chain, mount, None)
 
     def _list_parts(self, path, name):
-        """The Parts put into a list variable, in the order the list ends up with.
+        """The Parts of the list a module-level name ends up with, in the list's order.
 
         Follows `=`, `+=`, `.append`, `.extend`, `.insert`, `.pop`, `.clear`, `.reverse`,
         `del` and assignment to an index or a slice, with the meaning Python gives them, and
-        a value built from the list itself (`urlpatterns = [...] + urlpatterns`). A plain
-        assignment starts it again, unless it sits under a condition, where the other branch
-        may be the one that runs. An index the source does not give, or one counted over a
-        part of unknown length, leaves the place of what it touches unknown.
+        a value built from the list itself (`urlpatterns = [...] + urlpatterns`). A list is
+        the same list under every name it is given (`backup = urlpatterns`), and what `+`
+        or `[*...]` makes of it is another. A plain assignment starts a name again, unless
+        it sits under a condition, where the other branch may be the one that runs. An
+        index the source does not give, or one counted over a part of unknown length,
+        leaves the place of what it touches unknown. Any other statement that names a list
+        may have changed it: the list gets a member that is not read, where the statement
+        could have put one.
         """
+        if path in self._lists:
+            return self._lists[path].get(name, [])
         module = self.index.modules[path]
         always = {id(stmt) for stmt in module.tree.body}
-        parts = []
+        lists = {}                              # name -> its Parts; one list, one object
+
+        def of(node):
+            return lists.get(node.id) if isinstance(node, ast.Name) else None
 
         def expand(node, env, maybe):
-            if isinstance(node, ast.Name) and node.id == name:
-                return list(parts)
+            """The members an expression gives, in a list of its own."""
+            if of(node) is not None:
+                return list(of(node))
             if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
                 return expand(node.left, env, maybe) + expand(node.right, env, maybe)
             if isinstance(node, (ast.List, ast.Tuple)):
@@ -889,17 +922,39 @@ class Urls:
                     else [Part(e, env, maybe)])]
             return [Part(node, env, maybe, one=False)]
 
-        def adrift(stmt, why, some=None):
-            """The place of `some` parts, or of them all, is not known from here on."""
-            self.unplaced[path, stmt.lineno] = why
-            return [part._replace(loose=True) for part in (parts if some is None else some)]
+        def keep(part, name, old):
+            """A part written before a name gets another list means the old one by it."""
+            said = part.env.get(HELD, {})
+            return part if name in said else part._replace(
+                env={**part.env, HELD: {**said, name: old}})
 
-        def spot(node):
+        def adrift(stmt, why, some):
+            """`some` parts, with a place that is not known from here on."""
+            return [part._replace(loose=part.loose or (stmt.lineno, why)) for part in some]
+
+        def unread(stmt, env, why):
+            """Every list a statement names gets a member that is not read: after the others
+            when the statement can only add there, else in front, where it may be what
+            answers, and then the place of no member the list had is known."""
+            adds = {id(n.target if isinstance(n, ast.AugAssign) else n.func.value)
+                    for n in ast.walk(stmt) if isinstance(n, ast.AugAssign)
+                    or isinstance(n, ast.Call) and callee(n) in ('append', 'extend')
+                    and isinstance(n.func, ast.Attribute)}
+            named = {}
+            for node in ast.walk(stmt):
+                if of(node) is not None:
+                    named.setdefault(id(of(node)), []).append(node)
+            for nodes in named.values():
+                parts, new = of(nodes[0]), [Part(stmt, {**env, UNREAD: why}, one=False)]
+                parts[:] = parts + new if all(id(node) in adds for node in nodes) \
+                    else new + adrift(stmt, why, parts)
+
+        def spot(parts, node):
             """The place an index expression names, None when the source does not say."""
             index = integer(self._constant(path, node)[1])
             return None if index is None else position(parts, index)
 
-        def bounds(node):
+        def bounds(parts, node):
             """(start, end) of what `list[node]` names among the parts, or None."""
             if not isinstance(node, ast.Slice):
                 index = integer(self._constant(path, node)[1])
@@ -911,86 +966,102 @@ class Urls:
                 return at, at + 1
             if node.step is not None:
                 return None
-            start = 0 if node.lower is None else spot(node.lower)
-            end = len(parts) if node.upper is None else spot(node.upper)
+            start = 0 if node.lower is None else spot(parts, node.lower)
+            end = len(parts) if node.upper is None else spot(parts, node.upper)
             return None if start is None or end is None else (start, max(start, end))
+
+        def loops():
+            """The same for the loops passed since the last statement, in their place."""
+            while unrolled:
+                unread(unrolled.pop(0), {'': module},
+                       'a loop over something the source does not list')
 
         unrolled = []
         for stmt, env in self._statements(module.tree.body, {'': module}, unrolled):
+            loops()
             maybe = id(stmt) not in always and len(env) == 1
+            read = isinstance(stmt, FUNCTIONS + (ast.ClassDef,))    # it runs later, if ever
             if isinstance(stmt, (ast.Assign, ast.AnnAssign, ast.AugAssign)):
-                targets = stmt.targets if isinstance(stmt, ast.Assign) else [stmt.target]
                 if stmt.value is None:
                     continue
-                if any(isinstance(t, ast.Name) and t.id == name for t in targets):
-                    new = expand(stmt.value, env, maybe)
-                    if not isinstance(stmt, ast.AugAssign):     # a new list: the old one stays
-                        was = (name, tuple(parts))
-                        new = [part if HELD in part.env or part in parts or not any(
-                            isinstance(n, ast.Name) and n.id == name for n in ast.walk(part.node))
-                            else part._replace(env={**part.env, HELD: was}) for part in new]
-                    again = isinstance(stmt, ast.AugAssign) or maybe and not all(
-                        part in new for part in parts)
-                    parts = parts + new if again else new
-                for target in targets:
-                    if isinstance(target, ast.Subscript) and isinstance(target.value, ast.Name) \
-                            and target.value.id == name:
+                read = True
+                for target in stmt.targets if isinstance(stmt, ast.Assign) else [stmt.target]:
+                    parts = of(getattr(target, 'value', None))
+                    if isinstance(target, ast.Name) and isinstance(stmt, ast.AugAssign):
+                        lists.setdefault(target.id, []).extend(expand(stmt.value, env, maybe))
+                    elif isinstance(target, ast.Name):
+                        old, new = lists.get(target.id), of(stmt.value)
+                        if new is None:
+                            new = expand(stmt.value, env, maybe)
+                        elif maybe and old:     # either list: all of that one, as it ends up
+                            new = [Part(stmt.value, env, maybe, one=False)]
+                        if maybe and old and not all(part in new for part in old):
+                            new = old + new     # the other branch may be the one that runs
+                        for parts in [new] + list(lists.values()) if old is not None else ():
+                            parts[:] = [keep(part, target.id, old) for part in parts]
+                        lists[target.id] = new
+                    elif isinstance(target, ast.Subscript) and parts is not None:
                         new = expand(stmt.value, env, maybe) if isinstance(
                             target.slice, ast.Slice) else [Part(stmt.value, env, maybe)]
-                        found = bounds(target.slice)
+                        found = bounds(parts, target.slice)
                         if isinstance(stmt, ast.AugAssign) or found is None \
                                 or maybe and found[0] != found[1]:
-                            parts = adrift(stmt, 'an assignment to a place the source does not '
-                                                 'say', parts + new)
+                            parts[:] = adrift(stmt, 'an assignment to a place the source does '
+                                                    'not say', parts + new)
                         else:
                             parts[found[0]:found[1]] = new
+                    else:
+                        read = False
             elif isinstance(stmt, ast.Delete):
                 for target in stmt.targets:
-                    if isinstance(target, ast.Subscript) and isinstance(target.value, ast.Name) \
-                            and target.value.id == name:
-                        found = bounds(target.slice)
-                        if found is None or maybe:
-                            parts = adrift(stmt, '`del` of a place the source does not say')
-                        else:
-                            del parts[found[0]:found[1]]
+                    parts = of(getattr(target, 'value', None))
+                    if not isinstance(target, ast.Subscript) or parts is None:
+                        continue
+                    read, found = True, bounds(parts, target.slice)
+                    if found is None or maybe:
+                        parts[:] = adrift(stmt, '`del` of a place the source does not say', parts)
+                    else:
+                        del parts[found[0]:found[1]]
             elif isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Call):
                 call, func = stmt.value, stmt.value.func
-                if not (isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name)
-                        and func.value.id == name and func.attr in LIST_CHANGES):
-                    continue
-                args = call.args
-                if func.attr == 'append' and len(args) == 1:
-                    parts = parts + [Part(args[0], env, maybe)]
+                parts = of(func.value) if isinstance(func, ast.Attribute) \
+                    and func.attr in LIST_CHANGES else None
+                read, args = parts is not None, call.args
+                if parts is None:
+                    pass
+                elif func.attr == 'append' and len(args) == 1:
+                    parts.append(Part(args[0], env, maybe))
                 elif func.attr == 'extend' and len(args) == 1:
-                    parts = parts + expand(args[0], env, maybe)
+                    parts.extend(expand(args[0], env, maybe))
                 elif func.attr == 'insert' and len(args) == 2:
-                    at, new = spot(args[0]), [Part(args[1], env, maybe)]
+                    at, new = spot(parts, args[0]), [Part(args[1], env, maybe)]
                     if at is None:              # tried first: it may be what answers
-                        parts = adrift(stmt, '`insert` at a place the source does not say',
-                                       new) + parts
+                        parts[:0] = adrift(stmt, '`insert` at a place the source does not say',
+                                           new)
                     else:
-                        parts = parts[:at] + new + parts[at:]
+                        parts[at:at] = new
                 elif func.attr == 'clear' and not maybe:
-                    parts = []
+                    parts.clear()
                 elif func.attr == 'reverse' and not maybe \
                         and all(part.one and not part.maybe for part in parts):
-                    parts = parts[::-1]
+                    parts.reverse()
                 elif func.attr == 'pop' and not maybe and not call.keywords and len(args) < 2 \
-                        and bounds(args[0] if args else ast.Constant(value=-1)) is not None:
-                    at = bounds(args[0] if args else ast.Constant(value=-1))[0]
-                    parts = parts[:at] + parts[at + 1:]
+                        and bounds(parts, args[0] if args else ast.Constant(value=-1)) is not None:
+                    del parts[bounds(parts, args[0] if args else ast.Constant(value=-1))[0]]
                 else:
-                    parts = adrift(stmt, f'`{func.attr}` changes the list in a way that is not '
-                                         'followed')
-        for loop in unrolled:
-            if any(isinstance(n, ast.Name) and n.id == name for n in ast.walk(loop)):
-                self.drop(path, 'a loop over something the source does not list',
-                          f'line {loop.lineno}: what it adds to {name}')
-        return parts
+                    parts[:] = adrift(stmt, f'`{func.attr}` changes the list in a way that is '
+                                            'not followed', parts)
+            if not read:
+                unread(stmt, env, 'a statement that may change the list and is not followed')
+        loops()
+        self._lists[path] = lists
+        return lists.get(name, [])
 
     def patterns(self, path, node, mount, chain, env):
         """The url patterns an expression evaluates to. False when it is an expression this
         parser has no reading for: the caller says so."""
+        if UNREAD in env:
+            raise Unread(node, env[UNREAD])
         if isinstance(node, (ast.List, ast.Tuple)):
             for item in node.elts:
                 self._part(path, Part(item, env), mount, chain)
@@ -1011,11 +1082,10 @@ class Urls:
             for stmt, bound in self._statements([loop], env, unrolled):
                 self._part(path, Part(stmt.value, bound), mount, chain)
             return not unrolled
-        elif held(env, node) is not None:
-            for part in held(env, node):
-                self._part(path, part, mount, chain)
         elif isinstance(node, ast.Name) and node.id in env:
             return self.patterns(path, env[node.id], mount, chain, {'': env['']})
+        elif held(env, node) is not None:
+            self._members(path, held(env, node), mount, chain, node)
         elif isinstance(node, ast.Attribute) and node.attr in ('urls', 'registry'):
             router = self._variable(path, node.value)
             if router in self._open:
@@ -1026,10 +1096,9 @@ class Urls:
                 self._outside(path, node, mount, chain)
         elif isinstance(node, (ast.Name, ast.Attribute)):
             variable = self._variable(path, node)
-            if variable is not None and variable in self._open:
-                raise Unread(node, 'a list that holds itself')
             if variable is not None and len(chain) <= MAX_INCLUDES:
-                self._list_variable(*variable, mount, chain + (variable[0],))
+                self._members(variable[0], self._list_parts(*variable), mount,
+                              chain + (variable[0],), node)
             else:
                 entity = self.index.resolve_expr(path, node)
                 if entity is None or entity.kind != 'external' or variable is not None \
@@ -1165,18 +1234,17 @@ class Urls:
         target = argument(call, 0, 'arg')
         if target is None:
             raise Unread(call, 'an include of nothing')
-        if held(env, target) is not None:
-            for part in held(env, target):
-                self._part(path, part, prefix, chain)
-            return
         if isinstance(target, ast.Name) and target.id in env:
             target = env[target.id]
         named = path, target
         where, value = self._constant(*named)
-        if isinstance(value, (ast.Tuple, ast.List)) and value.elts \
-                and len(value.elts) == 2 and not isinstance(value.elts[0], ast.Call):
-            named = where, value.elts[0]                            # (patterns, 'app')
+        if isinstance(value, ast.Tuple) and len(value.elts) == 2:   # (patterns, 'app'): Django
+            named = where, value.elts[0]            # takes a tuple for the pair, a list never
             where, value = self._constant(*named)
+        parts = held(env, named[1]) if named[0] == path else None
+        if parts is not None and [part.node for part in parts] != [value]:
+            self._members(path, parts, prefix, chain, call)
+            return
         if isinstance(value, (ast.JoinedStr, ast.BinOp)) or isinstance(value, ast.Constant) \
                 and isinstance(value.value, str):
             text, exact = self._exact(where, value, env if where == path else {'': None})
@@ -1313,7 +1381,7 @@ class Urls:
 
         def read(value):
             if isinstance(value, ast.Name) and value.id in held:
-                return list(held[value.id])
+                return held[value.id]           # the list itself: `a = b` is one list, two names
             if isinstance(value, (ast.List, ast.Tuple)):
                 out = []
                 for item in value.elts:
@@ -1328,7 +1396,7 @@ class Urls:
                     return found
                 if isinstance(value.func, ast.Name) and value.func.id in ('list', 'tuple') \
                         and len(value.args) == 1 and not value.keywords:
-                    return read(value.args[0])
+                    return list(read(value.args[0]))
                 if router is not None and isinstance(value.func, ast.Attribute) \
                         and isinstance(value.func.value, ast.Name) \
                         and value.func.value.id == 'self':
@@ -1558,7 +1626,7 @@ class Urls:
         """A view the map has no place for keeps its pattern: it answers there all the
         same, and a later pattern with the same address does not."""
         if routed is not None:                # a viewset: its routes are not known
-            self._subtree(chain, mount.shown('/', '/'), None)
+            self._subtree(chain, mount.below(), None)
         else:
             self._add(chain, None, None, mount, pattern='', outside=name)
 
@@ -1605,6 +1673,10 @@ class Urls:
                 rx='(?!)', plain=False))
         allowed = self._allowed(path, name)
         for method, action, suffix, shape, tail in served:
+            if method is None:                  # see _extra_actions: `suffix` is a file
+                self._lost(suffix, shape, mount.below(), chain,
+                           f'{name}.{action}: an action whose `detail` is not a literal')
+                continue
             if allowed is not None and method and method.lower() not in allowed:
                 continue
             owner, base = self._provider(path, name, action)
@@ -1698,7 +1770,9 @@ class Urls:
     def _extra_actions(self, path, name, one, regex=True):
         """The `@action` routes of a viewset, each with whether it is on one object, in the
         order the router lists them: by the name of the method. What counts is what the class
-        ends up with, so a subclass that gives the name to something else removes the route."""
+        ends up with, so a subclass that gives the name to something else removes the route.
+        An action whose `detail` is not a literal has no route to give: its row has no verb,
+        then the file and the decorator, at the first place the action could take."""
         members = {}
         for owner in self.index.mro(path, name):
             info = self.index.class_info(*owner)
@@ -1717,7 +1791,10 @@ class Urls:
                     else self._exact(owner[0], given, env)
                 text = text or method
                 _, detail = self._constant(owner[0], argument(decorator, 1, 'detail'))
-                detail = bool(isinstance(detail, ast.Constant) and detail.value)
+                if not isinstance(detail, ast.Constant) or detail.value is None:
+                    found.append((None, method, owner[0], decorator, None, False))
+                    continue                    # on the list or on one object: not said
+                detail = bool(detail.value)
                 start = one if detail else ('', '', '')
                 tail = None if start[2] is None or not exact else f'{start[2]}/{text}'
                 routes[method] = (
@@ -1758,7 +1835,8 @@ class Urls:
         Django takes the first pattern that matches. A later one whose every address is
         already taken never runs, whatever its HTTP methods are. A pattern that a condition
         may leave out takes nothing from the ones after it, and one whose place or extent
-        is not known neither takes nor is taken. A pattern answered outside the project
+        is not known neither takes nor is taken, and one that also answers with a format
+        suffix is not taken by its address alone. A pattern answered outside the project
         counts like any other.
         """
         alive, dead, before, taken = [], [], {}, {}
@@ -1766,7 +1844,7 @@ class Urls:
             pattern = (found.tree, found.view, found.pattern)
             if found.pattern is not None and pattern not in taken:
                 earlier = before.setdefault(found.tree, [])
-                taken[pattern] = not found.mount.loose and any(
+                taken[pattern] = not found.mount.loose and not found.mount.suffix and any(
                     covers(shape, found.mount.shape) for shape in earlier)
                 # under a prefix that is matched once (`<path:p>/`, `(?:a|ab)`), a pattern
                 # takes less than its address shows: nothing is concluded from it
