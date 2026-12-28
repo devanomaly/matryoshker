@@ -292,8 +292,8 @@ class Code:
     of the file: found, and not proved to be declared.
     """
 
-    def __init__(self, repo, files):
-        self.repo, self.files = repo, files
+    def __init__(self, repo, files, roots=()):
+        self.repo, self.files, self.roots = repo, files, roots
         self._some, self._all, self._text, self._lines = {}, None, {}, {}
         self.as_text = set()
 
@@ -316,7 +316,7 @@ class Code:
 
     def _whole(self):
         if self._all is None:
-            self._all = PyIndex(self.repo, self.files, quiet=True)
+            self._all = PyIndex(self.repo, self.files, quiet=True, roots=self.roots)
         return self._all
 
     def declaration(self, path, symbol):
@@ -529,7 +529,7 @@ def main(argv=None):
     files = repo_files(args.repo, args.exclude)
     find_file = make_file_finder({p: i for i, p in enumerate(files)},
                                  config['hop_path_prefixes'] if config else ())
-    code = Code(args.repo, files)
+    code = Code(args.repo, files, config['python_roots'] if config else ())
 
     lock = None
     if not args.seal and (args.lock or args.require_lock or os.path.isfile(lock_path)):

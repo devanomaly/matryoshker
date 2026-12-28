@@ -120,6 +120,7 @@ JSON object. Schema: `schemas/config.schema.json` (draft-07). A config MAY carry
 | `test_path_marker` | string \| null | `"/tests"` | Substring that marks test files. `""` or `null` disables the check. |
 | `test_category` | string | `"tests"` | Category assigned when `test_path_marker` matches. |
 | `hop_path_prefixes` | array of strings | `[]` | Folders a cited path is also looked for in (section 5.3). |
+| `python_roots` | array of strings | `[]` | Folders, relative to the repository root (`"."` is the root), that are on Python's import path although nothing in the repository says so: a `PYTHONPATH` set by a Dockerfile, a `sys.path` change in a settings file. Tried in order, ahead of the standard library (8.2). |
 | `entry_points` | object `{ "parsers": [...] }` | absent | Route parsers to run (section 6.3). Absent or `parsers: []` → no parser runs. |
 
 Aliases and deprecated keys:
@@ -138,6 +139,8 @@ marked warning:
 - `categories[n]` not an object with a non-empty string `id`, or duplicate `id`;
 - `rules[n]` not a 2-element array of strings, or empty prefix;
 - `hop_path_prefixes[n]` not a non-empty string;
+- `python_roots` not an array, or `python_roots[n]` not a non-empty relative path that
+  stays inside the repository;
 - `entry_points` not an object, `entry_points.parsers` not an array, a parser entry
   without a string `name`, or a `name` that is not registered (section 6.3);
 - warning: a category id used in `rules`, `fallback_category` or `test_category` that
@@ -1046,8 +1049,11 @@ what keeps that click from being a dead end.
 `extra`, present only when it says something: `k: "ref"` marks a symbol that is named and
 not called there (a class passed as an argument, listed in an attribute); `via` lists what
 was called through it when the edge leads to a class (`delay` on a task class whose base is
-a library's) or to an inherited method; `on` names the classes for which a `super()` call
-leads there, when other classes make it lead somewhere else.
+a library's), to a function (`delay` on a task function) or to an inherited method; `on`
+names the classes for which a `super()` call leads there, when other classes make it lead
+somewhere else. `k` and `via` together say that what ran was the attribute and not the
+symbol: `target.__name__.upper()` names `target` and runs `str.upper`, and `tool.run()`
+on a `tool: Tool` whose subclasses have a `run` of their own names `Tool` (8.2).
 
 Who resolves the edges depends on the file. **A Python file, when `--repo` is given**, is
 read by `pyindex.py` (8.2). **Every other file** goes through the name matching that
@@ -1109,19 +1115,81 @@ target. It also adds declarations the extractor does not see (a class under `if`
 - What a name means is what was last bound to it where it is read, not anywhere in the file:
   order, branches, loops, parameters and the scopes of functions, classes, lambdas and
   comprehensions count. `tests/test_truth_python.py` runs each case and compares.
+- **Code that may not run binds nothing for sure.** What `:=` binds in a later operand of
+  `and` / `or`, on one side of a conditional expression, in the third term of `a < b < c`,
+  inside a comprehension past its first iterable, in an `assert` (left out by `python -O`)
+  or in the guard of a `case` is one possible value of the name next to the one it had. A
+  `while` loop ends on its test, and a guard that fails hands what it bound to the next
+  `case`. Where the test of an `if`, a `while` or a conditional expression held, every
+  operand of its `and` ran; where it failed, every operand of its `or` did. A name given
+  `a if test else b` or `a or b` may be either.
+- **The object wins over the annotation.** `obj: Base = Child()` is a `Child`, for a local
+  name, `self.part: Base = Child()`, a class attribute and the default of a dataclass
+  field alike; a constructor argument that replaces that default is not seen. The
+  annotation speaks when the value is not an object made in sight: a parameter, the result
+  of a call into a library, a function known by its `->` only.
+- **An annotation does not choose among implementations.** An object known as `Base` by
+  its annotation may be of any subclass. With one implementation in the project the call
+  has its edge, to the class that declares the method. When a subclass gives the name a
+  meaning of its own, no method gets an edge: the call leaves a mention of the annotated
+  class (`k: "ref"`, `via: ["run"]`), and the place and the candidates are reported.
+  Unlike `super()`, where the class of the object the tree is about settles it, nothing on
+  the map says which object arrives there, so one edge per candidate would draw calls that
+  do not happen. The same holds for an attribute a subclass sets again.
 - `super()` depends on the class of the object. With several possible targets there is one
   edge for each, with the classes it holds for (`on`).
 - A caller is `Class.method`, a function, the class (for code in its body) or `<module>`.
   A nested function belongs to the one that contains it.
 - One edge per `(caller, target)`; `isinstance` and its like are not uses.
+- **A call on an attribute is a call of the attribute.** `target.__name__.upper()` leaves a
+  mention of `target` (`k: "ref"`) with `via: ["__name__.upper"]`: it is listed under
+  *Calls* and *Called by* as a mention, drawn dashed and not followed (13.4). The function
+  itself counts as run through `__call__`, `__wrapped__` and `__func__`, and, when it has a
+  decorator, through what a task queue adds to it: `delay`, `apply_async`, `apply`, `s`,
+  `si`, `signature`, `subtask`, `map`, `starmap`, `chunks`, `run`, `send`,
+  `send_with_options`, `enqueue`, `aenqueue`, `defer`, `defer_async`, `schedule`,
+  `call_local`, `kiq`, `remote`, `spawn`, `submit`. Those keep a plain edge with `via`, so
+  a dispatched task stays in the call tree. A class stays called through anything but
+  Python's data about it (`__name__`, `__doc__`, `__dict__`, ...).
 - **A name that cannot be followed makes no edge.** An untyped parameter, a value taken
   from a dictionary, `getattr` with a computed name: the map shows nothing rather than a
-  guess, so a missing edge is not proof that nothing is called. A name that may mean two
-  declarations (an import in each branch of an `if`) has no edge either; those, and names
-  that go through too many modules, are counted on stderr by `prep_extra.py`. The map
-  itself does not show them yet.
+  guess, so a missing edge is not proof that nothing is called. A name or an expression
+  that may mean two declarations (an import in each branch of an `if`, a choice between two
+  functions, a method two classes implement) has no edge either; those, and names that go
+  through too many modules, are counted on stderr by `prep_extra.py`, each with its place
+  and its candidates. The map itself does not show them yet.
 - A file that does not parse (Python 2, a template) is reported once and falls back to the
   name matching.
+
+**Where an absolute import leads.** `import a.b` is looked up along the folders Python
+would have on its path, in this order, and the first that holds `a` as a file or as a
+package with `__init__.py` answers for the whole name:
+
+1. the folders that hold the importer, nearest first: the one it runs in (its own, or the
+   one above its outermost package), then each folder above that holds Python of its own,
+   up to the repository root;
+2. after the first of those, the folders of `python_roots` (3.1) and pytest's `pythonpath`
+   (`pytest.ini`, `tox.ini`, `setup.cfg`, `pyproject.toml`), the latter for the files under
+   the folder of the file that sets it;
+3. for a file with `if __name__ == "__main__":` inside a package, its own folder, last;
+4. what packaging metadata installs, wherever the importer is, when exactly one such
+   folder answers: the folders named by setuptools (`package-dir`, `packages.find.where`
+   in `pyproject.toml`, `setup.cfg` or `setup.py`), Poetry (`packages`, `from`) or Hatch
+   (`packages`, `sources`); with none of those keys, `src/` beside the project file when
+   there is one, else the folder of the project file. A `pyproject.toml` counts when it
+   has `[project]`, `[build-system]` or a table of one of those tools;
+5. bare folders (no `__init__.py`) of that name, after every regular package.
+
+A name of the standard library (`sys.stdlib_module_names` of the Python that builds the
+map) is Python's own: only a file or a package of steps 1 and 2 takes it, as it would by
+standing ahead of the library on the path, and nothing takes the modules Python has
+loaded before it looks at a project (`sys`, `os`, `io`, `time`, ...). **A file of the
+right name in a folder that none of this puts on the path is not the target**: the import
+has no edge, and `prep_data.py` says on stderr which imports those are, with the files of
+that name and the folders to list in `python_roots` if Python does look there
+(`imports: N imports name a module that is in the repository but not on the import path
+of the file, ...`). `tests/test_truth_python.py` starts a fresh Python on each layout and
+compares.
 
 In the viewer, the block between the sentinels `graph core` in `viewer/template.html`
 turns `calls` into both directions of every edge, builds the call trees and ranks the
@@ -1232,7 +1300,7 @@ python pipeline/prep_extra.py --es <es-output.json> --imports <im-output.json> -
 | Flag | Required | Meaning |
 |---|---|---|
 | `--es`, `--imports`, `--out` | yes | as above; `--out` is `extra.json` |
-| `--config` | no | provides `entry_points.parsers` and `hop_path_prefixes`; without it no parser runs and no prefixes are tried |
+| `--config` | no | provides `entry_points.parsers`, `hop_path_prefixes` and `python_roots`; without it no parser runs and no prefixes are tried |
 | `--ucs` | no | registry for sources 2 and 3; without it only parsers contribute |
 | `--repo` | when any parser declares `files` | target repo root the parser files are joined with, and whose Python files are read again to resolve calls (8.2); fatal `--repo: required because entry_points.parsers declares files` otherwise |
 | `--strict` | no | exit 3 if any parser route was dropped, or any entry-point citation of a use-case that is not marked `outdated` |
@@ -1307,7 +1375,7 @@ extraction, no network. The same commit always gives the same answer.
 |---|---|---|
 | `--repo` | `.` | repository root. Its files are the ones git tracks (staged ones included), or every file when it is not a git repository. A symbolic link is not one of them, nor is anything behind one. Their content is read from the work tree |
 | `--ucs` | `<repo>/docs/matryoshker/usecases.json` | registry |
-| `--config` | `config.json` beside `--ucs`, when it exists | for `hop_path_prefixes` |
+| `--config` | `config.json` beside `--ucs`, when it exists | for `hop_path_prefixes` and `python_roots` |
 | `--exclude` | none | the gitignore patterns the map is built without: a citation into them is not found. The extractor's own list and the `.understandignore` files of the commit are applied too (below) |
 | `--lock` | `usecases.lock.json` beside `--ucs`, when it exists | fingerprints of verified code |
 | `--require-lock` | off | fail when there is no lock file, so that deleting it is not a way out |

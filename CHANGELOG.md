@@ -33,6 +33,11 @@ All notable changes to this project are documented in this file.
   assignments and the class of the object count, and the build says on stderr which names it
   left without an edge because they may mean two things. Expect more edges and different
   *Stars* on the same code.
+- **Python edges say nothing where the source does not decide.** An object made in sight
+  wins over its annotation; an annotation several classes implement leaves a mention of the
+  annotated class, a name bound in code that may not run makes no edge, and both are
+  reported; a call on an attribute of a function is a mention; an absolute import leads
+  only where Python would look (new config key `python_roots`).
 - **A citation means the path it says.** `old/views.py:run` used to fall back to any other
   `views.py` when the file was gone; now it is dropped, and the reason names the other file.
   When the cited file is missing, a file mentioned in the role no longer takes its place. A

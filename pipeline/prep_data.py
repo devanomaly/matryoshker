@@ -491,7 +491,8 @@ def main():
 
     if 'results' not in es:
         raise SystemExit("--es: JSON has no 'results' key (expected the extract-structure output)")
-    index = PyIndex(args.repo, [norm_path(r['path']) for r in es['results']]) if args.repo else None
+    index = PyIndex(args.repo, [norm_path(r['path']) for r in es['results']],
+                    roots=config['python_roots']) if args.repo else None
     if index is not None:
         for result in es['results']:
             add_missing_declarations(result, index)
