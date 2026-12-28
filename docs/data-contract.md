@@ -120,7 +120,7 @@ JSON object. Schema: `schemas/config.schema.json` (draft-07). A config MAY carry
 | `test_path_marker` | string \| null | `"/tests"` | Substring that marks test files. `""` or `null` disables the check. |
 | `test_category` | string | `"tests"` | Category assigned when `test_path_marker` matches. |
 | `hop_path_prefixes` | array of strings | `[]` | Folders a cited path is also looked for in (section 5.3). |
-| `python_roots` | array of strings | `[]` | Folders, relative to the repository root (`"."` is the root), that are on Python's import path although nothing in the repository says so: a `PYTHONPATH` set by a Dockerfile, a `sys.path` change in a settings file. Tried in order, ahead of the standard library (8.2). |
+| `python_roots` | array of strings | `[]` | Folders, relative to the repository root (`"."` is the root), that are on Python's import path although nothing in the repository says so: a `PYTHONPATH` set by a Dockerfile, a `sys.path` change in a settings file, the folder the program is started in. Tried in order, ahead of the standard library, and a file under one of them is taken to be started there (8.2). |
 | `entry_points` | object `{ "parsers": [...] }` | absent | Route parsers to run (section 6.3). Absent or `parsers: []` → no parser runs. |
 
 Aliases and deprecated keys:
@@ -1271,31 +1271,41 @@ target. It also adds declarations the extractor does not see (a class under `if`
 would have on its path, in this order, and the first that holds `a` as a file or as a
 package with `__init__.py` answers for the whole name:
 
-1. the folders that hold the importer, nearest first: the one it runs in (its own, or the
-   one above its outermost package), then each folder above that holds Python of its own,
-   up to the repository root;
-2. after the first of those, the folders of `python_roots` (3.1) and pytest's `pythonpath`
-   (`pytest.ini`, `tox.ini`, `setup.cfg`, `pyproject.toml`), the latter for the files under
-   the folder of the file that sets it;
-3. for a file with `if __name__ == "__main__":` inside a package, its own folder, last;
-4. what packaging metadata installs, wherever the importer is, when exactly one such
+1. the folder the program is started in. That is one of the folders that hold the
+   importer: its own (or the one above its outermost package), each folder above that
+   holds Python of its own, up to the repository root, and, for a file with
+   `if __name__ == "__main__":` inside a package, the folder of the file;
+2. the folders of `python_roots` (3.1), in order;
+3. what packaging metadata installs, wherever the importer is, when exactly one such
    folder answers: the folders named by setuptools (`package-dir`, `packages.find.where`
    in `pyproject.toml`, `setup.cfg` or `setup.py`), Poetry (`packages`, `from`) or Hatch
    (`packages`, `sources`); with none of those keys, `src/` beside the project file when
    there is one, else the folder of the project file. A `pyproject.toml` counts when it
    has `[project]`, `[build-system]` or a table of one of those tools;
-5. bare folders (no `__init__.py`) of that name, after every regular package.
+4. bare folders (no `__init__.py`) of that name in the folders of steps 1 and 2, after
+   every regular package.
+
+**Which folder the program is started in is not in the source**, so each candidate of
+step 1 is tried by itself, and the answers must be the same file. `service.py` at the root
+and another beside the importer are two answers: started at the root Python finds the
+first, started in the folder of the importer the second. Two cases are settled. A file
+pytest runs (`test_*.py`, `*_test.py`, `conftest.py`) is started in its nearest candidate,
+and only such a file has pytest's `pythonpath` (`pytest.ini`, `tox.ini`, `setup.cfg`,
+`pyproject.toml`, for the files under the folder of the file that sets it) after
+`python_roots`: what the tests alone can import is not a target of the application. And a
+file under a folder of `python_roots` is started in the nearest such folder, so listing
+`"."` says that the program is started at the root.
 
 A name of the standard library (`sys.stdlib_module_names` of the Python that builds the
 map) is Python's own: only a file or a package of steps 1 and 2 takes it, as it would by
 standing ahead of the library on the path, and nothing takes the modules Python has
-loaded before it looks at a project (`sys`, `os`, `io`, `time`, ...). **A file of the
-right name in a folder that none of this puts on the path is not the target**: the import
-has no edge, and `prep_data.py` says on stderr which imports those are, with the files of
-that name and the folders to list in `python_roots` if Python does look there
-(`imports: N imports name a module that is in the repository but not on the import path
-of the file, ...`). `tests/test_truth_python.py` starts a fresh Python on each layout and
-compares.
+loaded before it looks at a project (`sys`, `os`, `io`, `time`, ...). **An import whose
+target depends on where the program is started, and a file of the right name in a folder
+that none of this puts on the path, make no edge**: `prep_data.py` says on stderr which
+imports those are, with the files each may mean and the folders to list in `python_roots`
+(`imports: N imports name a module the repository has in a folder that may not be on the
+import path of the file, ...`). `tests/test_truth_python.py` starts a fresh Python on each
+layout and compares.
 
 In the viewer, the block between the sentinels `graph core` in `viewer/template.html`
 turns `calls` into both directions of every edge, builds the call trees and ranks the

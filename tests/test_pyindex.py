@@ -351,10 +351,11 @@ def test_the_config_lists_folders_on_the_import_path(tmp_path):
     assert 'python_roots' not in said
     imports, calls, said, fresh = build(None)
     assert imports == [] and calls == [] and not fresh
-    assert said.count('imports: 1 imports name a module that is in the repository but not on '
-                      'the import path of the file, so they have no edge: app/desk.py kit.base '
-                      '(shared/kit/base.py); if Python does look there, list the folder in '
-                      '"python_roots" of the config: shared') == 1
+    assert said.count('imports: 1 imports name a module the repository has in a folder that '
+                      'may not be on the import path of the file, so they have no edge: '
+                      'app/desk.py kit.base (shared/kit/base.py); where Python looks depends on '
+                      'how the program is started: list the folder in "python_roots" of the '
+                      'config (shared)') == 1
     for outside in ('/etc', '../next', 'src/../../next', 'C:/next', ''):
         (tmp_path / 'bad.json').write_text(
             json.dumps({'repo': 'sample', 'python_roots': [outside]}))

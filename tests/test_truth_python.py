@@ -798,6 +798,8 @@ def python_finds(root, importer, name, ahead=(), installed=(), module=None):
 
 
 PYPROJECT = '[project]\nname = "sample"\n'
+NAMESPACE = {'cli.py': 'import ns.client\n', 'service.py': 'def run(): pass\n',
+             'ns/service.py': 'def run(): pass\n', 'ns/client.py': 'from service import run\n'}
 LAYOUTS = {
     'a file of that name among the tests is not the standard library': dict(
         files={'tests/json.py': 'def loads(s): return "mock"\n',
@@ -826,11 +828,17 @@ LAYOUTS = {
         files={'tool/__init__.py': '', 'tool/config.py': '', 'extras/config.py': '',
                'tool/check.py': 'import config\nif __name__ == "__main__":\n    pass\n'},
         importer='tool/check.py', name='config', leads='tool/config.py'),
-    'unless the folder above its package has the name': dict(
+    'unless the folder above its package has the name: run as a module, it finds that': dict(
         files={'tool/__init__.py': '', 'tool/config.py': '', 'config.py': '',
                'tool/check.py': 'import config\nif __name__ == "__main__":\n    pass\n'},
-        importer='tool/check.py', name='config', module=('', 'tool.check'),
-        leads='config.py'),
+        importer='tool/check.py', name='config', module=('', 'tool.check'), leads=None,
+        either=[('', 'config.py'), ('tool', 'tool/config.py')]),
+    'a folder with no __init__ and the one above it both have the name': dict(
+        files=NAMESPACE, importer='ns/client.py', name='service', module=('', 'ns.client'),
+        leads=None, either=[('ns', 'ns/service.py'), ('', 'service.py')]),
+    'the same, with the folder the program starts in in the config': dict(
+        files=NAMESPACE, importer='ns/client.py', name='service', module=('', 'ns.client'),
+        roots=['.'], leads='service.py'),
     'a module of a package that is no script does not look beside it': dict(
         files={'shop/__init__.py': '', 'shop/queue_kit.py': 'import queue_kit\n',
                'shop/tasks.py': 'from queue_kit import task\n'},
@@ -878,6 +886,11 @@ LAYOUTS = {
                'lib/json.py': '', 'tests/test_h.py': 'import helper, json\n'},
         importer='tests/test_h.py', name='helper', ahead=['lib'], leads='lib/helper.py',
         imports=['lib/helper.py', 'lib/json.py']),
+    'the pythonpath of pytest is not on the path of the application': dict(
+        files={'pytest.ini': '[pytest]\npythonpath = tests\n', 'tests/service.py': '',
+               'app.py': 'import service\n'},
+        importer='app.py', name='service', leads=None,
+        homonyms=[('tests', 'tests/service.py')]),
     'the pythonpath of pytest goes ahead of the standard library': dict(
         files={'pyproject.toml': '[tool.pytest.ini_options]\npythonpath = [\n  "lib",\n]\n',
                'lib/json.py': '', 'tests/test_h.py': 'import json\n'},
@@ -913,9 +926,15 @@ LAYOUTS = {
 def test_an_import_leads_where_python_finds_the_module(name, tmp_path):
     case = LAYOUTS[name]
     write(tmp_path, case['files'])
-    assert python_finds(tmp_path, case.get('script', case['importer']), case['name'],
-                        case.get('ahead', ()),
-                        case.get('installed', ()), case.get('module')) == case['leads']
+    found = python_finds(tmp_path, case['importer'], case['name'], case.get('ahead', ()),
+                         case.get('installed', ()), case.get('module'))
+    if 'either' in case:
+        # run as a script the same file finds the other one, so the index names both
+        other = python_finds(tmp_path, case['importer'], case['name'])
+        assert {found, other} == {file for _, file in case['either']} and found != other
+        case = dict(case, homonyms=case['either'])
+    else:
+        assert found == case['leads']
     index = PyIndex(str(tmp_path), [p for p in case['files'] if p.endswith('.py')],
                     quiet=True, roots=case.get('roots', ()))
     assert index.find_module(case['name'], case['importer']) == case['leads']

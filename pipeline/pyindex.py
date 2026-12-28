@@ -831,7 +831,7 @@ class PyIndex:
         # config lists (`roots`), then what the project's own metadata says
         self._installed, self._ahead = declared_roots(repo_root, self._dirs, carried)
         self._given = [r for r in (folder_under('', root) for root in roots) if r is not None]
-        # imports left without a target although a file of that name exists, as
+        # imports left without a target although files of that name exist, as
         # {(importer, module text): [(folder it would be found from, file)]}
         self.unrooted, self._scripts = {}, {}
         self._mro, self._children = {}, None
@@ -883,37 +883,47 @@ class PyIndex:
         top = dotted.split('.')[0]
         if top in PRELOADED:
             return None
-        # The folders that hold the importer, nearest first: the one it runs in (its own,
-        # or the one above its outermost package), then the ones a command may be run from.
-        held = [r for r in reversed(self._roots) if not r or importer.startswith(r + '/')]
-        ahead = self._given + [root for at, roots in self._ahead.items()
-                               if not at or importer.startswith(at + '/') for root in roots]
-        path = held[:1] + ahead + held[1:]
-        if top in STDLIB:
-            # only a file or a package that stands ahead of the library takes its name:
-            # not a bare folder, and not what is merely installed
-            return self._along(path, dotted, True)
-        # a file made to be run has its own folder on the path when it is; inside a package
-        # that is the last place looked in, since run any other way it is not there
-        if folder not in held and self._is_script(importer):
-            path.append(folder)
-        found = self._along(path, dotted, True)
-        if found is None:
-            # what the project's metadata installs is importable wherever the importer is,
-            # as long as one folder only answers
-            others = {h for h in (self._along([r], dotted) for r in self._installed)
-                      if h and not h.endswith('/')}
-            if len(others) == 1:
-                return others.pop()
-            found = self._along(path, dotted)
-        if found is None:
+        # The folders that hold the importer, nearest first: its own, or the one above its
+        # outermost package, then each one above that holds Python. The program is started
+        # in one of them, and that one comes first on the path. A file made to be run
+        # inside a package may be started in its own folder too.
+        starts = [r for r in reversed(self._roots) if not r or importer.startswith(r + '/')]
+        if top not in STDLIB and folder not in starts and self._is_script(importer):
+            starts.append(folder)
+        # Which one is known for a file pytest runs, and for a file under a folder the
+        # config lists: the nearest. Then come the folders of the config and, for pytest
+        # alone, its `pythonpath`.
+        tested = re.search(r'(^|/)(test_[^/]*|[^/]*_test|conftest)\.py$', importer) is not None
+        known = starts[:1] if tested else [r for r in sorted(self._given, key=len, reverse=True)
+                                           if not r or importer.startswith(r + '/')][:1]
+        after = self._given + [root for at, roots in self._ahead.items()
+                               if tested and (not at or importer.startswith(at + '/'))
+                               for root in roots]
+        # What the project's metadata installs is importable wherever the importer is, as
+        # long as one folder only answers. A name of the library is taken only by a file or
+        # a package that stands ahead of it: not by a bare folder, nor by what is installed.
+        installed = {h for h in (self._along([r], dotted) for r in self._installed)
+                     if h and not h.endswith('/')}
+
+        def found_from(start):
+            path = [start] + after
+            return self._along(path, dotted, True) or top not in STDLIB and (
+                next(iter(installed)) if len(installed) == 1 else self._along(path, dotted))
+        hits = []
+        for folders in (known, [r for r in starts if r not in known]):
+            hits = hits or [(r, hit) for r in folders for hit in [found_from(r)] if hit]
+        if len({hit for _, hit in hits}) == 1:
+            return hits[0][1]
+        if not hits and top not in STDLIB:
             # A file of that name in a folder nothing puts on the path is not the target:
             # it is said, with the folder that would have to be one.
-            homonyms = [(r, h) for r in self._roots for h in [self._module_at(r, dotted)]
-                        if h and not h.endswith('/')]
-            if homonyms:
-                self.unrooted[importer, text] = homonyms
-        return found
+            hits = [(r, h) for r in self._roots for h in [self._module_at(r, dotted)]
+                    if h and not h.endswith('/')]
+        if hits:
+            # so is one that depends on where the program starts, which the source does
+            # not say: no target, and the files it may be
+            self.unrooted[importer, text] = hits
+        return None
 
     def _along(self, path, dotted, whole=False):
         """The module of a dotted name along a list of folders, the way Python walks them.
@@ -949,14 +959,15 @@ class PyIndex:
         """Say which imports have a file of their name in the repository and no edge."""
         if not self.unrooted:
             return
-        spots = [f'{importer} {text} ({", ".join(sorted(file for _, file in found))})'
+        spots = [f'{importer} {text} ({" or ".join(sorted(file for _, file in found))})'
                  for (importer, text), found in sorted(self.unrooted.items())]
-        folders = sorted({root for found in self.unrooted.values() for root, _ in found})
+        folders = sorted({root or '.' for found in self.unrooted.values() for root, _ in found})
         rest = f', +{len(spots) - 5}' if len(spots) > 5 else ''
-        warn(f'imports: {len(spots)} imports name a module that is in the repository but not '
-             f'on the import path of the file, so they have no edge: {", ".join(spots[:5])}'
-             f'{rest}; if Python does look there, list the folder in "python_roots" of the '
-             f'config: {", ".join(folders)}')
+        warn(f'imports: {len(spots)} imports name a module the repository has in a folder '
+             f'that may not be on the import path of the file, so they have no edge: '
+             f'{", ".join(spots[:5])}{rest}; where Python looks depends on how the program '
+             f'is started: list the folder in "python_roots" of the config '
+             f'({", ".join(folders)})')
 
     # ------------------------------------------------------------ names
 
