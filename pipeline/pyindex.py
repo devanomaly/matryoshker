@@ -835,15 +835,16 @@ class PyIndex:
                         self._children.setdefault(owner, []).append((file, cls))
         return self._children.get((path, name), [])
 
-    def super_targets(self, path, name, method):
+    def super_targets(self, path, name, method, own=False):
         """{declaring class: [classes of the object]} for `super().method` written in a class.
 
         Which method that is depends on the object: in `class D(B, C)`, the `super()` of B
         goes to C. So every class that inherits the code is asked, the class itself first.
+        `own` asks the same of `self.method`, which starts at the class of the object.
         """
         found = {}
         for receiver in [(path, name)] + self.descendants(path, name):
-            owner = self.find_method(*receiver, method, after=(path, name))
+            owner = self.find_method(*receiver, method, after=None if own else (path, name))
             if owner is not None:
                 found.setdefault(owner, []).append(receiver)
         return found
@@ -1096,6 +1097,8 @@ class PyIndex:
         called there (passed as an argument, listed in a class attribute), and `via` lists
         what was reached through it (`delay` on a task class that inherits it from
         outside, or the inherited method when the edge goes to the class that was used).
+        `self` says the call is made on the caller's own object, and `on` names the classes
+        of the object for which the call leads there.
         """
         module = self.modules.get(path)
         if module is None:
@@ -1103,6 +1106,7 @@ class PyIndex:
         collector = CallCollector(self, path)
         for stmt in module.tree.body:
             collector.visit_top(stmt)
+        collector.settle_receivers()
         return collector.edges
 
 
@@ -1133,7 +1137,7 @@ class CallCollector:
 
     def __init__(self, index, path):
         self.index, self.path = index, path
-        self.edges, self.at = [], {}
+        self.edges, self.at, self.how = [], {}, {}
 
     def visit_top(self, stmt):
         self._statement(stmt, MODULE_CALLER, None, False)
@@ -1190,7 +1194,8 @@ class CallCollector:
             if entity.rest:
                 entity = None
         if entity is not None:
-            self._emit(caller, entity, node.lineno, None, own)
+            self._emit(caller, entity, node.lineno, None, own,
+                       self._receiver(func, own, node.args))
         if not isinstance(func, ast.Name):
             # `A().b(x)` and `f(x).c()`: the inner call is a call of its own
             inner = func
@@ -1213,7 +1218,8 @@ class CallCollector:
                     entity.kind in ('class', 'function', 'method'):
                 # a local alias (`task = SolveTask`) was already recorded where it was made
                 if not (inside and isinstance(node, ast.Name) and self._is_alias(node)):
-                    self._emit(caller, entity, node.lineno, 'ref', owner if inside else None)
+                    self._emit(caller, entity, node.lineno, 'ref', owner if inside else None,
+                               self._receiver(node, owner if inside else None))
                 return
         if isinstance(node, ast.Attribute):
             inner = node.value
@@ -1241,28 +1247,73 @@ class CallCollector:
                 return entity, '.'.join(reversed(names))
         return None, ''
 
-    def _emit(self, caller, entity, line, kind, own):
+    def _receiver(self, node, own=None, args=(), depth=0):
+        """'self' or 'super' when `node` is read on the object its own method runs on."""
+        flow = self.index.modules[self.path].flow
+
+        def mine(name, depth=0):
+            held = flow.reads.get(id(name), NOWHERE) if isinstance(name, ast.Name) else NOWHERE
+            return bool(held) and depth < 9 and all(
+                b.kind == 'self' or b.kind == 'value' and mine(b.value, depth + 1) for b in held)
+        if isinstance(node, ast.Name) and depth < 9:
+            # go = self.go; go(): the name stands for what it was given
+            given = {self._receiver(b.value, own, (), depth + 1) if b.kind == 'value' else ''
+                     for b in flow.reads.get(id(node), NOWHERE)}
+            return given.pop() if len(given) == 1 else ''
+        if not isinstance(node, ast.Attribute):
+            return ''
+        if isinstance(node.value, ast.Call):
+            return 'super' if id(node.value) in flow.owners else ''
+        if mine(node.value):
+            return 'self'
+        # Base.go(self) in a class that inherits from Base: the object stays, and the method
+        # is the one that was named
+        named = self.index.resolve_expr(self.path, node.value) \
+            if own and args and mine(args[0]) else None
+        return 'super' if named is not None and named.kind == 'class' and not named.rest \
+            and (named.path, named.name) in self.index.mro(*own) else ''
+
+    def _emit(self, caller, entity, line, kind, own, receiver=''):
         if entity.kind == 'super' and entity.rest:
             # one edge per method it may be, each saying for which objects
             for target, receivers in self.index.super_targets(
                     entity.path, entity.name, entity.rest[0]).items():
                 self._add(caller, target[0], f'{target[1]}.{entity.rest[0]}', line, kind, '',
-                          [name for _, name in receivers])
+                          [name for _, name in receivers], 'super')
             return
         if entity.kind not in ('class', 'function', 'method', 'instance'):
             return
         via = '.'.join(r for r in entity.rest if r != '()')
+        method = (None if via else entity.method) if entity.kind == 'method' else via
+        if receiver == 'self' and own and method and '.' not in method and (
+                entity.kind == 'method' or own == (entity.path, entity.name)
+                and self.index.find_method(*own, method) is None):
+            # self.go(): what runs is the `go` of the class of the object, so a class that
+            # inherits this code and has its own gets an edge too
+            found = self.index.super_targets(*own, method, own=True)
+            for target, receivers in found.items():
+                if decorated(self.index.class_info(*target).methods[method],
+                             'property', 'cached_property'):
+                    continue
+                self._add(caller, target[0], f'{target[1]}.{method}', line, kind, '', [] if
+                          len(found) == 1 and own in receivers else [n for _, n in receivers], 'self')
+            return
         if entity.kind == 'instance' and not via:
             return                                  # calling an instance: __call__ unknown
         if entity.kind == 'instance' and own == (entity.path, entity.name):
             return                                  # self.<attribute nothing declares>
-        self._add(caller, entity.path, entity.symbol, line, kind, via)
+        if entity.kind == 'method' and not via:
+            # the class of the object it is called on, or that it stays on the same object
+            self._add(caller, entity.path, entity.symbol, line, kind, via, [] if receiver else
+                      [(entity.owner or (entity.path, entity.name))[1]], receiver)
+        else:
+            self._add(caller, entity.path, entity.symbol, line, kind, via)
         if entity.owner is not None and entity.owner != own:
             # Book().save() where save is inherited: the call reaches Base.save, and the
             # class that was used is Book. Both ends must be able to say so.
             self._add(caller, entity.owner[0], entity.owner[1], line, kind, entity.method)
 
-    def _add(self, caller, path, symbol, line, kind, via, on=()):
+    def _add(self, caller, path, symbol, line, kind, via, on=(), mine=''):
         """One edge per (caller, target): the first line, and all it was reached for."""
         if path == self.path and symbol == caller:
             return
@@ -1275,6 +1326,23 @@ class CallCollector:
             extra.pop('k', None)                    # called somewhere: not a mere mention
         if via and via not in extra.get('via', []):
             extra.setdefault('via', []).append(via)
-        for receiver in on:
-            if receiver not in extra.get('on', []):
-                extra.setdefault('on', []).append(receiver)
+        self.how.setdefault(key, []).append((kind, mine, list(on)))
+
+    def settle_receivers(self):
+        """Say on each edge which object it is about, now that all its calls are known.
+
+        `self` when every call is made on the caller's own object, `"super"` when one of
+        them goes through `super()`, and then `on` names the classes of that object for
+        which it leads there, unless it does for all of them. On another object, `on` names
+        its classes when one of them inherits the method.
+        """
+        for key, at in self.at.items():
+            extra = self.edges[at][4]
+            said = [(mine, on) for kind, mine, on in self.how[key] if kind == extra.get('k')]
+            names = list(dict.fromkeys(name for _, on in said for name in on))
+            if all(mine for mine, _ in said):
+                extra['self'] = 'super' if any(mine == 'super' for mine, _ in said) else True
+                if all(on for _, on in said):
+                    extra['on'] = names
+            elif not any(mine for mine, _ in said) and names not in ([], key[2].split('.')[:1]):
+                extra['on'] = names
