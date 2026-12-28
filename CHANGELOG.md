@@ -39,6 +39,11 @@ All notable changes to this project are documented in this file.
   method and route, in the order Django tries them, and leaves out (and names on stderr)
   the ones Django never reaches. `files` may be empty; `route_prefix` now applies only to
   files the project does not mount. Expect more entry points.
+- **A route says what its address takes.** Where the address alone would mislead, a route
+  carries a pattern that Python and JavaScript read alike, and addresses answered outside
+  the project come in their place as `outside_routes`. A router's own `get_urls`, list
+  changes by place and constants in `include` are followed like Django runs them; what
+  cannot be followed is a drop, never a silence or a failed build. Data contract, 6.4, 6.5.
 - **The call tree of an entry point starts at its method.** Two actions of the same view no
   longer draw the same tree. A name that is only mentioned is a leaf on a dashed line and is
   not followed as a call. It opens at a readable size.
