@@ -19,7 +19,11 @@ reported and left to the extractor's own data.
 Reference: docs/data-contract.md, section 8.1.
 """
 import ast
+import configparser
 import os
+import posixpath
+import re
+import sys
 
 try:
     from _common import warn
@@ -37,6 +41,15 @@ FUNCTIONS = (ast.FunctionDef, ast.AsyncFunctionDef)
 # limit, and `PyIndex.interrupted` counts the times it was reached.
 MAX_CHAIN = 60
 
+# The names of the standard library. An import of one of them is Python's own module
+# unless a file of the project stands ahead of the library on the import path.
+STDLIB = frozenset(getattr(sys, 'stdlib_module_names', ()))
+# Loaded, or built in, before Python looks at any file of a project: nothing takes these.
+PRELOADED = frozenset((
+    'sys', 'builtins', 'abc', 'codecs', 'encodings', 'io', 'marshal', 'time', 'zipimport',
+    'os', 'site', 'stat', 'genericpath', 'itertools', 'gc', 'errno', 'atexit',
+    'faulthandler'))
+
 
 class Entity:
     """What an expression refers to.
@@ -46,13 +59,16 @@ class Entity:
     and `owner` the (path, class) the method was looked up on when it is inherited.
     `rest` lists the attributes left over after the last one that could be resolved:
     `Task.delay` on a class with no `delay` of its own is the class with rest ('delay',).
+    `typed` marks an instance known by an annotation alone: the object may be of any
+    subclass, where one made in sight (`Book()`) is of that class and no other.
     """
 
-    __slots__ = ('kind', 'path', 'name', 'method', 'owner', 'rest')
+    __slots__ = ('kind', 'path', 'name', 'method', 'owner', 'rest', 'typed')
 
-    def __init__(self, kind, path=None, name=None, method=None, owner=None, rest=()):
+    def __init__(self, kind, path=None, name=None, method=None, owner=None, rest=(),
+                 typed=False):
         self.kind, self.path, self.name = kind, path, name
-        self.method, self.owner, self.rest = method, owner, tuple(rest)
+        self.method, self.owner, self.rest, self.typed = method, owner, tuple(rest), typed
 
     @property
     def key(self):
@@ -64,14 +80,22 @@ class Entity:
 
     def with_rest(self, *names):
         return Entity(self.kind, self.path, self.name, self.method, self.owner,
-                      self.rest + names)
+                      self.rest + names, self.typed)
 
 
 class ClassInfo:
-    def __init__(self, name, node):
+    """A class as its body leaves it.
+
+    `methods` holds the methods the class has once its body has run, and `live` every
+    statement behind each of them (`behind`). A name the body deletes is in neither
+    `methods` nor `attrs`, so the class it inherits from answers for it; a method the body
+    replaces with another value is in `attrs` alone.
+    """
+
+    def __init__(self, name, node, flow=None):
         self.name, self.node = name, node
         self.bases = node.bases
-        self.methods, self.attrs = {}, {}
+        self.methods, self.attrs, self.live = {}, {}, {}
         for stmt in flat_body(node.body):
             if isinstance(stmt, FUNCTIONS):
                 self.methods[stmt.name] = stmt
@@ -79,6 +103,19 @@ class ClassInfo:
                 for target, value in assignments(stmt):
                     if isinstance(target, ast.Name):
                         self.attrs.setdefault(target.id, []).append(value)
+        end = flow.ends.get(id(node)) if flow is not None else None
+        for method in list(self.methods) if end is not None else ():
+            declared, statements = behind(flow, method, end.get(method, ()))
+            declared = [d for d in declared if isinstance(d, FUNCTIONS)]
+            if declared:
+                self.methods[method], self.live[method] = declared[-1], statements
+            else:
+                del self.methods[method]
+                self.attrs.setdefault(method, [])
+        for attr in list(self.attrs) if end is not None else ():
+            held = end.get(attr, ())
+            if held and all(isinstance(b.node, ast.Delete) for b in held):
+                del self.attrs[attr]
         # `self.x = ...` in any method, and `self.x: T`
         self.self_attrs, self.self_types = {}, {}
         for method in self.methods.values():
@@ -99,9 +136,10 @@ class Module:
         self.classes, self.functions, self.values = {}, {}, {}
         self.imports, self.stars = {}, []       # name -> (module text, name | None)
         self.import_nodes = []                  # every import statement, at any depth
+        self.flow = Flow(tree)
         for stmt in flat_body(tree.body):
             if isinstance(stmt, ast.ClassDef):
-                self.classes[stmt.name] = ClassInfo(stmt.name, stmt)
+                self.classes[stmt.name] = ClassInfo(stmt.name, stmt, self.flow)
             elif isinstance(stmt, FUNCTIONS):
                 self.functions[stmt.name] = stmt
             elif isinstance(stmt, (ast.Import, ast.ImportFrom)):
@@ -113,7 +151,17 @@ class Module:
         for node in ast.walk(tree):
             if isinstance(node, (ast.Import, ast.ImportFrom)):
                 self.import_nodes.append(node)
-        self.flow = Flow(tree)
+
+    def declared(self, name):
+        """(declarations, statements) behind a module-level name once the module has run."""
+        return behind(self.flow, name, self.flow.at_end(name))
+
+    def classes_named(self, name):
+        """The ClassInfo of every class the name may still mean once the module has run."""
+        known = self.classes.get(name)
+        return [known if known is not None and known.node is node
+                else ClassInfo(name, node, self.flow)
+                for node in self.declared(name)[0] if isinstance(node, ast.ClassDef)]
 
     def exports(self, name):
         """Whether `from module import *` brings `name`, going by `__all__` if it is literal."""
@@ -121,6 +169,84 @@ class Module:
         if len(listed) == 1 and isinstance(listed[0], (ast.List, ast.Tuple)):
             return any(isinstance(e, ast.Constant) and e.value == name for e in listed[0].elts)
         return not name.startswith('_')
+
+
+def behind(flow, name, bindings):
+    """(declarations, statements) a name still stands for, given the bindings it may have.
+
+    A `def` or a `class` is a declaration. A statement that makes the value of the name
+    out of what the name held (`run = cache(run)`, `@run.setter`) keeps what was behind
+    it, and any other one hides it. With several bindings (the branches of an `if`) each
+    counts. `statements` lists every statement met on the way, the declarations among
+    them, and both are in source order.
+    """
+    declared, statements, todo, seen = [], {}, list(bindings), set()
+    while todo:
+        binding = todo.pop()
+        node = binding.node
+        if id(binding) in seen or node is None:
+            continue
+        seen.add(id(binding))
+        statements[id(node)] = node
+        if binding.kind == 'star':                  # it may or may not bind the name
+            todo += binding.before
+            continue
+        if isinstance(node, FUNCTIONS + (ast.ClassDef,)):
+            declared.append(node)
+            parts = node.decorator_list
+        elif binding.kind == 'value' and binding.value is not None:
+            parts = [binding.value]
+        else:
+            continue
+        for part in parts:
+            for read in ast.walk(part):
+                if isinstance(read, ast.Name) and read.id == name:
+                    todo += flow.reads.get(id(read), ())
+    if not declared:
+        return [], []
+    place = lambda node: (node.lineno, node.col_offset)
+    return sorted(declared, key=place), sorted(statements.values(), key=place)
+
+
+def declaration(index, path, symbol, whole=None):
+    """(file, qualified name, statements) of what a citation names, or None.
+
+    The name must still mean a class, a function or a method once its module has run
+    (`behind`), and `statements` is all that stands behind it. A bare name is looked for at
+    module level, then as a method of the one class that declares it. A method the class
+    does not declare is the one Python would run: the file and class that declare it, found
+    in `whole()`, the index of every file, when the one given holds this file alone.
+    """
+    module = index.modules.get(path)
+    if module is None:
+        return None
+    owner, _, name = symbol.rpartition('.')
+    if not owner:
+        statements = module.declared(name)[1]
+        if statements:
+            return path, name, statements
+        owners = method_owners(module, name)
+        if len(owners) != 1:
+            return None
+        owner = owners[0]
+    infos = module.classes_named(owner)
+    statements = [s for info in infos for s in info.live.get(name, ())]
+    if statements:
+        return path, f'{owner}.{name}', statements
+    if not infos or any(name in info.attrs for info in infos):
+        return None
+    index = whole() if whole is not None else index
+    found = index.find_method(path, owner, name)
+    info = index.class_info(*found) if found else None
+    if info is None or name not in info.live:
+        return None
+    return found[0], f'{found[1]}.{name}', info.live[name]
+
+
+def method_owners(module, name):
+    """The classes of a module that declare a method of this name, in source order."""
+    return [owner for owner in module.classes
+            if any(name in info.live for info in module.classes_named(owner))]
 
 
 def flat_body(body):
@@ -183,15 +309,17 @@ class Binding:
     module), 'value' (an expression), 'self' (the first parameter of a method), 'star' (an
     `import *`, which may or may not bind the name; `before` is what held until then) or
     'opaque' (a parameter, a loop variable: bound to something the source does not say).
-    `annotations` is the {name: annotation} of the scope the name belongs to.
+    `annotations` is the {name: annotation} of the scope the name belongs to, and `node` the
+    statement (or parameter, handler, pattern) that binds it: a `del` is an 'opaque' binding
+    whose node is the `ast.Delete`.
     """
 
-    __slots__ = ('kind', 'value', 'before', 'annotations', 'order')
+    __slots__ = ('kind', 'value', 'before', 'annotations', 'order', 'node')
 
     def __init__(self, kind, value=None, before=(), annotations=None):
         self.kind, self.value, self.before = kind, value, before
         self.annotations = {} if annotations is None else annotations
-        self.order = 0
+        self.order, self.node = 0, None
 
 
 OPAQUE = Binding('opaque')
@@ -216,11 +344,12 @@ class Flow:
     `reads` maps the id of a name node to the set of its possible bindings. One binding is
     an answer; several are one only when they all mean the same thing. `if`, `try`, `match`
     and loops keep every branch that can still be running at the end of it. The body of a
-    function reads its module as it is once the module has run.
+    function reads its module as it is once the module has run. `ends` maps the id of a
+    class statement to the bindings its body leaves, by name.
     """
 
     def __init__(self, tree):
-        self.reads, self.owners, self._made = {}, {}, {}
+        self.reads, self.owners, self._made, self.ends = {}, {}, {}, {}
         # names some function binds in a scope that is not its own: whatever they held may
         # have been replaced by the time they are read
         self._global, self._nonlocal = rebound_names(tree)
@@ -264,11 +393,10 @@ class Flow:
         body = [node.body] if isinstance(node, ast.Lambda) else node.body
         names = {a.arg for a in every}
         outer = set()
-        if not isinstance(node, ast.Lambda):
-            for child in own_nodes(node):
-                names |= bound_names(child)
-                if isinstance(child, (ast.Global, ast.Nonlocal)):
-                    outer |= set(child.names)
+        for child in own_nodes(node):
+            names |= bound_names(child)
+            if isinstance(child, (ast.Global, ast.Nonlocal)):
+                outer |= set(child.names)
         block = Block('function', parent, owner or parent.owner, names - outer, closure,
                       shadow - names)
         env = {}
@@ -294,7 +422,7 @@ class Flow:
         if key not in self._made:
             made = Binding(kind, value, before, block.annotations)
             self._made[key] = frozenset([made])
-            made.order = len(self._made)
+            made.order, made.node = len(self._made), node
             block.bound.setdefault(name, set()).add(made)
         return self._made[key]
 
@@ -336,22 +464,42 @@ class Flow:
             self.reads[id(node)] = self.reads.get(id(node), NOWHERE) | held
         elif isinstance(node, ast.NamedExpr):
             self._expression(node.value, block, env)
-            env[node.target.id] = self._bind(node, node.target.id, block, 'value', node.value)
+            env[node.target.id] = self._values(node, node.target.id, block, node.value)
         elif isinstance(node, ast.Lambda):
             for default in node.args.defaults + [d for d in node.args.kw_defaults if d]:
                 self._expression(default, block, env)
             self._defer(node, block, env)
         elif isinstance(node, (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)):
-            outer = block.shadow
-            for generator in node.generators:
-                self._expression(generator.iter, block, env)
-                block.shadow = block.shadow | stored_names(generator.target)
-                for test in generator.ifs:
-                    self._expression(test, block, env)
-            for part in ([node.key, node.value] if isinstance(node, ast.DictComp)
-                         else [node.elt]):
-                self._expression(part, block, env)
-            block.shadow = outer
+            # the first iterable is read at once; the rest runs no time, or many
+            first, outer, start = node.generators[0], block.shadow, env
+            self._expression(first.iter, block, env)
+            loose = binds_inside(node)
+            for _ in range(2 if loose else 1):
+                here = dict(start) if loose else env
+                for generator in node.generators:
+                    if generator is not first:
+                        self._expression(generator.iter, block, here)
+                    block.shadow = block.shadow | stored_names(generator.target)
+                    for test in generator.ifs:
+                        self._expression(test, block, here)
+                for part in ([node.key, node.value] if isinstance(node, ast.DictComp)
+                             else [node.elt]):
+                    self._expression(part, block, here)
+                block.shadow = outer
+                if loose:
+                    start = merge([start, here])
+            if loose:
+                env.update(start)
+        elif isinstance(node, ast.BoolOp) and binds_inside(node):
+            self._in_turn(node.values, block, env)
+        elif isinstance(node, ast.Compare) and binds_inside(node):
+            self._expression(node.left, block, env)
+            self._in_turn(node.comparators, block, env)
+        elif isinstance(node, ast.IfExp) and binds_inside(node):
+            sides = [dict(side) for side in self._tested(node.test, block, env)]
+            self._expression(node.body, block, sides[0])
+            self._expression(node.orelse, block, sides[1])
+            env.update(merge(sides))
         else:
             if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) \
                     and node.func.id == 'super' and block.owner:
@@ -359,11 +507,47 @@ class Flow:
             for child in ast.iter_child_nodes(node):
                 self._expression(child, block, env)
 
+    def _in_turn(self, nodes, block, env):
+        """Read the operands of `and`, `or` or a chained comparison.
+
+        The first always runs and each of the others only when the one before let it, so
+        what they bind may or may not be there afterwards. Returns the names as they are
+        when every operand ran.
+        """
+        self._expression(nodes[0], block, env)
+        here, ends = dict(env), [dict(env)]
+        for node in nodes[1:]:
+            self._expression(node, block, here)
+            ends.append(dict(here))
+        env.update(merge(ends))
+        return here
+
+    def _tested(self, test, block, env):
+        """Read a test: (the names when it holds, the names when it does not).
+
+        `a and b` holds only when both ran, and `a or b` fails only when both did.
+        """
+        if isinstance(test, ast.UnaryOp) and isinstance(test.op, ast.Not):
+            return self._tested(test.operand, block, env)[::-1]
+        if isinstance(test, ast.BoolOp) and binds_inside(test):
+            ran = self._in_turn(test.values, block, env)
+            return (ran, env) if isinstance(test.op, ast.And) else (env, ran)
+        self._expression(test, block, env)
+        return env, env
+
+    def _values(self, node, name, block, value):
+        """The bindings of a name given an expression: one for each thing it may be."""
+        if value is None:
+            return self._bind(node, name, block, 'opaque')
+        found = NOWHERE
+        for one in alternatives(value):
+            found |= self._bind(node if one is value else one, name, block, 'value', one)
+        return found
+
     def _target(self, stmt, target, value, block, env):
         """Bind what one assignment target names; `value` is None when it is not known."""
         if isinstance(target, ast.Name):
-            env[target.id] = self._bind(stmt, target.id, block,
-                                        'opaque' if value is None else 'value', value)
+            env[target.id] = self._values(stmt, target.id, block, value)
         elif isinstance(target, (ast.Tuple, ast.List)):
             pairs = value.elts if isinstance(value, (ast.Tuple, ast.List)) \
                 and len(value.elts) == len(target.elts) and not any(
@@ -398,7 +582,9 @@ class Flow:
                 self._expression(part, block, env)
             owner = stmt.name if block.kind == 'module' else None
             inner = Block('class', block, owner, closure=env, shadow=block.shadow)
-            self._body(stmt.body, inner, {})
+            end = self._body(stmt.body, inner, {})
+            self.ends[id(stmt)] = end if end is not None else {
+                name: frozenset(found) for name, found in inner.bound.items()}
             for key, (node, own, held, order, shadow) in inner.deferred.items():
                 # a method sees the scopes around the class, not the class body
                 block.deferred[key] = (node, own, dict(env), order, shadow)
@@ -430,9 +616,15 @@ class Flow:
             for target in stmt.targets:
                 self._target(stmt, target, None, block, env)
         elif isinstance(stmt, ast.If):
-            self._expression(stmt.test, block, env)
-            return merge([self._body(stmt.body, block, dict(env)),
-                          self._body(stmt.orelse, block, dict(env))])
+            holds, fails = self._tested(stmt.test, block, env)
+            return merge([self._body(stmt.body, block, dict(holds)),
+                          self._body(stmt.orelse, block, dict(fails))])
+        elif isinstance(stmt, ast.Assert):
+            # `python -O` leaves it out, and its message is read only on the way out
+            tested = dict(env)
+            self._expression(stmt.test, block, tested)
+            self._expression(stmt.msg, block, dict(tested))
+            return merge([env, tested])
         elif isinstance(stmt, (ast.For, ast.AsyncFor, ast.While)):
             return self._loop(stmt, block, env)
         elif isinstance(stmt, (ast.With, ast.AsyncWith)):
@@ -445,14 +637,18 @@ class Flow:
             return self._try(stmt, block, env)
         elif isinstance(stmt, ast.Match):
             self._expression(stmt.subject, block, env)
-            ends = [env]
+            ends = []
             for case in stmt.cases:
                 here = dict(env)
                 for name in captured_names(case.pattern):
                     here[name] = self._bind(case.pattern, name, block, 'opaque')
-                self._expression(case.guard, block, here)
+                if case.guard is not None:
+                    # read only when the pattern matches; when it then fails, what it
+                    # bound goes on to the next case
+                    self._expression(case.guard, block, here)
+                    env = merge([env, here])
                 ends.append(self._body(case.body, block, here))
-            return merge(ends)
+            return merge([env] + ends)
         elif isinstance(stmt, (ast.Break, ast.Continue)):
             if block.loops:
                 block.loops[-1][isinstance(stmt, ast.Continue)].append(env)
@@ -472,14 +668,17 @@ class Flow:
             block.loops.append(([], []))
             here = dict(start)
             if isinstance(stmt, ast.While):
-                self._expression(stmt.test, block, here)
+                here = dict(self._tested(stmt.test, block, here)[0])
             else:
                 self._target(stmt, stmt.target, None, block, here)
             end = self._body(stmt.body, block, here)
             broken, again = block.loops.pop()
             left += broken
             start = merge([start, end] + again)
-        return merge([self._body(stmt.orelse, block, dict(start))] + left)
+        start = dict(start)
+        if isinstance(stmt, ast.While):
+            start = dict(self._tested(stmt.test, block, start)[1])  # the loop ends on its test
+        return merge([self._body(stmt.orelse, block, start)] + left)
 
     def _try(self, stmt, block, env):
         seen = {name: set(found) for name, found in block.bound.items()}
@@ -527,6 +726,26 @@ def merge(envs):
             for name in set().union(*envs)}
 
 
+def binds_inside(node):
+    """Whether evaluating an expression can bind a name: only `:=` does."""
+    return any(isinstance(part, ast.NamedExpr) for part in ast.walk(node))
+
+
+def alternatives(node):
+    """The expressions one of which is the value of `node`.
+
+    Both sides of a conditional expression and every operand of `and` / `or`; which one
+    depends on values the source does not give.
+    """
+    if isinstance(node, ast.IfExp):
+        return alternatives(node.body) + alternatives(node.orelse)
+    if isinstance(node, ast.BoolOp):
+        return [one for value in node.values for one in alternatives(value)]
+    if isinstance(node, ast.NamedExpr):
+        return alternatives(node.value)
+    return [node]
+
+
 def stored_names(node):
     return frozenset(n.id for n in ast.walk(node)
                      if isinstance(n, ast.Name) and isinstance(n.ctx, (ast.Store, ast.Del)))
@@ -560,7 +779,8 @@ def own_nodes(function):
 
     The target of a comprehension belongs to the comprehension, so it is left out too.
     """
-    stack = list(reversed(function.body))
+    stack = [function.body] if isinstance(function, ast.Lambda) else \
+        list(reversed(function.body))
     while stack:
         node = stack.pop()
         yield node
@@ -579,8 +799,9 @@ def decorated(node, *names):
 class PyIndex:
     """The parsed Python modules of one extraction."""
 
-    def __init__(self, repo_root, paths, quiet=False):
+    def __init__(self, repo_root, paths, quiet=False, roots=(), carried=None):
         self.modules, self.failed, self.missing = {}, [], []
+        self.quiet = quiet
         self.paths = {p for p in paths if p.endswith('.py')}
         for path in paths:
             if path not in self.paths:
@@ -606,6 +827,13 @@ class PyIndex:
             parts = path.split('/')[:-1]
             for n in range(1, len(parts) + 1):
                 self._dirs.add('/'.join(parts[:n]))
+        # folders Python looks in besides those that hold the importer: the ones the
+        # config lists (`roots`), then what the project's own metadata says
+        self._installed, self._ahead = declared_roots(repo_root, self._dirs, carried)
+        self._given = [r for r in (folder_under('', root) for root in roots) if r is not None]
+        # imports left without a target although a file of that name exists, as
+        # {(importer, module text): [(folder it would be found from, file)]}
+        self.unrooted, self._scripts = {}, {}
         self._mro, self._children = {}, None
         self._settled, self._busy, self._cut = {}, set(), 0
         # where an answer was withheld: names with several possible meanings, as
@@ -618,7 +846,8 @@ class PyIndex:
         """Directories an absolute import may start from, the repository root first.
 
         A directory qualifies when it holds Python and is not itself inside a package:
-        `src/` in a src layout, `services/api/` in a monorepo.
+        `src/` in a src layout, `services/api/` in a monorepo. Which of them an importer
+        may use is for `find_module` to say.
         """
         roots = {''}
         for path in self.paths:
@@ -651,17 +880,83 @@ class PyIndex:
                     return None
                 folder = folder.rsplit('/', 1)[0] if '/' in folder else ''
             return self._module_at(folder, dotted)
-        own = [r for r in self._roots if not r or importer.startswith(r + '/')]
-        hits = [self._module_at(r, dotted) for r in own]
-        files = [h for h in hits if h and not h.endswith('/')]
-        if files:
-            return files[0]
-        # a root the importer is not under (tests/ importing src/): only when unambiguous
-        others = {h for h in (self._module_at(r, dotted) for r in self._roots if r not in own)
-                  if h and not h.endswith('/')}
-        if len(others) == 1:
-            return others.pop()
-        return next((h for h in hits if h), None)
+        top = dotted.split('.')[0]
+        if top in PRELOADED:
+            return None
+        # The folders that hold the importer, nearest first: the one it runs in (its own,
+        # or the one above its outermost package), then the ones a command may be run from.
+        held = [r for r in reversed(self._roots) if not r or importer.startswith(r + '/')]
+        ahead = self._given + [root for at, roots in self._ahead.items()
+                               if not at or importer.startswith(at + '/') for root in roots]
+        path = held[:1] + ahead + held[1:]
+        if top in STDLIB:
+            # only a file or a package that stands ahead of the library takes its name:
+            # not a bare folder, and not what is merely installed
+            return self._along(path, dotted, True)
+        # a file made to be run has its own folder on the path when it is; inside a package
+        # that is the last place looked in, since run any other way it is not there
+        if folder not in held and self._is_script(importer):
+            path.append(folder)
+        found = self._along(path, dotted, True)
+        if found is None:
+            # what the project's metadata installs is importable wherever the importer is,
+            # as long as one folder only answers
+            others = {h for h in (self._along([r], dotted) for r in self._installed)
+                      if h and not h.endswith('/')}
+            if len(others) == 1:
+                return others.pop()
+            found = self._along(path, dotted)
+        if found is None:
+            # A file of that name in a folder nothing puts on the path is not the target:
+            # it is said, with the folder that would have to be one.
+            homonyms = [(r, h) for r in self._roots for h in [self._module_at(r, dotted)]
+                        if h and not h.endswith('/')]
+            if homonyms:
+                self.unrooted[importer, text] = homonyms
+        return found
+
+    def _along(self, path, dotted, whole=False):
+        """The module of a dotted name along a list of folders, the way Python walks them.
+
+        The first folder that has the first name as a file or a package with `__init__`
+        answers for the rest of the name. Folders that have it as a bare directory come
+        after those, each adding its part; with `whole` they do not count.
+        """
+        top, parts = dotted.split('.')[0], []
+        for root in path:
+            head = self._module_at(root, top)
+            if head and not head.endswith('/'):
+                return self._module_at(root, dotted)
+            if head and not whole:
+                parts.append(self._module_at(root, dotted))
+        return next((h for h in parts if h and not h.endswith('/')), None) or \
+            next((h for h in parts if h), None)
+
+    def _is_script(self, path):
+        """Whether a file says it is run by itself: `if __name__ == '__main__':`."""
+        if path not in self._scripts:
+            module = self.modules.get(path)
+            tests = [stmt.test for stmt in (module.tree.body if module else ())
+                     if isinstance(stmt, ast.If)]
+            self._scripts[path] = any(
+                isinstance(test, ast.Compare) and len(test.comparators) == 1
+                and {getattr(side, 'id', getattr(side, 'value', None))
+                     for side in (test.left, test.comparators[0])} == {'__name__', '__main__'}
+                for test in tests)
+        return self._scripts[path]
+
+    def report_imports(self):
+        """Say which imports have a file of their name in the repository and no edge."""
+        if not self.unrooted:
+            return
+        spots = [f'{importer} {text} ({", ".join(sorted(file for _, file in found))})'
+                 for (importer, text), found in sorted(self.unrooted.items())]
+        folders = sorted({root for found in self.unrooted.values() for root, _ in found})
+        rest = f', +{len(spots) - 5}' if len(spots) > 5 else ''
+        warn(f'imports: {len(spots)} imports name a module that is in the repository but not '
+             f'on the import path of the file, so they have no edge: {", ".join(spots[:5])}'
+             f'{rest}; if Python does look there, list the folder in "python_roots" of the '
+             f'config: {", ".join(folders)}')
 
     # ------------------------------------------------------------ names
 
@@ -703,14 +998,22 @@ class PyIndex:
     def _settle(self, path, name, bindings, node=None):
         """The one entity a set of bindings agrees on, or None."""
         live = [b for b in bindings if not (b.kind == 'value' and is_none(b.value))]
-        found = {}
+        found = []
         for binding in sorted(live, key=lambda b: b.order):
             entity = self._bound(path, name, binding)
             if entity is None or (entity.rest and len(live) > 1):
                 return None
-            found[entity.key] = entity
+            found.append(entity)
+        return self._agreed(found, path, node, name)
+
+    def _agreed(self, entities, path, node, text):
+        """The one thing several answers mean, or None; a disagreement is put on record."""
+        found = {}
+        for entity in entities:
+            if entity.key not in found or entity.typed:     # the less sure of two that agree
+                found[entity.key] = entity
         if len(found) > 1 and node is not None and any(e.path for e in found.values()):
-            self.ambiguous[path, node.lineno, name] = [
+            self.ambiguous[path, node.lineno, text] = [
                 f'{e.path}:{e.symbol}' if e.path else e.name for e in found.values()]
         return next(iter(found.values())) if len(found) == 1 else None
 
@@ -758,11 +1061,41 @@ class PyIndex:
                 if entity is not None or module.flow.at_end(name):
                     return entity
             return self._settle(path, name, binding.before)
-        declared = binding.annotations.get(name)
-        entity = self._annotation(path, declared) if declared is not None else None
-        if entity is None and kind == 'value':
-            entity = self.resolve_expr(path, value)
+        entity = self._or_declared(self.resolve_expr(path, value) if kind == 'value' else None,
+                                   path, binding.annotations.get(name))
         return entity if entity is not None and not entity.rest else None
+
+    def _or_declared(self, entity, path, annotation):
+        """What a name or an attribute holds: the value it was given or, when that is not an
+        object made in sight, what it is annotated as.
+
+        `obj: Base = Child()` is a Child. An annotation speaks for a value the source does
+        not show, one that comes from outside, and one known by an annotation itself. It
+        also does when the two disagree and the class is a factory: `book: Book = BookFactory()`.
+        """
+        if annotation is not None and (
+                entity is None or entity.rest or entity.typed or entity.kind == 'external'):
+            return self._annotation(path, annotation) or entity
+        if annotation is not None and entity.kind == 'instance' and \
+                self._may_make_another(entity.path, entity.name):
+            declared = self._annotation(path, annotation)
+            if declared is not None and \
+                    (declared.path, declared.name) not in self.mro(entity.path, entity.name) \
+                    and not self._is_protocol(declared.path, declared.name):
+                return declared
+        return entity
+
+    def _may_make_another(self, path, name):
+        """Whether calling a class may give an object of another one: a factory whose
+        `__new__` or metaclass, or a base the project does not declare, decides it."""
+        plain = ('object', 'ABC', 'Generic', 'Protocol')
+        return any(base.split('.')[-1] not in plain for base in self.external_bases(path, name)) \
+            or any('__new__' in info.methods or any(k.arg == 'metaclass' and getattr(
+                k.value, 'attr', getattr(k.value, 'id', '')) != 'ABCMeta' for k in info.node.keywords)
+                for info in (self.class_info(*owner) for owner in self.mro(path, name)) if info)
+
+    def _is_protocol(self, path, name):
+        return any(base.split('.')[-1] == 'Protocol' for base in self.external_bases(path, name))
 
     # ------------------------------------------------------------ classes
 
@@ -835,15 +1168,16 @@ class PyIndex:
                         self._children.setdefault(owner, []).append((file, cls))
         return self._children.get((path, name), [])
 
-    def super_targets(self, path, name, method):
+    def super_targets(self, path, name, method, own=False):
         """{declaring class: [classes of the object]} for `super().method` written in a class.
 
         Which method that is depends on the object: in `class D(B, C)`, the `super()` of B
         goes to C. So every class that inherits the code is asked, the class itself first.
+        `own` asks the same of `self.method`, which starts at the class of the object.
         """
         found = {}
         for receiver in [(path, name)] + self.descendants(path, name):
-            owner = self.find_method(*receiver, method, after=(path, name))
+            owner = self.find_method(*receiver, method, after=None if own else (path, name))
             if owner is not None:
                 found.setdefault(owner, []).append(receiver)
         return found
@@ -947,7 +1281,7 @@ class PyIndex:
             return None
         entity = self.resolve_expr(path, node)
         if entity is not None and entity.kind == 'class' and not entity.rest:
-            return Entity('instance', entity.path, entity.name)
+            return Entity('instance', entity.path, entity.name, typed=True)
         return None
 
     def _attribute(self, entity, attr):
@@ -986,8 +1320,7 @@ class PyIndex:
             values = [v for v in info.attrs.get(attr, []) +
                       [value for _, value in info.self_attrs.get(attr, [])] if not is_none(v)]
             hit = self._one([self.resolve_expr(path, v) for v in values]) if values else None
-            if hit is None and attr in info.self_types:
-                hit = self._annotation(path, info.self_types[attr])
+            hit = self._or_declared(hit, path, info.self_types.get(attr))
             if hit is not None or values:
                 return hit
         return None
@@ -999,8 +1332,39 @@ class PyIndex:
         for entity in entities:
             if entity is None or entity.rest:
                 return None
-            found[entity.key] = entity
+            if entity.key not in found or entity.typed:
+                found[entity.key] = entity
         return next(iter(found.values())) if len(found) == 1 else None
+
+    def _dispatched(self, base, found, path, node):
+        """`found`, what an attribute of `base` is, unless the object decides.
+
+        An object known by its annotation may be of a subclass. When one of those gives
+        the name a meaning of its own, which one holds is not in the source: the answer is
+        the object with the attribute left over, and the candidates are put on record.
+        With a single implementation the annotation is as good as the object.
+        """
+        if not (base.typed and base.kind == 'instance') or base.rest or found.rest:
+            return found
+        holders = []
+        for cls in [(base.path, base.name)] + self.descendants(base.path, base.name):
+            holder = self._holder(*cls, node.attr)
+            if holder is not None and holder not in holders:
+                holders.append(holder)
+        if len(holders) < 2:
+            return found
+        self.ambiguous[path, node.lineno, source_text(node)] = [
+            f'{file}:{cls}.{node.attr}' for file, cls in holders]
+        return base.with_rest(node.attr)
+
+    def _holder(self, path, name, attr):
+        """The nearest class of the MRO that says what `attr` is, in any way."""
+        for owner in self.mro(path, name):
+            info = self.class_info(*owner)
+            if info and any(attr in said for said in (
+                    info.methods, info.attrs, info.self_attrs, info.self_types)):
+                return owner
+        return None
 
     def resolve_expr(self, path, node):
         """What an expression of a module refers to, or None when that is not known.
@@ -1015,9 +1379,17 @@ class PyIndex:
                 else self._settle(path, node.id, held, node)
         if isinstance(node, ast.Attribute):
             base = self.resolve_expr(path, node.value)
-            return self._attribute(base, node.attr) if base is not None else None
+            return self._dispatched(base, self._attribute(base, node.attr), path, node) \
+                if base is not None else None
         if isinstance(node, ast.Await):
             return self.resolve_expr(path, node.value)
+        if isinstance(node, (ast.IfExp, ast.BoolOp, ast.NamedExpr)):
+            # one of several expressions: an answer only when they all mean the same
+            found = [self.resolve_expr(path, one) for one in alternatives(node)
+                     if not is_none(one)]
+            if any(entity is None or entity.rest for entity in found):
+                return None
+            return self._agreed(found, path, node, source_text(node))
         if isinstance(node, ast.Call):
             owner = self.modules[path].flow.owners.get(id(node)) if path in self.modules else None
             if owner:
@@ -1074,6 +1446,8 @@ class PyIndex:
                     if entity is not None and entity.kind != 'external':
                         add(entity.path)
             out[path] = targets
+        if not self.quiet:
+            self.report_imports()
         return out
 
     def declarations(self, path):
@@ -1096,6 +1470,8 @@ class PyIndex:
         called there (passed as an argument, listed in a class attribute), and `via` lists
         what was reached through it (`delay` on a task class that inherits it from
         outside, or the inherited method when the edge goes to the class that was used).
+        `self` says the call is made on the caller's own object, and `on` names the classes
+        of the object for which the call leads there.
         """
         module = self.modules.get(path)
         if module is None:
@@ -1103,11 +1479,157 @@ class PyIndex:
         collector = CallCollector(self, path)
         for stmt in module.tree.body:
             collector.visit_top(stmt)
+        collector.settle_receivers()
         return collector.edges
+
+
+def folder_under(base, name):
+    """A folder named in a file that lies in `base`, from the repository root; None when
+    it is not inside the repository."""
+    if not isinstance(name, str) or name.startswith(('/', '\\')) or ':' in name:
+        return None
+    path = posixpath.normpath(posixpath.join(base, name.replace('\\', '/')))
+    return None if path == '..' or path.startswith('../') else '' if path == '.' else path
+
+
+def toml_values(text):
+    """{(table, key): value text} of a TOML file, read just far enough to find the
+    folders a project file names: tables, keys, and values that go on to the next lines."""
+    out, table, key, held, fence = {}, '', None, '', None
+    for line in text.splitlines():
+        line = re.sub(r'\s+#.*$|^#.*$', '', line).strip()
+        if key is None:
+            header = re.match(r'\[\[?\s*([^\[\]]+?)\s*\]\]?$', line)
+            pair = re.match(r'("[^"]*"|\'[^\']*\'|[\w.-]+)\s*=\s*(.*)$', line)
+            if header:
+                table = header.group(1)
+            if not pair or header:
+                continue
+            key, held = pair.group(1).strip('"\''), pair.group(2)
+            fence = held[:3] if held[:3] in ('"""', "'''") else None
+        else:
+            held += ' ' + line
+        if fence and fence not in held[3:]:
+            continue                            # a text over several lines is not read
+        if fence or held.count('[') + held.count('{') <= held.count(']') + held.count('}'):
+            out[table, key] = out.get((table, key), '') + ' ' + held
+            key = None
+    return out
+
+
+QUOTED = re.compile(r'"([^"]*)"|\'([^\']*)\'')
+# The tables of `pyproject.toml` that make a folder a project to install.
+PACKAGERS = ('tool.poetry', 'tool.setuptools', 'tool.hatch', 'tool.flit', 'tool.pdm')
+
+
+def quoted(text):
+    return [a or b for a, b in QUOTED.findall(text or '')]
+
+
+def project_folders(read):
+    """(folders a project installs from, folders pytest puts ahead), as its files name them.
+
+    `read(name)` gives the text of a file of the project's folder, '' when it is not
+    there. setuptools (`package-dir`, `packages.find.where`, in any of its three files),
+    Poetry (`packages`, `from`) and Hatch (`packages`, `sources`) are read. A project file
+    with none of those keys stands for `src/` when there is one, else for its own folder:
+    that is the None in the first list. pytest's `pythonpath` is the second.
+    """
+    named, ahead = [], []
+    toml = toml_values(read('pyproject.toml'))
+    is_project = any(table in ('project', 'build-system') or table.startswith(PACKAGERS)
+                     for table, _ in toml)
+    named += quoted(toml.get(('tool.setuptools.packages.find', 'where')))
+    named += quoted(toml.get(('tool.setuptools.package-dir', '')))
+    named += re.findall(r'(?:""|\'\')\s*=\s*["\']([^"\']*)["\']',
+                        toml.get(('tool.setuptools', 'package-dir'), ''))
+    named += re.findall(r'\bfrom\s*=\s*["\']([^"\']*)["\']',
+                        toml.get(('tool.poetry', 'packages'), ''))
+    named += quoted(toml.get(('tool.poetry.packages', 'from')))
+    named += [posixpath.dirname(package) for package in
+              quoted(toml.get(('tool.hatch.build.targets.wheel', 'packages')))]
+    for table in ('tool.hatch.build', 'tool.hatch.build.targets.wheel'):
+        named += quoted(toml.get((table, 'sources')))
+    ahead += [one for text in quoted(toml.get(('tool.pytest.ini_options', 'pythonpath')))
+              for one in text.split()]
+
+    for name, section in (('setup.cfg', 'tool:pytest'), ('pytest.ini', 'pytest'),
+                          ('tox.ini', 'pytest')):
+        ini = configparser.RawConfigParser()
+        try:
+            ini.read_string(read(name))
+        except configparser.Error:
+            continue
+        ahead += ini.get(section, 'pythonpath', fallback='').split()
+        if name == 'setup.cfg':
+            is_project = is_project or ini.has_section('metadata') or ini.has_section('options')
+            named += ini.get('options.packages.find', 'where', fallback='').split()
+            named += [line.partition('=')[2].strip() for line in
+                      ini.get('options', 'package_dir', fallback='').splitlines()
+                      if not line.partition('=')[0].strip() and '=' in line]
+
+    setup = read('setup.py')
+    try:
+        calls = [node for node in ast.walk(ast.parse(setup)) if isinstance(node, ast.Call)]
+    except (SyntaxError, ValueError):
+        calls = []
+    for node in calls:
+        if getattr(node.func, 'id', getattr(node.func, 'attr', '')) in (
+                'find_packages', 'find_namespace_packages'):
+            named += [a.value for a in node.args[:1] + [k.value for k in node.keywords
+                                                        if k.arg == 'where']
+                      if isinstance(a, ast.Constant) and isinstance(a.value, str)]
+        for keyword in node.keywords:
+            if keyword.arg == 'package_dir' and isinstance(keyword.value, ast.Dict):
+                named += [v.value for k, v in zip(keyword.value.keys, keyword.value.values)
+                          if isinstance(k, ast.Constant) and k.value == ''
+                          and isinstance(v, ast.Constant) and isinstance(v.value, str)]
+    return (named or [None]) if is_project or setup.strip() else [], ahead
+
+
+def declared_roots(repo_root, folders, carried=None):
+    """(installed, {folder: put ahead}): where the project's own files say imports start.
+
+    Packaging metadata makes its packages importable from anywhere once installed, after
+    the standard library. pytest's `pythonpath` goes ahead of it, for the code under the
+    file that sets it. Only folders that hold Python of the extraction count. `carried`,
+    when given, lists the files that may be read: what is not in the commit says nothing.
+    """
+    def text_of(folder, name):
+        if carried is not None and (f'{folder}/{name}' if folder else name) not in carried:
+            return ''
+        try:
+            with open(os.path.join(repo_root, *folder.split('/'), name), encoding='utf-8',
+                      errors='replace') as fh:
+                return fh.read()
+        except OSError:
+            return ''
+
+    installed, ahead = [], {}
+    for folder in sorted(set(folders) | {''}):
+        named, first = project_folders(lambda name: text_of(folder, name))
+        for name in named:
+            if name is None:                    # no key says: `src/` when there is one
+                src = folder_under(folder, 'src')
+                name = 'src' if src in folders else '.'
+            root = folder_under(folder, name)
+            if (root == '' or root in folders) and root not in installed:
+                installed.append(root)
+        first = [r for r in (folder_under(folder, name) for name in first)
+                 if r == '' or r in folders]
+        if first:
+            ahead[folder] = first
+    return installed, ahead
 
 
 def is_none(node):
     return isinstance(node, ast.Constant) and node.value is None
+
+
+def source_text(node, limit=60):
+    """An expression as it would be written, cut short: what a report calls it."""
+    text = ast.unparse(node)
+    return text if len(text) <= limit else text[:limit - 3] + '...'
 
 
 def c3_merge(sequences):
@@ -1130,10 +1652,20 @@ class CallCollector:
 
     # Calls whose class arguments are type tests, not uses.
     TYPE_TESTS = {'isinstance', 'issubclass', 'cast'}
+    # What a queue's decorator adds to a function to have it run, there or elsewhere.
+    HANDS_OVER = {'delay', 'apply_async', 'apply', 's', 'si', 'signature', 'subtask', 'map',
+                  'starmap', 'chunks', 'run', 'send', 'send_with_options', 'enqueue',
+                  'aenqueue', 'defer', 'defer_async', 'schedule', 'call_local', 'kiq',
+                  'remote', 'spawn', 'submit'}
+    # Python's own attributes that run the function they are read from,
+    RUNS_IT = {'__call__', '__wrapped__', '__func__'}
+    # and those that only say something about a class or an object.
+    ABOUT_IT = {'__name__', '__qualname__', '__doc__', '__module__', '__dict__', '__class__',
+                '__annotations__', '__mro__', '__bases__', '__subclasses__', '__slots__'}
 
     def __init__(self, index, path):
         self.index, self.path = index, path
-        self.edges, self.at = [], {}
+        self.edges, self.at, self.how = [], {}, {}
 
     def visit_top(self, stmt):
         self._statement(stmt, MODULE_CALLER, None, False)
@@ -1190,7 +1722,8 @@ class CallCollector:
             if entity.rest:
                 entity = None
         if entity is not None:
-            self._emit(caller, entity, node.lineno, None, own)
+            self._emit(caller, entity, node.lineno, self._unproven(entity), own,
+                       self._receiver(func, own, node.args))
         if not isinstance(func, ast.Name):
             # `A().b(x)` and `f(x).c()`: the inner call is a call of its own
             inner = func
@@ -1205,6 +1738,31 @@ class CallCollector:
         for keyword in node.keywords:
             self._statement(keyword.value, caller, owner, inside)
 
+    def _unproven(self, entity):
+        """'ref' when a call ends on an attribute that does not run what it hangs from.
+
+        `target.__name__.upper()` runs `str.upper`: `target` is named there and no more. A
+        function is run through an attribute only by Python's own (`__call__`) or, when
+        it has a decorator, by what a queue adds to it (`task.delay()`). A class stays
+        called through anything but Python's data about it. `f().x()` did call `f`. An
+        object known by its annotation, asked for something its classes declare and the
+        source does not settle, is named too: `via` keeps what was asked of it.
+        """
+        first = entity.rest[0] if entity.rest else '()'
+        if entity.kind in ('function', 'method') and first != '()':
+            if '()' not in entity.rest[1:2] and len(entity.rest) > 1:
+                return 'ref'                        # an attribute of the attribute
+            node = self.index.function_node(entity)
+            return None if first in self.RUNS_IT or (
+                first in self.HANDS_OVER and node is not None and node.decorator_list) \
+                else 'ref'
+        if entity.kind in ('class', 'instance') and first in self.ABOUT_IT:
+            return 'ref'
+        if entity.kind == 'instance' and entity.typed and entity.rest and \
+                self.index._holder(entity.path, entity.name, first) is not None:
+            return 'ref'                            # which class answers is not known
+        return None
+
     def _reference(self, node, caller, owner, inside):
         if isinstance(getattr(node, 'ctx', None), ast.Load):
             entity = self.index.resolve_expr(self.path, node)
@@ -1213,7 +1771,8 @@ class CallCollector:
                     entity.kind in ('class', 'function', 'method'):
                 # a local alias (`task = SolveTask`) was already recorded where it was made
                 if not (inside and isinstance(node, ast.Name) and self._is_alias(node)):
-                    self._emit(caller, entity, node.lineno, 'ref', owner if inside else None)
+                    self._emit(caller, entity, node.lineno, 'ref', owner if inside else None,
+                               self._receiver(node, owner if inside else None))
                 return
         if isinstance(node, ast.Attribute):
             inner = node.value
@@ -1241,28 +1800,73 @@ class CallCollector:
                 return entity, '.'.join(reversed(names))
         return None, ''
 
-    def _emit(self, caller, entity, line, kind, own):
+    def _receiver(self, node, own=None, args=(), depth=0):
+        """'self' or 'super' when `node` is read on the object its own method runs on."""
+        flow = self.index.modules[self.path].flow
+
+        def mine(name, depth=0):
+            held = flow.reads.get(id(name), NOWHERE) if isinstance(name, ast.Name) else NOWHERE
+            return bool(held) and depth < 9 and all(
+                b.kind == 'self' or b.kind == 'value' and mine(b.value, depth + 1) for b in held)
+        if isinstance(node, ast.Name) and depth < 9:
+            # go = self.go; go(): the name stands for what it was given
+            given = {self._receiver(b.value, own, (), depth + 1) if b.kind == 'value' else ''
+                     for b in flow.reads.get(id(node), NOWHERE)}
+            return given.pop() if len(given) == 1 else ''
+        if not isinstance(node, ast.Attribute):
+            return ''
+        if isinstance(node.value, ast.Call):
+            return 'super' if id(node.value) in flow.owners else ''
+        if mine(node.value):
+            return 'self'
+        # Base.go(self) in a class that inherits from Base: the object stays, and the method
+        # is the one that was named
+        named = self.index.resolve_expr(self.path, node.value) \
+            if own and args and mine(args[0]) else None
+        return 'super' if named is not None and named.kind == 'class' and not named.rest \
+            and (named.path, named.name) in self.index.mro(*own) else ''
+
+    def _emit(self, caller, entity, line, kind, own, receiver=''):
         if entity.kind == 'super' and entity.rest:
             # one edge per method it may be, each saying for which objects
             for target, receivers in self.index.super_targets(
                     entity.path, entity.name, entity.rest[0]).items():
                 self._add(caller, target[0], f'{target[1]}.{entity.rest[0]}', line, kind, '',
-                          [name for _, name in receivers])
+                          [name for _, name in receivers], 'super')
             return
         if entity.kind not in ('class', 'function', 'method', 'instance'):
             return
         via = '.'.join(r for r in entity.rest if r != '()')
+        method = (None if via else entity.method) if entity.kind == 'method' else via
+        if receiver == 'self' and own and method and '.' not in method and (
+                entity.kind == 'method' or own == (entity.path, entity.name)
+                and self.index.find_method(*own, method) is None):
+            # self.go(): what runs is the `go` of the class of the object, so a class that
+            # inherits this code and has its own gets an edge too
+            found = self.index.super_targets(*own, method, own=True)
+            for target, receivers in found.items():
+                if decorated(self.index.class_info(*target).methods[method],
+                             'property', 'cached_property'):
+                    continue
+                self._add(caller, target[0], f'{target[1]}.{method}', line, kind, '', [] if
+                          len(found) == 1 and own in receivers else [n for _, n in receivers], 'self')
+            return
         if entity.kind == 'instance' and not via:
             return                                  # calling an instance: __call__ unknown
         if entity.kind == 'instance' and own == (entity.path, entity.name):
             return                                  # self.<attribute nothing declares>
-        self._add(caller, entity.path, entity.symbol, line, kind, via)
+        if entity.kind == 'method' and not via:
+            # the class of the object it is called on, or that it stays on the same object
+            self._add(caller, entity.path, entity.symbol, line, kind, via, [] if receiver else
+                      [(entity.owner or (entity.path, entity.name))[1]], receiver)
+        else:
+            self._add(caller, entity.path, entity.symbol, line, kind, via)
         if entity.owner is not None and entity.owner != own:
             # Book().save() where save is inherited: the call reaches Base.save, and the
             # class that was used is Book. Both ends must be able to say so.
             self._add(caller, entity.owner[0], entity.owner[1], line, kind, entity.method)
 
-    def _add(self, caller, path, symbol, line, kind, via, on=()):
+    def _add(self, caller, path, symbol, line, kind, via, on=(), mine=''):
         """One edge per (caller, target): the first line, and all it was reached for."""
         if path == self.path and symbol == caller:
             return
@@ -1275,6 +1879,23 @@ class CallCollector:
             extra.pop('k', None)                    # called somewhere: not a mere mention
         if via and via not in extra.get('via', []):
             extra.setdefault('via', []).append(via)
-        for receiver in on:
-            if receiver not in extra.get('on', []):
-                extra.setdefault('on', []).append(receiver)
+        self.how.setdefault(key, []).append((kind, mine, list(on)))
+
+    def settle_receivers(self):
+        """Say on each edge which object it is about, now that all its calls are known.
+
+        `self` when every call is made on the caller's own object, `"super"` when one of
+        them goes through `super()`, and then `on` names the classes of that object for
+        which it leads there, unless it does for all of them. On another object, `on` names
+        its classes when one of them inherits the method.
+        """
+        for key, at in self.at.items():
+            extra = self.edges[at][4]
+            said = [(mine, on) for kind, mine, on in self.how[key] if kind == extra.get('k')]
+            names = list(dict.fromkeys(name for _, on in said for name in on))
+            if all(mine for mine, _ in said):
+                extra['self'] = 'super' if any(mine == 'super' for mine, _ in said) else True
+                if all(on for _, on in said):
+                    extra['on'] = names
+            elif not any(mine for mine, _ in said) and names not in ([], key[2].split('.')[:1]):
+                extra['on'] = names

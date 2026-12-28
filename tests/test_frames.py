@@ -21,7 +21,7 @@ import sys
 
 import pytest
 
-from conftest import REPO_ROOT, skip_without_node
+from conftest import REPO_ROOT, skip_without_node, skip_without_node_binary
 
 from pipeline import prep_data, usecases
 from pipeline.usecases import ROLE_MAX_LEN
@@ -646,6 +646,109 @@ def test_the_viewer_tables_cover_every_edge_and_every_proof():
         assert f"'flow.stack.proof.{proof}'" in html
     for edge in labelled:
         assert f"'flow.stack.edge.{edge}'" in html
+
+
+# ---------------------------------------------------------------------------
+# the citations that broke, kept in the map (data-contract 7.4, 13.5)
+# ---------------------------------------------------------------------------
+
+BROKEN = [
+    {'id': 'A', 'parent': None, 'edge': 'entry', 'hop': 'orders/api/views.py:CheckoutView'},
+    {'id': 'B', 'parent': 'A', 'hop': 'orders/nowhere/gone.py:Gone'},
+    {'id': 'C', 'parent': 'B', 'hop': 'orders/services/checkout.py:CheckoutService'},
+    {'id': 'D', 'parent': 'A', 'hop': '/orders/api/views.py:CheckoutView'},
+    {'id': 'E', 'parent': 'A', 'hop': 'nothing cited'},
+    {'parent': 'A', 'hop': 'orders/api/views.py:CheckoutView'}]
+
+
+def test_the_map_keeps_each_citation_that_did_not_resolve_with_its_reason(extraction, tmp_path):
+    """Hops, entry points and frames; a frame dropped for another reason is not a citation."""
+    registry = [dict(one_uc(BROKEN, ['views.py:CheckoutView', VIEW])[0], entry_points=[
+        'http: POST /checkout (orders/api/gone.py:CheckoutView)', 'cli: no file here'])]
+    ucs, _ = build(extraction, write_registry(tmp_path, registry))
+    assert ucs[0]['broken'] == [
+        {'k': 'hop', 'c': 'views.py:CheckoutView', 'why': 'no_file'},
+        {'k': 'entry', 'c': 'http: POST /checkout (orders/api/gone.py:CheckoutView)',
+         'why': 'no_file'},
+        {'k': 'entry', 'c': 'cli: no file here', 'why': 'no_citation'},
+        {'k': 'frame', 'c': 'orders/nowhere/gone.py:Gone', 'why': 'no_file'},
+        {'k': 'frame', 'c': '/orders/api/views.py:CheckoutView', 'why': 'leading_slash'},
+        {'k': 'frame', 'c': 'nothing cited', 'why': 'no_citation'}]
+    assert list(ucs[0])[-1] == 'broken'
+    assert {b['why'] for b in ucs[0]['broken']} <= set(usecases.BROKEN_CODES)
+
+
+def test_a_python_symbol_that_is_not_there_is_kept_only_when_the_source_proves_it(
+        extraction, tmp_path, capsys):
+    """Without the sources the extractor's lists only warn: they are not a proof."""
+    from pipeline.pyindex import PyIndex
+    files, imports, find_file = extraction
+    registry = usecases.load_usecases(write_registry(tmp_path, [dict(
+        one_uc([{'id': 'A', 'hop': 'orders/api/views.py:CheckoutView.gone'}],
+               ['orders/api/views.py:CheckoutView.gone', VIEW])[0],
+        entry_points=['http: POST /checkout (orders/api/views.py:Gone)'])]))
+    totals = {'hops': 0, 'dropped': 0, 'use_cases': 0}
+    ucs = prep_data.build_ucs(registry, files, find_file, dict(totals), imports)
+    assert 'broken' not in ucs[0]
+    assert 'unverified symbol [CheckoutView.gone not declared' in capsys.readouterr().err
+    index = PyIndex(FIXTURE_REPO, [f['p'] for f in files], quiet=True)
+    ucs = prep_data.build_ucs(registry, files, find_file, dict(totals), imports, index)
+    assert ucs[0]['broken'] == [
+        {'k': 'hop', 'c': 'orders/api/views.py:CheckoutView.gone', 'why': 'no_symbol'},
+        {'k': 'entry', 'c': 'http: POST /checkout (orders/api/views.py:Gone)',
+         'why': 'no_symbol'},
+        {'k': 'frame', 'c': 'orders/api/views.py:CheckoutView.gone', 'why': 'no_symbol'}]
+    assert len(ucs[0]['hops']) == 2 and len(ucs[0]['frames']) == 1, 'the symbol drops nothing'
+    err = capsys.readouterr().err
+    assert 'UC UC: 1/1 entry points resolved\n  unverified symbol [Gone not declared in ' \
+           'orders/api/views.py]: http: POST /checkout (orders/api/views.py:Gone)' in err
+
+
+def test_the_fixture_registry_has_nothing_broken(extraction):
+    ucs, _ = build(extraction, USECASES)
+    assert not any('broken' in uc for uc in ucs)
+
+
+def test_the_contract_lists_exactly_the_reasons_a_citation_breaks_for():
+    table = contract_slice('#### `ucs[].broken`', '#### `ucs[].frames`')
+    assert tuple(ROW_KEY.findall(table)[3:]) == usecases.BROKEN_CODES
+    html = text_of(TEMPLATE)
+    for key in ('hop', 'frame', 'entry') + usecases.BROKEN_CODES:
+        assert html.count(f"'detail.broken.{key}':") == 2, f'{key}: one string per language'
+
+
+@pytest.mark.parametrize('lang, kind, reason', [
+    ('en', 'entry point', 'the file is not on this map'),
+    ('pt-BR', 'ponto de entrada', 'o arquivo não está neste mapa'),
+])
+def test_the_panel_shows_what_broke_as_text_with_the_reason_and_no_link(
+        tmp_path, lang, kind, reason):
+    skip_without_node_binary()
+    html = text_of(TEMPLATE)
+
+    def lifted(start, end):
+        return html[html.index(start):html.index(end, html.index(start)) + len(end)]
+    broken = [{'k': 'entry', 'c': 'GET /x (a/<b>gone</b>.py:Run)', 'why': 'no_file'},
+              {'k': 'hop', 'c': 'a/b.py:Run.go — "runs"', 'why': 'no_symbol'}]
+    script = tmp_path / 'broken.js'
+    script.write_text('\n'.join([
+        'const META = {lang: %s};' % json.dumps(lang),
+        lifted('const UI_STRINGS = {', '\n};\n'),
+        'const LANG = META.lang;',
+        lifted('function t(key, vars){', '\n}\n'),
+        lifted('function esc(s){', '\n'),
+        lifted('function brokenRows(u){', '\n}\n'),
+        'console.log(JSON.stringify([brokenRows({broken: %s}), brokenRows({hops: []})]));'
+        % json.dumps(broken)]), encoding='utf-8')
+    done = subprocess.run(['node', str(script)], capture_output=True, text=True,
+                          encoding='utf-8')
+    assert done.returncode == 0, done.stderr
+    shown, nothing = json.loads(done.stdout)
+    assert nothing == ''
+    assert 'GET /x (a/&lt;b&gt;gone&lt;/b&gt;.py:Run)' in shown and '<b>' not in shown
+    assert f'{kind} · {reason}' in shown and '(2)' in shown
+    assert 'a/b.py:Run.go — &quot;runs&quot;' in shown
+    assert not re.search(r'data-|href|<a\b|<button|onclick', shown), 'nothing there to open'
 
 
 # ---------------------------------------------------------------------------

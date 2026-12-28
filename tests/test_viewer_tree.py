@@ -176,7 +176,7 @@ KINDS = """(start => { const files = [file('web/views.py', [], ['close', 'open']
   const index = indexCalls(files, {
     0: {n: [], x: [['close', 1, 'Loan', 3], ['close', 1, 'audit', 4, {k: 'ref'}], ['open', 1, 'Loan.settle', 9]]},
     1: {n: [['Loan', 'tariff', 2], ['Loan.__init__', 'fine', 5], ['Loan.settle', 'tariff', 8], ['audit', 'fine', 30],
-            ['Loan.settle', 'Base.settle', 9, {on: ['Loan']}], ['Loan.settle', 'Other.settle', 9, {on: ['Child']}]], x: []}});
+            ['Loan.settle', 'Base.settle', 9, {self: 'super', on: ['Loan']}], ['Loan.settle', 'Other.settle', 9, {self: 'super', on: ['Child']}]], x: []}});
   const graph = symbolGraph(files, symbolLinks(index, () => true), start.dir || 'out', start);
   const tree = spanTree(graph, graph.root);
   return tree.ids.map(id => [id, (tree.kids.get(id) || []).map(l => l.to)]); })(%s)"""
@@ -200,9 +200,11 @@ def test_who_uses_a_constructor_are_the_callers_of_its_class(run):
 
 
 def test_super_follows_the_class_the_tree_is_about(run):
-    both = ['1|tariff', '1|Base.settle', '1|Other.settle']
-    assert dict(run(KINDS % "{i: 1, symbol: 'Loan.settle'}"))['1|Loan.settle'] == both
-    assert dict(run(KINDS % "{i: 1, symbol: 'Loan.settle', cls: 'Loan'}"))['1|Loan.settle'] == both[:2]
+    assert dict(run(KINDS % "{i: 1, symbol: 'Loan.settle'}"))['1|Loan.settle'] == ['1|tariff', '1|Base.settle on Loan']
+    assert dict(run(KINDS % "{i: 1, symbol: 'Loan.settle', cls: 'Child'}"))['1|Loan.settle on Child'] == ['1|tariff', '1|Other.settle on Child']
+    # the tree of the whole file is about no object in particular
+    whole = run(KINDS.replace('(tree.kids.get(id) || [])', 'graph.links(id)') % "{i: 1, symbol: null}")
+    assert dict(whole)['1|Loan.settle'] == ['1|tariff', '1|Base.settle', '1|Other.settle']
 
 
 def test_a_usecase_with_frames_is_its_own_tree(run):

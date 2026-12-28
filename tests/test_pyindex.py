@@ -4,6 +4,8 @@ Each case is a shape the name matching of the extraction loses: an import inside
 function, a name re-exported by a package, a method that comes from a base class, a class
 handed over instead of called. Reference: docs/data-contract.md, sections 7.3 and 8.
 """
+import os
+import sys
 import textwrap
 
 import pytest
@@ -186,3 +188,236 @@ def test_an_inherited_method_verifies_a_hop(project):
     assert prep_data.unverified_symbol('RareBook.reserve', record)
     assert prep_data.unverified_symbol('RareBook.reserve', record, index) is None
     assert prep_data.unverified_symbol('RareBook.burn', record, index)
+
+
+SHAPES = '''
+    class Tool:
+        def run(self): pass
+        def stop(self): pass
+        label = "tool"
+    class Saw(Tool):
+        def run(self): pass
+    '''
+
+
+def test_an_annotation_with_several_implementations_leaves_a_mention(project):
+    """Which `run` is called is not in the source: the class is named, the method is not."""
+    index = project({'shapes.py': SHAPES, 'app.py': '''
+        from shapes import Tool, Saw
+        def start(tool: Tool, saw: Saw):
+            tool.run()
+            saw.run()
+            tool.stop()
+            tool.label.upper()
+        '''})
+    assert edges(index, 'app.py') == {
+        ('start', 'shapes.py', 'Tool'): {'k': 'ref', 'via': ['run', 'label.upper']},
+        ('start', 'shapes.py', 'Saw.run'): {},
+        ('start', 'shapes.py', 'Tool.stop'): {}}
+    assert index.ambiguous == {('app.py', 4, 'tool.run'): ['shapes.py:Tool.run',
+                                                          'shapes.py:Saw.run']}
+
+
+def test_an_annotation_does_not_choose_what_a_subclass_sets_again(project):
+    index = project({'shapes.py': SHAPES, 'app.py': '''
+        from shapes import Tool, Saw
+        class Holder:
+            part = Tool()
+        class Heir(Holder):
+            part = Saw()
+        def start(holder: Holder, heir: Heir):
+            holder.part.run()
+            heir.part.run()
+        '''})
+    assert edges(index, 'app.py') == {
+        ('Holder', 'shapes.py', 'Tool'): {}, ('Heir', 'shapes.py', 'Saw'): {},
+        ('start', 'app.py', 'Holder'): {'k': 'ref', 'via': ['part.run']},
+        ('start', 'shapes.py', 'Saw.run'): {}}
+    assert index.ambiguous == {('app.py', 8, 'holder.part'): ['app.py:Holder.part',
+                                                            'app.py:Heir.part']}
+
+
+QUEUE = {'line.py': '''
+    def task(fn):
+        fn.delay = lambda *args: fn(*args)
+        return fn
+    ''', 'jobs.py': '''
+    from functools import lru_cache
+    from line import task
+
+    @task
+    def send(): pass
+
+    @lru_cache
+    def price(): pass
+
+    def plain(): pass
+
+    class Book:
+        def reserve(self): pass
+    '''}
+
+
+@pytest.mark.parametrize('line, extra', [
+    ('plain.__name__.upper()', {'k': 'ref', 'via': ['__name__.upper']}),
+    ('plain.__doc__.strip().lower()', {'k': 'ref', 'via': ['__doc__.strip.lower',
+                                                           '__doc__.strip']}),
+    ('plain.delay()', {'k': 'ref', 'via': ['delay']}),            # nothing gave it a `delay`
+    ('price.cache_clear()', {'k': 'ref', 'via': ['cache_clear']}),
+    ('send.delay()', {'via': ['delay']}),
+    ('send.apply_async(countdown=3)', {'via': ['apply_async']}),
+    ('send.s(1).delay()', {'via': ['s.delay', 's']}),
+    ('send.si()', {'via': ['si']}),
+    ('send.signature((1,))', {'via': ['signature']}),
+    ('send.__name__.upper()', {'k': 'ref', 'via': ['__name__.upper']}),
+    ('send.delay.__name__.upper()', {'k': 'ref', 'via': ['delay.__name__.upper']}),
+    ('plain.__wrapped__.__name__.upper()', {'k': 'ref', 'via': ['__wrapped__.__name__.upper']}),
+    ('plain.__call__()', {'via': ['__call__']}),
+    ('plain().upper()', {'via': ['upper']}),
+    ('plain() + plain.__name__.upper()', {'via': ['__name__.upper']}),
+    ('plain.__name__.upper() + plain()', {'via': ['__name__.upper']}),
+])
+def test_a_call_on_an_attribute_of_a_function_is_a_call_of_the_attribute(project, line, extra):
+    """The function is called only when the attribute is known to run it."""
+    index = project({**QUEUE, 'desk.py': f'''
+        from jobs import send, price, plain
+        def start():
+            return {line}
+        '''})
+    name = line.partition('.')[0].partition('(')[0]
+    assert edges(index, 'desk.py') == {('start', 'jobs.py', name): extra}
+
+
+@pytest.mark.parametrize('line, found', [
+    ('Book.reserve.__name__.upper()', {'Book.reserve': {'k': 'ref', 'via': ['__name__.upper']}}),
+    ('Book.__name__.lower()', {'Book': {'k': 'ref', 'via': ['__name__.lower']}}),
+    ('Book().__class__.__name__.lower()', {'Book': {'via': ['__class__.__name__.lower']}}),
+    ('Book.objects.all()', {'Book': {'via': ['objects.all']}}),
+])
+def test_what_python_says_about_a_class_is_not_a_call_of_it(project, line, found):
+    index = project({**QUEUE, 'desk.py': f'''
+        from jobs import Book
+        def start():
+            return {line}
+        '''})
+    assert edges(index, 'desk.py') == {('start', 'jobs.py', symbol): extra
+                                       for symbol, extra in found.items()}
+
+
+def test_the_config_lists_folders_on_the_import_path(tmp_path):
+    """`python_roots` reaches the index of every step: the two builders and the gate."""
+    import json
+    import subprocess
+    from pipeline import check, config
+    files = {'shared/kit/__init__.py': '', 'shared/kit/base.py': 'class Base:\n    def run(self): pass\n',
+             'app/desk.py': 'from kit.base import Base\nclass Desk(Base):\n    pass\n'
+                            'def start():\n    return Desk().run()\n'}
+    repo = tmp_path / 'repo'
+    for path, source in files.items():
+        (repo / path).parent.mkdir(parents=True, exist_ok=True)
+        (repo / path).write_text(source, encoding='utf-8')
+    (repo / 'docs/matryoshker').mkdir(parents=True)
+    (repo / 'docs/matryoshker/usecases.json').write_text(json.dumps([{
+        'name': 'UC-01 Run', 'actor': 'Member', 'status': 'human-verified', 'entry_points': [],
+        'hops': ['app/desk.py:Desk.run'], 'rules': []}]), encoding='utf-8')
+    (tmp_path / 'es.json').write_text(json.dumps({'results': [
+        {'path': path, 'functions': [], 'classes': [], 'exports': []} for path in files]}))
+    (tmp_path / 'im.json').write_text(json.dumps({'importMap': {}}))
+    pipeline = os.path.dirname(check.__file__)
+
+    def build(roots):
+        made = {'repo': 'sample'} if roots is None else {'repo': 'sample', 'python_roots': roots}
+        (repo / 'docs/matryoshker/config.json').write_text(json.dumps(made))
+        said = ''
+        for step in ('prep_data', 'prep_extra'):
+            ran = subprocess.run(
+                [sys.executable, os.path.join(pipeline, step + '.py'), '--es', 'es.json',
+                 '--imports', 'im.json', '--config', 'repo/docs/matryoshker/config.json',
+                 '--repo', 'repo', '--out', step + '.json'],
+                cwd=tmp_path, capture_output=True, text=True, encoding='utf-8')
+            assert ran.returncode == 0, ran.stderr
+            said += ran.stderr
+        data = json.loads((tmp_path / 'prep_data.json').read_text(encoding='utf-8'))
+        extra = json.loads((tmp_path / 'prep_extra.json').read_text(encoding='utf-8'))
+        try:
+            check.main(['--repo', str(repo)])
+            fresh = True
+        except SystemExit as stop:
+            fresh = not stop.code
+        return data['imports'], extra['calls'].get('2', {}).get('x', []), said, fresh
+
+    imports, calls, said, fresh = build(['shared'])
+    assert imports == [[2, 1]] and ['start', 1, 'Base.run', 5, {'on': ['Desk']}] in calls and fresh
+    assert 'python_roots' not in said
+    imports, calls, said, fresh = build(None)
+    assert imports == [] and calls == [] and not fresh
+    assert said.count('imports: 1 imports name a module that is in the repository but not on '
+                      'the import path of the file, so they have no edge: app/desk.py kit.base '
+                      '(shared/kit/base.py); if Python does look there, list the folder in '
+                      '"python_roots" of the config: shared') == 1
+    for outside in ('/etc', '../next', 'src/../../next', 'C:/next', ''):
+        (tmp_path / 'bad.json').write_text(
+            json.dumps({'repo': 'sample', 'python_roots': [outside]}))
+        with pytest.raises(SystemExit, match=r'python_roots\[0\] must be a folder inside'):
+            config.load_config(str(tmp_path / 'bad.json'))
+    (tmp_path / 'bad.json').write_text(json.dumps({'repo': 'sample', 'python_roots': 'vendor'}))
+    with pytest.raises(SystemExit, match='"python_roots" must be an array'):
+        config.load_config(str(tmp_path / 'bad.json'))
+
+
+PROJECT_FILES = [
+    ('pyproject.toml', '[project]\nname = "sample"\n', [None], []),
+    ('pyproject.toml', '[tool.ruff]\nline-length = 100\n', [], []),
+    ('pyproject.toml', '[tool.setuptools.packages.find]\nwhere = ["lib"]  # not src\n', ['lib'], []),
+    ('pyproject.toml', '[tool.setuptools]\npackage-dir = {"" = "lib", "extra" = "more/extra"}\n',
+     ['lib'], []),
+    ('pyproject.toml', "[tool.setuptools.package-dir]\n'' = 'lib'\n", ['lib'], []),
+    ('pyproject.toml', '[tool.poetry]\nname = "sample"\npackages = [\n'
+                       '  { include = "kit", from = "lib" },\n  { include = "more" },\n]\n',
+     ['lib'], []),
+    ('pyproject.toml', '[[tool.poetry.packages]]\ninclude = "kit"\nfrom = "lib"\n', ['lib'], []),
+    ('pyproject.toml', '[tool.hatch.build.targets.wheel]\npackages = ["lib/kit"]\n', ['lib'], []),
+    ('pyproject.toml', '[tool.pytest.ini_options]\npythonpath = [\n  "lib",  # first\n'
+                       '  "other",\n]\ntestpaths = ["tests"]\n', [], ['lib', 'other']),
+    ('pyproject.toml', '[tool.pytest.ini_options]\npythonpath = "lib other"\n', [],
+     ['lib', 'other']),
+    ('pyproject.toml', '[project]\nname = "sample"\ndescription = """\n'
+                       '[tool.setuptools.packages.find]\nwhere = ["wrong"]\n"""\n', [None], []),
+    ('setup.cfg', '[metadata]\nname = sample\n', [None], []),
+    ('setup.cfg', '[flake8]\nmax-line-length = 100\n', [], []),
+    ('setup.cfg', '[options]\npackage_dir =\n    = lib\npackages = find:\n\n'
+                  '[options.packages.find]\nwhere = lib\n\n[tool:pytest]\npythonpath = tests\n',
+     ['lib', 'lib'], ['tests']),
+    ('setup.py', 'from setuptools import setup\nsetup(name="sample")\n', [None], []),
+    ('setup.py', 'import setuptools\nsetuptools.setup(package_dir={"": "lib"},\n'
+                 '    packages=setuptools.find_packages(where="lib"))\n', ['lib', 'lib'], []),
+    ('setup.py', 'from setuptools import setup, find_packages\n'
+                 'setup(packages=find_packages("lib"))\n', ['lib'], []),
+    ('pytest.ini', '[pytest]\npythonpath = lib other\n', [], ['lib', 'other']),
+    ('tox.ini', '[tox]\nenvlist = py\n\n[pytest]\npythonpath =\n    lib\n', [], ['lib']),
+]
+
+
+@pytest.mark.parametrize('name, text, installs, ahead', PROJECT_FILES)
+def test_the_folders_a_project_file_names(name, text, installs, ahead):
+    from pipeline import pyindex
+    if name.endswith('.toml') and sys.version_info >= (3, 11):
+        import tomllib                                  # the case is TOML to Python too
+        tomllib.loads(text)
+    assert pyindex.project_folders(lambda asked: text if asked == name else '') == (
+        installs, ahead)
+
+
+@pytest.mark.parametrize('name, text, installs, ahead', [
+    case for case in PROJECT_FILES if case[2] == ['lib'] or case[2] == ['lib', 'lib']])
+def test_what_a_project_file_installs_is_importable_from_its_tests(
+        tmp_path, name, text, installs, ahead):
+    files = {'lib/kit/__init__.py': '', 'lib/kit/core.py': 'def run(): pass\n',
+             'tests/test_core.py': 'from kit.core import run\ndef test_it():\n    run()\n'}
+    for path, source in dict(files, **{name: text}).items():
+        (tmp_path / path).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / path).write_text(source, encoding='utf-8')
+    index = PyIndex(str(tmp_path), sorted(files), quiet=True)
+    assert index.imports()['tests/test_core.py'] == ['lib/kit/core.py']
+    assert edges(index, 'tests/test_core.py') == {('test_it', 'lib/kit/core.py', 'run'): {}}
+    assert index.unrooted == {}
