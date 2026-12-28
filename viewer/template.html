@@ -1214,19 +1214,8 @@ function paintState(){
   let seq = [], rows = [];
   if (activeUC >= 0){
     for (const h of UCS[activeUC].hops) if (pos[h.i]) ucSet.add(h.i);
-    // one row per level (data-contract 5.1), each holding the distinct files its
-    // hops point at. This overlay is file-level and dedups consecutive hops of the
-    // same file, so a fan whose siblings share the selector's file collapses here;
-    // the Flow scene, which is hop-level, still shows it.
-    for (const lv of groupHops(UCS[activeUC].hops)){
-      const row = [];
-      for (const h of lv.hops){
-        if (!pos[h.i] || row.includes(h.i)) continue;
-        if (rows.length && rows[rows.length-1].length === 1 && rows[rows.length-1][0] === h.i) continue;
-        row.push(h.i);
-      }
-      if (row.length) rows.push(row);
-    }
+    // one row per level (data-contract 5.1)
+    rows = overlayRows(groupHops(UCS[activeUC].hops), i => !!pos[i]);
     for (const row of rows) for (const i of row) if (!seq.includes(i)) seq.push(i);
   }
   world.querySelectorAll('.node').forEach(el=>{
@@ -1239,13 +1228,10 @@ function paintState(){
   if (!ov) return;
   let s = '';
   if (activeUC >= 0 && rows.length){
-    // edges: cartesian product between consecutive levels, as in the Flow scene
-    for (let j=0;j<rows.length-1;j++){
-      for (const ai of rows[j]) for (const bi of rows[j+1]){
-        const a = nodeCenter(ai), b = nodeCenter(bi);
-        if (!a || !b || ai === bi) continue;
-        s += `<path class="flowline" marker-end="url(#arr)" d="${liftedCurve(a, b, 70, 0.22)}"/>`;
-      }
+    // edges between consecutive rows, as in the Flow scene
+    for (const [ai, bi] of rowEdges(rows)){
+      const a = nodeCenter(ai), b = nodeCenter(bi);
+      if (a && b) s += `<path class="flowline" marker-end="url(#arr)" d="${liftedCurve(a, b, 70, 0.22)}"/>`;
     }
     // badge per file: the level number, suffixed a/b/c when the level is a fan
     const order = new Map();
@@ -1517,6 +1503,31 @@ function groupHops(hops){
   }
   return levels;
 }
+// The lines between consecutive rows: every member of one to every member of the next
+// (1xN, Nx1, 1x1), and never a member to itself.
+function rowEdges(rows){
+  const edges = [];
+  for (let j = 0; j < rows.length - 1; j++)
+    for (const a of rows[j]) for (const b of rows[j + 1]) if (a !== b) edges.push([a, b]);
+  return edges;
+}
+// The rows of the map overlay: for each level, the distinct files its hops point at, among
+// the ones the map draws (`drawn`). The overlay is file-level and drops a file that only
+// repeats the single file of the row before, so a fan whose siblings share the selector's
+// file collapses there; the Flow scene, which is hop-level, still shows it.
+function overlayRows(levels, drawn){
+  const rows = [];
+  for (const lv of levels){
+    const row = [];
+    for (const h of lv.hops){
+      if (!drawn(h.i) || row.includes(h.i)) continue;
+      if (rows.length && rows[rows.length-1].length === 1 && rows[rows.length-1][0] === h.i) continue;
+      row.push(h.i);
+    }
+    if (row.length) rows.push(row);
+  }
+  return rows;
+}
 // --- end fan-out grouping ---
 
 // The drawn label drops the role prefix that groupHops() already consumed; the
@@ -1664,13 +1675,10 @@ function renderFlow(){
                                                 : (totalW - span) / 2;
       return lv.hops.map((h, k) => ({h, lv, k, w, y, x: x0 + k * (w + GAP)}));
     });
-    // edges: cartesian product between consecutive levels (1xN, Nx1, 1x1)
-    for (let li = 0; li < boxes.length - 1; li++){
-      for (const a of boxes[li]) for (const b of boxes[li + 1]){
-        // a seam hop is entered through a dashed edge; fan edges stay solid
-        const dash = b.h.k === 'seam' ? ' stroke-dasharray="6 4"' : '';
-        s += `<path class="flowline" marker-end="url(#arr)"${dash} d="M${a.x+a.w/2},${a.y+H} C${a.x+a.w/2},${a.y+H+9} ${b.x+b.w/2},${b.y-9} ${b.x+b.w/2},${b.y}"/>`;
-      }
+    for (const [a, b] of rowEdges(boxes)){
+      // a seam hop is entered through a dashed edge; fan edges stay solid
+      const dash = b.h.k === 'seam' ? ' stroke-dasharray="6 4"' : '';
+      s += `<path class="flowline" marker-end="url(#arr)"${dash} d="M${a.x+a.w/2},${a.y+H} C${a.x+a.w/2},${a.y+H+9} ${b.x+b.w/2},${b.y-9} ${b.x+b.w/2},${b.y}"/>`;
     }
     for (const row of boxes) for (const b of row){
       const h = b.h, f = F[h.i];
@@ -2187,16 +2195,18 @@ function pickEntryPoint(j){
 }
 
 // ==================== stars panel (most central files) ====================
-// A file qualifies only when something points at it: at least one use-case, one inbound
-// import or one inbound call. Order: ucCount desc, impIn desc, callIn desc; the sort is
-// stable, so files equal on all three keep file order (the ranking is deterministic).
-// Muted categories (tests) stay out of the ranking; at most STAR_MAX rows.
+// `rows[i]` is [muted, use-cases, inbound imports, inbound calls] of file i. A file
+// qualifies only when something points at it: at least one of the three. Order: use-cases
+// desc, imports desc, calls desc; the sort is stable, so files equal on all three keep file
+// order (the ranking is deterministic). Muted categories (tests) stay out; at most `max`.
+function rankStars(rows, max){
+  return rows.map((_, i) => i)
+    .filter(i => !rows[i][0] && (rows[i][1] > 0 || rows[i][2] > 0 || rows[i][3] > 0))
+    .sort((a, b) => rows[b][1] - rows[a][1] || rows[b][2] - rows[a][2] || rows[b][3] - rows[a][3])
+    .slice(0, max);
+}
 const STAR_MAX = 20;
-const starRank = F.map((_,i)=>i)
-  .filter(i=> !isMutedCat(F[i].g))
-  .filter(i=> ucCount[i] > 0 || impIn[i] > 0 || callIn[i] > 0)
-  .sort((a,b)=> ucCount[b]-ucCount[a] || impIn[b]-impIn[a] || callIn[b]-callIn[a])
-  .slice(0, STAR_MAX);
+const starRank = rankStars(F.map((f, i) => [isMutedCat(f.g), ucCount[i], impIn[i], callIn[i]]), STAR_MAX);
 // rows whose base name repeats in the list show their parent folder (and, if that still
 // repeats, the full path), so two "models.py" are told apart; the title keeps the path
 const starLabel = (function(){
