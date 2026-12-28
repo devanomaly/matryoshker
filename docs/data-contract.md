@@ -862,6 +862,46 @@ shows in the panel with `Hops (0)`). The viewer derives `ucByFile` (reverse inde
 file → use-cases, the same join as the overlay, so both directions agree by
 construction) and the `ucCount` centrality.
 
+#### `ucs[].broken` — the citations that did not hold
+
+Present **only** when a citation of the use-case did not hold when the map was built: a
+registry whose citations all hold produces the bytes it always did. Each item is one
+citation, as the registry writes it:
+
+```
+"broken": [ { "k": "hop", "c": "src/api/old_views.py:BookViewSet.create — validates", "why": "no_file" },
+            { "k": "entry", "c": "http: POST /v1/books (src/api/views.py:BookView)", "why": "no_symbol" } ]
+```
+
+| Key | Type | Source |
+|---|---|---|
+| `k` | `hop` \| `entry` \| `frame` | which list of the use-case the citation is in |
+| `c` | string | the citation as written: the hop, the entry point, or the `hop` of the frame |
+| `why` | one of the codes below | why it did not hold |
+
+| Code | When |
+|---|---|
+| `no_citation` | the text cites no file (5.3, step 2) |
+| `leading_slash` | the path starts with `/` (5.3, step 3) |
+| `no_file` | no file of the map is at that path |
+| `ambiguous_file` | with `hop_path_prefixes`, the path is more than one file of the map (5.3) |
+| `no_symbol` | the file is Python, was parsed from `--repo`, and does not declare the name once the module has run (5.4) |
+| `ambiguous_symbol` | a bare name that is a method of several classes of that Python file (5.4) |
+
+The codes are `BROKEN_CODES` of `pipeline/usecases.py`. Items come in the order hops, entry
+points, frames, and within each the citations that did not resolve come before the ones
+whose symbol is missing. A citation that did not resolve is in `broken` and nowhere else. One
+whose symbol is missing is still a hop, an entry point or a frame of the map: its file is
+there to open. **Only what was proved is listed**: without `--repo`, in a file Python cannot
+parse, or in any other language, an undeclared symbol is the stderr line of 5.4 and nothing
+more. A frame dropped for its place in the stack (no `id`, a parent that is not there) is
+not a citation that broke, and is not listed.
+
+A use-case marked `outdated` has its `broken` list like any other: that is where the
+divergence it announces can be read. The list is derived from the code, like the `proof` of
+a frame, so `check.py --html` does not compare it (10.7). The viewer shows it in the
+use-case panel (13.5).
+
 #### `ucs[].frames` — the resolved call stack
 
 Present **only** when the registry entry declared `frames` (4.4) and at least one of
@@ -1476,6 +1516,16 @@ substituted by the viewer. Keys and texts:
 | `detail.local` | `· local` | `· local` |
 | `detail.hops` | `Hops ({n})` | `Hops ({n})` |
 | `detail.frames` | `Stack ({n})` | `Pilha ({n})` |
+| `detail.broken` | `Broken citations ({n})` | `Citações quebradas ({n})` |
+| `detail.broken.hop` | `hop` | `hop` |
+| `detail.broken.frame` | `frame` | `frame` |
+| `detail.broken.entry` | `entry point` | `ponto de entrada` |
+| `detail.broken.no_citation` | `no file is cited` | `nenhum arquivo é citado` |
+| `detail.broken.leading_slash` | `the path starts with "/"` | `o caminho começa com "/"` |
+| `detail.broken.no_file` | `the file is not on this map` | `o arquivo não está neste mapa` |
+| `detail.broken.ambiguous_file` | `the path is more than one file of this map` | `o caminho é mais de um arquivo deste mapa` |
+| `detail.broken.no_symbol` | `the file does not declare this name` | `o arquivo não declara esse nome` |
+| `detail.broken.ambiguous_symbol` | `several classes of the file have a method of this name` | `várias classes do arquivo têm um método com esse nome` |
 | `detail.rules` | `Rules involved` | `Regras envolvidas` |
 | `detail.entry_point` | `Entry point` | `Ponto de entrada` |
 | `export.title` | `Export statuses` | `Exportar status` |
@@ -1614,7 +1664,10 @@ source follows whatever is left.
 - The **detail panel** is unaffected: it lists the registry's own lines in JSON order,
   prefix visible, because that is what an author needs when correcting the file. With
   frames it adds a second, indented list under `detail.frames`, one row per frame with
-  its edge glyph and its `reg` text.
+  its edge glyph and its `reg` text. With `broken` (7.4) it adds a third under
+  `detail.broken`: each citation as the registry writes it, then what it is and why it did
+  not hold (`detail.broken.<k>`, `detail.broken.<why>`). Those rows are plain text and
+  open nothing: there is no file, or no symbol, to go to.
 - Clicking a node of the Flow scene (a level box or a stack row) opens that file's panel
   in place of the use-case's. While a use-case is active, the file panel opens with
   `detail.usecase` and a link carrying the use-case's name; one click repaints the
