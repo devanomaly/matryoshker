@@ -12,7 +12,9 @@ the caller can always turn it into a file index. A parser never sees or invents 
 indices. It may add `route` (when the label is more than the route), `via` (the class
 that really declares the symbol, when it is inherited), `via_path` (its file), `runs`
 (the (path, symbol) pairs an inherited symbol leads to in the project) and `routes`, a list
-of [place in the framework's order, address, verbs].
+of [place in the framework's order, address, verbs], with the pattern of the address as a
+fourth item when the address does not show all of it. Routes answered by code the map
+does not hold go to `record_outside_routes`, in the same form.
 
 Reference: docs/data-contract.md, section 6.
 """
@@ -42,9 +44,14 @@ def get_parser(name, label='--config'):
     return parser
 
 
+# Routes that code outside the map answers, since the last reset_parser_drops().
+_OUTSIDE = []
+
+
 def reset_parser_drops():
-    """Clear the parser drop log (called once before running the parsers)."""
+    """Clear the parser logs (called once before running the parsers)."""
     _DROPPED.clear()
+    _OUTSIDE.clear()
 
 
 def record_parser_drop(parser, source_file, reason, what):
@@ -56,6 +63,17 @@ def record_parser_drop(parser, source_file, reason, what):
 def parser_drops():
     """How many routes the parsers dropped since the last reset."""
     return len(_DROPPED)
+
+
+def record_outside_routes(routes):
+    """Remember routes, as `[place, address, verbs]` or with a pattern after them, that
+    take addresses in the framework's order and lead to no file of the map."""
+    _OUTSIDE.extend(routes)
+
+
+def outside_routes():
+    """The routes recorded since the last reset; the caller may renumber their places."""
+    return _OUTSIDE
 
 
 # Where a colliding entry point takes its label and its kind from: a hand-written

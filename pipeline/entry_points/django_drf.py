@@ -15,6 +15,10 @@ carries the prefix it is really served under.
 
 Routes come out in the order Django tries them. One whose address an earlier pattern
 always takes is left out, and so is one that nothing mounts; both are listed on stderr.
+A pattern answered outside the project (a framework view, an installed package) keeps its
+place in that order and goes to `outside_routes`, since it can take an address from a
+route of the map. A route whose address does not show all its pattern demands carries the
+pattern as well (`rx`).
 
 What is specific to the framework is the tables below and the names `path`, `include`,
 `register`, `as_view` and `action`, recognized through any alias; resolving a name to its
@@ -23,7 +27,7 @@ declaration is `pyindex.py`, which knows nothing about Django.
 Options (from the same config entry): `route_prefix` (default "", for a file whose mount
 point is not found) and `ignore_views` (default []).
 
-Reference: docs/data-contract.md, section 6.4.
+Reference: docs/data-contract.md, sections 6.4 and 6.5.
 """
 import ast
 import os
@@ -36,6 +40,8 @@ try:
 except ImportError:  # imported as part of the package
     from pipeline._common import norm_path, warn
     from pipeline.pyindex import FUNCTIONS, PyIndex, c3_merge, flat_body, is_none
+
+from . import portable
 
 NAME = 'django-drf'
 
@@ -55,9 +61,11 @@ HTTP_METHODS = ('get', 'post', 'put', 'patch', 'delete')
 
 # The classes a project builds its views on: {class: (bases, {method: what it calls on the
 # object})}, so that an inherited route leads to the hooks the project wrote and to no
-# other. Read off mixins.py, generics.py and viewsets.py of the REST framework 3.18 and
-# django/views/generic of Django 5.2; tests/test_truth_django.py compares it with the
-# installed sources. `super.x` is the next class that has x.
+# other. Read off views.py, mixins.py, generics.py and viewsets.py of the REST framework
+# 3.18 and django/views/generic of Django 5.2: every method a handler (`get`, `list`, ...)
+# can reach on the object is here, and what runs before the handler is not.
+# tests/test_truth_django.py asks the installed classes for the same. `super.x` is the next
+# class that has x.
 FRAMEWORK = {
     'CreateModelMixin': ((), {
         'create': ('get_serializer', 'perform_create', 'get_success_headers'),
@@ -71,10 +79,13 @@ FRAMEWORK = {
         'perform_update': (), 'partial_update': ('update',)}),
     'DestroyModelMixin': ((), {
         'destroy': ('get_object', 'perform_destroy'), 'perform_destroy': ()}),
-    'GenericAPIView': ((), {
-        'get_queryset': (), 'filter_queryset': (), 'paginate_queryset': (),
-        'get_paginated_response': (), 'get_serializer_class': (),
-        'get_serializer_context': (),
+    'APIView': ((), {
+        'check_object_permissions': ('get_permissions', 'permission_denied'),
+        'get_permissions': (), 'permission_denied': ()}),
+    'GenericAPIView': (('APIView',), {
+        'get_queryset': (), 'filter_queryset': (), 'paginator': (),
+        'paginate_queryset': ('paginator',), 'get_paginated_response': ('paginator',),
+        'get_serializer_class': (), 'get_serializer_context': (),
         'get_object': ('get_queryset', 'filter_queryset', 'check_object_permissions'),
         'get_serializer': ('get_serializer_class', 'get_serializer_context')}),
     'CreateAPIView': (('CreateModelMixin', 'GenericAPIView'), {'post': ('create',)}),
@@ -161,6 +172,18 @@ FRAMEWORK = {
 ROUTER_HOOKS = ('get_urls', 'urls', 'routes', 'get_routes', 'get_method_map', 'register')
 
 MAX_INCLUDES = 24
+
+# How a drop begins when the parser itself gave up on a piece of source.
+FAILED = 'the parser failed on it'
+
+# The object a project reads its settings from: what it holds is the project's own.
+SETTINGS = 'django.conf.settings'
+
+# Calls that give back the text they are given.
+TEXT_WRAPPERS = ('str', '_', 'gettext', 'gettext_lazy', 'gettext_noop')
+
+# What a statement may call on a url list: the ones that change it, the ones that do not.
+LIST_CHANGES = ('append', 'extend', 'insert', 'pop', 'remove', 'clear', 'reverse', 'sort')
 
 
 def framework_order(name):
@@ -358,17 +381,161 @@ def takes(have, want):
         return False
 
 
-class Mount(namedtuple('Mount', 'route shape maybe', defaults=('', '', False))):
-    """Where a pattern hangs: its address as shown, the same as matched, and whether some
-    condition decides if it is there at all."""
+# The parameters of a `path()` route, as Django itself finds them.
+PARAMETER = re.compile(r'<(?:(?P<converter>[^>:]+):)?(?P<parameter>[^>]+)>')
 
-    def then(self, route, shape):
+# What the format suffix of the REST framework adds to a pattern, and its `path()` converter.
+FORMAT_SUFFIX = r'\.(?P<format>[a-z0-9]+)/?$'
+FORMAT_CONVERTER = 'drf_format_suffix'
+
+# A pattern Django matches one piece at a time: what the piece must be (None when that has
+# no portable form), whether it can match in one way only, whether the address as shown
+# says as much.
+Piece = namedtuple('Piece', 'text settled plain', defaults=(None, False, False))
+UNKNOWN = Piece()
+ANYTHING = portable.ANYTHING
+
+
+def regex_piece(text, endpoint):
+    """How Django matches a `re_path` pattern.
+
+    It searches: a pattern with no `^` may start anywhere, and a view's pattern that does
+    not end in `$` takes any address that goes on after it.
+    """
+    whole = endpoint and text.endswith('$')
+    found = portable.rewrite(text, whole)
+    if found is None:
+        return UNKNOWN
+    start = '' if found.anchored or whole else ANYTHING + '*?'
+    end = ANYTHING + '*' if endpoint and not whole else ''
+    plain = not start and not end and found.text == portable.literal(clean_regex(text))
+    return Piece(start + found.text + end, found.settled and not start, plain)
+
+
+def path_piece(route, endpoint, converters):
+    """How Django matches a `path()` route; `converters` holds the patterns of the
+    project's own converters by name, None for one that is not known."""
+    parts, plain, last = ['^'], True, 0
+    for found in PARAMETER.finditer(route):
+        kind = found['converter'] or 'str'
+        pattern = CONVERTERS.get(kind) or converters.get(kind)
+        if pattern is None:
+            return UNKNOWN
+        # `<path:...>` is read as it is written only where nothing is tried after it
+        plain = plain and kind in CONVERTERS and (kind != 'path' or endpoint)
+        parts += [re.escape(route[last:found.start()]), f'(?:{pattern})']
+        last = found.end()
+    parts.append(re.escape(route[last:]) + ('$' if endpoint else ''))
+    found = portable.rewrite(''.join(parts), endpoint)
+    return UNKNOWN if found is None else Piece(found.text, found.settled, plain)
+
+
+class Mount(namedtuple('Mount', 'route shape maybe rx groups plain loose suffix',
+                       defaults=('', '', False, '', 0, True, False, False))):
+    """Where a pattern hangs.
+
+    `route` is its address as shown and `shape` the same as `covers` compares it. `maybe`:
+    some condition decides if it is there at all. `rx` is the pattern an address must match
+    to get this far, None when it has no portable form, with `groups` groups in it; `plain`
+    says that `route` alone tells as much. `loose`: its place among the other patterns, or
+    what it takes, is not known. `suffix`: the REST framework adds a format suffix here.
+    """
+
+    def shown(self, route, shape):
         return self._replace(route=self.route + route, shape=self.shape + shape)
+
+    def then(self, route, shape, piece):
+        """What a prefix leads to. Django matches the prefix once and for all before it
+        tries what hangs under it, so a prefix that could match in two ways is pinned."""
+        rx, groups = None, self.groups
+        if self.rx is not None and piece.text is not None:
+            groups += not piece.settled
+            rx = self.rx + (piece.text if piece.settled else portable.once(piece.text, groups))
+        return self._replace(route=self.route + route, shape=self.shape + shape, rx=rx,
+                             groups=groups, plain=self.plain and piece.plain and piece.settled)
+
+    def ends(self, piece, other=None):
+        """The mount of a view: nothing is tried after its pattern. `other` is a second
+        pattern the same view answers at, right after the first."""
+        rx = None
+        if self.rx is not None and piece.text is not None and (other is None or other.text
+                                                               is not None):
+            rx = self.rx + (piece.text if other is None else f'(?:{piece.text}|{other.text})')
+        return self._replace(rx=rx, plain=self.plain and piece.plain and other is None)
+
+    def unsure(self):
+        """The same place under a prefix the source does not show."""
+        return self._replace(rx=None, plain=False)
+
+    def item(self, place, verbs):
+        """`[place, address, verbs]`, and the pattern when the address is not all of it:
+        '' when there is no telling whether this is what answers."""
+        route = '/' + self.route.lstrip('/')
+        if self.loose or self.rx is None:
+            return [place, route, list(verbs), '']
+        return [place, route, list(verbs)] + ([] if self.plain else [self.rx])
 
 
 # One route on its way out: the url modules it came through, the entry, which url
 # configuration and which view of it, which of its patterns, where it hangs, its verbs.
 Found = namedtuple('Found', 'chain entry tree view pattern mount methods')
+
+# How a router ends its addresses, the prefix a viewset is registered at (None when the
+# source does not give all of it), and whether its patterns are regular expressions.
+Routed = namedtuple('Routed', 'end prefix regex')
+SIMPLE_ROUTER = 'rest_framework.routers.SimpleRouter'
+DRF_ROUTERS = {SIMPLE_ROUTER, 'rest_framework.routers.DefaultRouter'}
+
+# Stand-ins for what a router's `get_urls` returns besides patterns: the routes of the
+# viewsets registered on it, and the index view of a `DefaultRouter`.
+STANDARD, ROOT = 'standard routes', 'root view'
+
+# One member of a url list: the expression, the loop names around it, whether a condition
+# decides if it is there, whether it is exactly one element, whether its place is unknown.
+Part = namedtuple('Part', 'node env maybe one loose', defaults=(False, True, False))
+# In the names of a Part: (list, its members) as they stood where the part was written.
+# `urlpatterns = [path('v2/', include(urlpatterns))] + urlpatterns` includes the old list.
+HELD = '='
+
+
+def held(env, node):
+    """The members the list of a part had where the part was written, when `node` names
+    that list; else None."""
+    name, parts = env.get(HELD, (None, None))
+    return parts if isinstance(node, ast.Name) and node.id == name else None
+
+
+class Unread(Exception):
+    """A piece of source that makes routes in a way this parser does not follow."""
+
+    def __init__(self, node, why):
+        super().__init__(why)
+        self.line, self.why = getattr(node, 'lineno', 0), why
+
+
+def position(parts, index):
+    """Where `list.insert(index, ...)` puts an element among `parts`, or None when the
+    source does not say: the count runs over a part of unknown length."""
+    def sure(some):
+        return all(part.one and not part.maybe for part in some)
+
+    if index >= 0:
+        if len(parts) >= index and sure(parts[:index]):
+            return index
+        return len(parts) if sure(parts) else None
+    if len(parts) >= -index and sure(parts[index:]):
+        return len(parts) + index
+    return 0 if sure(parts) else None
+
+
+def integer(node):
+    """The value of a literal integer, negative ones included, else None."""
+    if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.USub):
+        inner = integer(node.operand)
+        return None if inner is None else -inner
+    if isinstance(node, ast.Constant) and type(node.value) is int:
+        return node.value
+    return None
 
 
 class Urls:
@@ -379,10 +546,15 @@ class Urls:
         self.ignore_views = ignore_views
         self.entries, self.external = [], []
         self.unread = []                      # (what, why): mapped, but not completely read
+        self.unplaced = {}                    # (module, line) -> why a place is not known
         self.reached = {}                     # url module -> modules it was included from
         self.visited = set()                  # id() of every path()/register() call used
         self.tree = self.mounts = 0           # which url configuration, which view of it
-        self._routers = {}
+        self.vague = 0                        # texts read so far that were not all literal
+        self._converters = None
+        self.hidden = {}                      # router variable -> loops that hide registrations
+        self._open = []                       # the lists and routers being read, outermost first
+        self.roots = ()                       # the url modules a settings module names
         self.registrations = self._registrations()
 
     # ------------------------------------------------------------ names and constants
@@ -414,6 +586,13 @@ class Urls:
                     and entity.path in self.index.modules:
                 path = entity.path
                 held = self.index.modules[path].flow.at_end(entity.rest[0])
+            elif entity is not None and entity.kind == 'external' \
+                    and entity.name == f'{SETTINGS}.{node.attr}':
+                homes = [p for p, m in self.index.modules.items()
+                         if 'ROOT_URLCONF' in m.values and node.attr in m.values]
+                if len(homes) == 1:             # settings.API_URLS, said by the one settings
+                    path = homes[0]
+                    held = self.index.modules[path].flow.at_end(node.attr)
         if not held or len(held) != 1:
             return path, node
         binding = next(iter(held))
@@ -458,11 +637,18 @@ class Urls:
 
     # ------------------------------------------------------------ statements
 
-    def _statements(self, body, env):
-        """(statement, names bound by the loops around it) at module level."""
+    def _statements(self, body, env, unrolled=None):
+        """(statement, names bound by the loops around it) at module level.
+
+        A loop over something the source does not list has no statements to give; it is
+        added to `unrolled` so that the caller can say what was lost with it.
+        """
         for stmt in flat_body(body):
             if isinstance(stmt, ast.For):
-                for item in self._literal_items(stmt.iter, env):
+                items = self._literal_items(stmt.iter, env)
+                if items is None and unrolled is not None:
+                    unrolled.append(stmt)
+                for item in items or ():
                     bound = dict(env)
                     pairs = zip(stmt.target.elts, getattr(item, 'elts', [])) \
                         if isinstance(stmt.target, (ast.Tuple, ast.List)) \
@@ -470,28 +656,35 @@ class Urls:
                     for target, value in pairs:
                         if isinstance(target, ast.Name):
                             bound[target.id] = value
-                    yield from self._statements(stmt.body, bound)
+                    yield from self._statements(stmt.body, bound, unrolled)
             else:
                 yield stmt, env
 
     @staticmethod
     def _literal_items(node, env):
-        module = env['']
-        if isinstance(node, ast.Name):
-            values = module.values.get(node.id, [])
+        """What a loop goes over when the source lists it, else None."""
+        module = env.get('')
+        if isinstance(node, ast.Name) and node.id in env:
+            node = env[node.id]
+        elif isinstance(node, ast.Name):
+            values = module.values.get(node.id, []) if module else []
             node = values[-1] if values else None
-        if isinstance(node, ast.Dict):
-            return []
         if isinstance(node, ast.Call) and callee(node) == 'items' \
-                and isinstance(node.func, ast.Attribute):
+                and isinstance(node.func, ast.Attribute) and not node.args:
             held = node.func.value
             if isinstance(held, ast.Name):
-                values = module.values.get(held.id, [])
+                values = module.values.get(held.id, []) if module else []
                 held = values[-1] if values else None
-            if isinstance(held, ast.Dict):
+            if isinstance(held, ast.Dict) and None not in held.keys:
                 return [ast.Tuple(elts=[k, v], ctx=ast.Load())
-                        for k, v in zip(held.keys, held.values) if k is not None]
-        return list(getattr(node, 'elts', []))
+                        for k, v in zip(held.keys, held.values)]
+            return None
+        if isinstance(node, ast.Dict):
+            return None if None in node.keys else list(node.keys)
+        if isinstance(node, (ast.List, ast.Tuple, ast.Set)) \
+                and not any(isinstance(e, ast.Starred) for e in node.elts):
+            return list(node.elts)
+        return None
 
     def _variable(self, path, node, depth=0):
         """(module, name) of a module-level variable an expression names, or None."""
@@ -517,7 +710,8 @@ class Urls:
         """{router variable: [(module, call, env)]} over the whole project."""
         found = {}
         for path, module in self.index.modules.items():
-            for stmt, env in self._statements(module.tree.body, {'': module}):
+            unrolled = []
+            for stmt, env in self._statements(module.tree.body, {'': module}, unrolled):
                 call = getattr(stmt, 'value', None)
                 if not (isinstance(stmt, ast.Expr) and isinstance(call, ast.Call)
                         and isinstance(call.func, ast.Attribute)):
@@ -531,6 +725,13 @@ class Urls:
                 router = self._variable(path, target)
                 if router is not None:
                     found.setdefault(router, []).append((path, call, env))
+            for loop in unrolled:
+                for call in ast.walk(loop):
+                    if isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute) \
+                            and call.func.attr == 'register':
+                        router = self._variable(path, call.func.value)
+                        if router is not None:
+                            self.hidden.setdefault(router, {})[path, loop.lineno] = None
         return found
 
     # ------------------------------------------------------------ text
@@ -547,12 +748,62 @@ class Urls:
         if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
             return self._text(path, node.left, env) + self._text(path, node.right, env)
         if isinstance(node, ast.Call) and node.args:        # _("books/"), str(...)
+            self.vague += callee(node) not in TEXT_WRAPPERS
             return self._text(path, node.args[0], env)
         if node is not None:
             where, value = self._constant(path, node)
             if value is not node and isinstance(value, (ast.Constant, ast.JoinedStr, ast.BinOp)):
                 return self._text(where, value, {'': None})
+        self.vague += 1
         return '{' + (callee(node) if node is not None else '') + '}'
+
+    def _exact(self, path, node, env):
+        """(the text of a route expression, whether the source gives all of it)."""
+        before = self.vague
+        text = self._text(path, node, env)
+        return text, self.vague == before and node is not None
+
+    def _piece(self, path, node, env, regex, endpoint):
+        """(the route as shown, its shape, its Piece) of the first argument of a pattern."""
+        text, exact = self._exact(path, node, env)
+        if regex:
+            return clean_regex(text), regex_shape(text), \
+                regex_piece(text, endpoint) if exact else UNKNOWN
+        return text, path_shape(text), \
+            path_piece(text, endpoint, self.converters()) if exact else UNKNOWN
+
+    def converters(self):
+        """{name: pattern} of the converters the project registers for `path()` routes.
+
+        The pattern is None when it is not a literal `regex` of a class of the project,
+        when two registrations disagree, or when `to_python` may refuse a value.
+        """
+        if self._converters is not None:
+            return self._converters
+        self._converters = found = {}
+        for path, module in self.index.modules.items():
+            known = {alias for alias, (_, name) in module.imports.items()
+                     if name == 'register_converter'} | {'register_converter'}
+            for call in ast.walk(module.tree):
+                if not (isinstance(call, ast.Call) and callee(call) in known
+                        and len(call.args) == 2
+                        and self.called(path, call) == 'register_converter'):
+                    continue
+                name, exact = self._exact(path, call.args[1], {'': module})
+                entity = self.index.resolve_expr(path, call.args[0])
+                pattern = None
+                if exact and entity is not None and entity.kind == 'class' and not entity.rest:
+                    owner, values = self.index.class_values(entity.path, entity.name, 'regex')
+                    value = self._constant(owner[0], values[-1])[1] if values else None
+                    reader = self.index.find_method(entity.path, entity.name, 'to_python')
+                    refuses = reader is not None and any(
+                        isinstance(n, ast.Raise) for n in ast.walk(
+                            self.index.class_info(*reader).methods['to_python']))
+                    if isinstance(value, ast.Constant) and isinstance(value.value, str) \
+                            and len(values) == 1 and not refuses:
+                        pattern = value.value
+                found[name] = pattern if found.get(name, pattern) == pattern else None
+        return found
 
     # ------------------------------------------------------------ url patterns
 
@@ -562,19 +813,66 @@ class Urls:
         if module is None or path in chain or len(chain) > MAX_INCLUDES:
             return
         self.reached.setdefault(path, set()).update(chain)
-        self._list_variable(path, 'urlpatterns', mount, chain + (path,))
+        held = self._urlpatterns(path)
+        if held is not None:
+            self._list_variable(*held, mount, chain + (path,))
+        elif chain or path in self.roots:       # Django would not start without them
+            self._lost(path, f'{path}: urlpatterns', mount, chain + (path,),
+                       'a url module whose urlpatterns the source does not show')
+
+    def _urlpatterns(self, path, depth=0):
+        """(module, name) of the list a url module calls `urlpatterns`, wherever it is made."""
+        held = self._variable(path, ast.Name(id='urlpatterns', ctx=ast.Load()))
+        module = self.index.modules.get(path)
+        for text in (module.stars if module and held is None and depth < 10 else ()):
+            source = self.index.find_module(text, path)     # from .routes import *
+            held = held or (self._urlpatterns(source, depth + 1) if source else None)
+        return held
 
     def _list_variable(self, path, name, mount, chain):
         """Everything a module-level list holds, in its order, at the end of the module."""
-        for node, env, maybe in self._list_parts(path, name):
-            self.patterns(path, node, mount._replace(maybe=mount.maybe or maybe), chain, env)
+        self._open.append((path, name))
+        try:
+            for part in self._list_parts(path, name):
+                self._part(path, part, mount, chain)
+        finally:
+            self._open.pop()
+
+    def _part(self, path, part, mount, chain):
+        """One member of a url list. Whatever goes wrong while reading it loses that member
+        and no other, and is said: no source may stop the build."""
+        mount = mount._replace(maybe=mount.maybe or part.maybe, loose=mount.loose or part.loose)
+        self._safely(path, part.node, mount, chain,
+                     lambda: self.patterns(path, part.node, mount, chain, part.env))
+
+    def _safely(self, path, node, mount, chain, step):
+        try:
+            if step() is False:
+                self._lost(path, node, mount, chain, 'part of a url list is not read')
+        except Unread as unread:
+            self._lost(path, node, mount, chain, f'{unread.why} (line {unread.line})')
+        except Exception as error:      # noqa: BLE001 - reported, and counted as a drop
+            self._lost(path, node, mount, chain,
+                       f'{FAILED} ({type(error).__name__}: {error})')
+
+    def _lost(self, path, node, mount, chain, reason):
+        """Report an expression that mounts something this parser could not follow. It may
+        still answer addresses under its mount, so it keeps its place as an unknown."""
+        text = ast.unparse(node) if isinstance(node, ast.AST) else str(node)
+        text = text if len(text) <= 60 else text[:57] + '...'
+        self.drop(path, reason, f'/{mount.route.lstrip("/")} line {getattr(node, "lineno", 0)}: '
+                                f'{text}')
+        self._subtree(chain, mount, None)
 
     def _list_parts(self, path, name):
-        """[(expression, loop names, conditional?)] put into a list variable.
+        """The Parts put into a list variable, in the order the list ends up with.
 
-        Follows `=`, `+=`, `.append`, `.extend`, `.insert` and a value built from the list
-        itself (`urlpatterns = [...] + urlpatterns`). A plain assignment starts it again,
-        unless it sits under a condition, where the other branch may be the one that runs.
+        Follows `=`, `+=`, `.append`, `.extend`, `.insert`, `.pop`, `.clear`, `.reverse`,
+        `del` and assignment to an index or a slice, with the meaning Python gives them, and
+        a value built from the list itself (`urlpatterns = [...] + urlpatterns`). A plain
+        assignment starts it again, unless it sits under a condition, where the other branch
+        may be the one that runs. An index the source does not give, or one counted over a
+        part of unknown length, leaves the place of what it touches unknown.
         """
         module = self.index.modules[path]
         always = {id(stmt) for stmt in module.tree.body}
@@ -585,81 +883,219 @@ class Urls:
                 return list(parts)
             if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
                 return expand(node.left, env, maybe) + expand(node.right, env, maybe)
-            if isinstance(node, ast.Call) and any(
-                    isinstance(arg, ast.Name) and arg.id == name for arg in node.args):
-                return [part for arg in node.args for part in expand(arg, env, maybe)]
-            if isinstance(node, (ast.List, ast.Tuple)) and any(
-                    isinstance(e, ast.Starred) for e in node.elts):
-                return [part for e in node.elts for part in expand(
-                    e.value if isinstance(e, ast.Starred) else e, env, maybe)]
-            return [(node, env, maybe)]
+            if isinstance(node, (ast.List, ast.Tuple)):
+                return [part for e in node.elts for part in (
+                    expand(e.value, env, maybe) if isinstance(e, ast.Starred)
+                    else [Part(e, env, maybe)])]
+            return [Part(node, env, maybe, one=False)]
 
-        for stmt, env in self._statements(module.tree.body, {'': module}):
+        def adrift(stmt, why, some=None):
+            """The place of `some` parts, or of them all, is not known from here on."""
+            self.unplaced[path, stmt.lineno] = why
+            return [part._replace(loose=True) for part in (parts if some is None else some)]
+
+        def spot(node):
+            """The place an index expression names, None when the source does not say."""
+            index = integer(self._constant(path, node)[1])
+            return None if index is None else position(parts, index)
+
+        def bounds(node):
+            """(start, end) of what `list[node]` names among the parts, or None."""
+            if not isinstance(node, ast.Slice):
+                index = integer(self._constant(path, node)[1])
+                at = None if index is None else position(parts, index)
+                # an element that is there: the count stops short of the end
+                if at is None or at >= len(parts) or index < -len(parts) \
+                        or not parts[at].one or parts[at].maybe:
+                    return None
+                return at, at + 1
+            if node.step is not None:
+                return None
+            start = 0 if node.lower is None else spot(node.lower)
+            end = len(parts) if node.upper is None else spot(node.upper)
+            return None if start is None or end is None else (start, max(start, end))
+
+        unrolled = []
+        for stmt, env in self._statements(module.tree.body, {'': module}, unrolled):
             maybe = id(stmt) not in always and len(env) == 1
             if isinstance(stmt, (ast.Assign, ast.AnnAssign, ast.AugAssign)):
                 targets = stmt.targets if isinstance(stmt, ast.Assign) else [stmt.target]
-                if stmt.value is None or not any(
-                        isinstance(t, ast.Name) and t.id == name for t in targets):
+                if stmt.value is None:
                     continue
-                new = expand(stmt.value, env, maybe)
-                again = isinstance(stmt, ast.AugAssign) or maybe and not all(
-                    part in new for part in parts)
-                parts = parts + new if again else new
+                if any(isinstance(t, ast.Name) and t.id == name for t in targets):
+                    new = expand(stmt.value, env, maybe)
+                    if not isinstance(stmt, ast.AugAssign):     # a new list: the old one stays
+                        was = (name, tuple(parts))
+                        new = [part if HELD in part.env or part in parts or not any(
+                            isinstance(n, ast.Name) and n.id == name for n in ast.walk(part.node))
+                            else part._replace(env={**part.env, HELD: was}) for part in new]
+                    again = isinstance(stmt, ast.AugAssign) or maybe and not all(
+                        part in new for part in parts)
+                    parts = parts + new if again else new
+                for target in targets:
+                    if isinstance(target, ast.Subscript) and isinstance(target.value, ast.Name) \
+                            and target.value.id == name:
+                        new = expand(stmt.value, env, maybe) if isinstance(
+                            target.slice, ast.Slice) else [Part(stmt.value, env, maybe)]
+                        found = bounds(target.slice)
+                        if isinstance(stmt, ast.AugAssign) or found is None \
+                                or maybe and found[0] != found[1]:
+                            parts = adrift(stmt, 'an assignment to a place the source does not '
+                                                 'say', parts + new)
+                        else:
+                            parts[found[0]:found[1]] = new
+            elif isinstance(stmt, ast.Delete):
+                for target in stmt.targets:
+                    if isinstance(target, ast.Subscript) and isinstance(target.value, ast.Name) \
+                            and target.value.id == name:
+                        found = bounds(target.slice)
+                        if found is None or maybe:
+                            parts = adrift(stmt, '`del` of a place the source does not say')
+                        else:
+                            del parts[found[0]:found[1]]
             elif isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Call):
                 call, func = stmt.value, stmt.value.func
                 if not (isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name)
-                        and func.value.id == name):
+                        and func.value.id == name and func.attr in LIST_CHANGES):
                     continue
-                if func.attr in ('append', 'extend') and call.args:
-                    parts = parts + expand(call.args[0], env, maybe)
-                elif func.attr == 'insert' and len(call.args) == 2:
-                    new = expand(call.args[1], env, maybe)
-                    first = isinstance(call.args[0], ast.Constant) and call.args[0].value == 0
-                    parts = new + parts if first else parts + new
+                args = call.args
+                if func.attr == 'append' and len(args) == 1:
+                    parts = parts + [Part(args[0], env, maybe)]
+                elif func.attr == 'extend' and len(args) == 1:
+                    parts = parts + expand(args[0], env, maybe)
+                elif func.attr == 'insert' and len(args) == 2:
+                    at, new = spot(args[0]), [Part(args[1], env, maybe)]
+                    if at is None:              # tried first: it may be what answers
+                        parts = adrift(stmt, '`insert` at a place the source does not say',
+                                       new) + parts
+                    else:
+                        parts = parts[:at] + new + parts[at:]
+                elif func.attr == 'clear' and not maybe:
+                    parts = []
+                elif func.attr == 'reverse' and not maybe \
+                        and all(part.one and not part.maybe for part in parts):
+                    parts = parts[::-1]
+                elif func.attr == 'pop' and not maybe and not call.keywords and len(args) < 2 \
+                        and bounds(args[0] if args else ast.Constant(value=-1)) is not None:
+                    at = bounds(args[0] if args else ast.Constant(value=-1))[0]
+                    parts = parts[:at] + parts[at + 1:]
+                else:
+                    parts = adrift(stmt, f'`{func.attr}` changes the list in a way that is not '
+                                         'followed')
+        for loop in unrolled:
+            if any(isinstance(n, ast.Name) and n.id == name for n in ast.walk(loop)):
+                self.drop(path, 'a loop over something the source does not list',
+                          f'line {loop.lineno}: what it adds to {name}')
         return parts
 
     def patterns(self, path, node, mount, chain, env):
-        """The url patterns an expression evaluates to."""
+        """The url patterns an expression evaluates to. False when it is an expression this
+        parser has no reading for: the caller says so."""
         if isinstance(node, (ast.List, ast.Tuple)):
             for item in node.elts:
-                self.patterns(path, item, mount, chain, env)
+                self._part(path, Part(item, env), mount, chain)
         elif isinstance(node, ast.Starred):
-            self.patterns(path, node.value, mount, chain, env)
-        elif isinstance(node, ast.BinOp):
-            self.patterns(path, node.left, mount, chain, env)
-            self.patterns(path, node.right, mount, chain, env)
+            return self.patterns(path, node.value, mount, chain, env)
+        elif isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+            for side in (node.left, node.right):
+                self._part(path, Part(side, env), mount, chain)
         elif isinstance(node, ast.IfExp):
-            either = mount._replace(maybe=True)
-            self.patterns(path, node.body, either, chain, env)
-            self.patterns(path, node.orelse, either, chain, env)
-        elif isinstance(node, ast.ListComp) and len(node.generators) == 1:
+            for side in (node.body, node.orelse):
+                self._part(path, Part(side, env, True), mount, chain)
+        elif isinstance(node, ast.ListComp) and len(node.generators) == 1 \
+                and not node.generators[0].ifs:
             generator = node.generators[0]
             loop = ast.For(target=generator.target, iter=generator.iter,
                            body=[ast.Expr(value=node.elt)], orelse=[])
-            for stmt, bound in self._statements([loop], env):
-                self.patterns(path, stmt.value, mount, chain, bound)
+            unrolled = []
+            for stmt, bound in self._statements([loop], env, unrolled):
+                self._part(path, Part(stmt.value, bound), mount, chain)
+            return not unrolled
+        elif held(env, node) is not None:
+            for part in held(env, node):
+                self._part(path, part, mount, chain)
         elif isinstance(node, ast.Name) and node.id in env:
-            self.patterns(path, env[node.id], mount, chain, {'': env['']})
+            return self.patterns(path, env[node.id], mount, chain, {'': env['']})
         elif isinstance(node, ast.Attribute) and node.attr in ('urls', 'registry'):
             router = self._variable(path, node.value)
+            if router in self._open:
+                raise Unread(node, 'a router whose urls hold themselves')
             if router is not None:
                 self.router(router, mount, chain)
             else:
-                self._outside(path, node, mount)
+                self._outside(path, node, mount, chain)
         elif isinstance(node, (ast.Name, ast.Attribute)):
             variable = self._variable(path, node)
+            if variable is not None and variable in self._open:
+                raise Unread(node, 'a list that holds itself')
             if variable is not None and len(chain) <= MAX_INCLUDES:
                 self._list_variable(*variable, mount, chain + (variable[0],))
+            else:
+                entity = self.index.resolve_expr(path, node)
+                if entity is None or entity.kind != 'external' or variable is not None \
+                        or entity.name.startswith(SETTINGS + '.'):
+                    return False
+                self._subtree(chain, mount, entity.name)
         elif isinstance(node, ast.Call):
             name = self.called(path, node)
             if name in ('path', 're_path', 'url'):
                 self._pattern(path, node, mount, chain, env, regex=name != 'path')
             elif name == 'include':
                 self._include(path, node, mount, chain, env)
-            else:                             # format_suffix_patterns([...]), i18n_patterns(...)
-                for arg in node.args:
-                    if not isinstance(arg, ast.Constant):
-                        self.patterns(path, arg, mount, chain, env)
+            else:
+                return self._made(path, node, name, mount, chain, env)
+        else:
+            return False
+        return True
+
+    def _made(self, path, call, name, mount, chain, env, named=False):
+        """The patterns a call other than `path` and `include` gives; False when unread.
+        `named`: what it gives is included, so it may as well be the name of a module of
+        the project, and a call into a library is not taken for patterns of the library."""
+        entity = self.index.resolve_expr(path, call.func)
+        inside = [arg for arg in call.args if isinstance(
+            arg, (ast.List, ast.Tuple, ast.Starred, ast.Name, ast.BinOp, ast.Call, ast.ListComp))]
+        if entity is not None and entity.kind == 'function' and not entity.rest:
+            if len(chain) > MAX_INCLUDES:
+                raise Unread(call, 'a function that leads back to itself')
+            try:
+                made = self._returned(entity.path, self.index.function_node(entity))
+            except Unread:
+                if not inside:
+                    raise
+                made = None                     # it is given patterns: they are read below
+            if made is not None:
+                for node, names, _ in made:
+                    self._part(entity.path, Part(node, names), mount, chain + (entity.path,))
+                return True
+        elif entity is not None and entity.kind != 'external':
+            return False
+        # format_suffix_patterns([...]), i18n_patterns(...), a decorator of a library or of the
+        # project: the patterns it is given are the project's. Only the first adds nothing in
+        # front, so the others leave the address unsure.
+        if name == 'format_suffix_patterns' and len(call.args) == 1 and not call.keywords:
+            under = mount._replace(suffix=True)
+        else:
+            under = mount.unsure()
+        before, drop, held = len(self.entries), self.drop, []
+        self.drop = lambda *said: held.append(said)
+        try:
+            for arg in inside:
+                try:
+                    self.patterns(path, arg, under, chain, env)
+                except Unread:
+                    pass
+        finally:
+            self.drop = drop
+        if any(found.entry.get('outside') is None for found in self.entries[before:]):
+            for said in held:
+                drop(*said)
+            return True
+        del self.entries[before:]               # static(...): the patterns are the library's
+        if entity is None or entity.kind != 'external' or named:
+            return False
+        self._subtree(chain, mount, entity.name)
+        return True
 
     def _unmounted(self, path):
         """(call, loop names, is it a router's) of the routes of a module nothing used."""
@@ -682,10 +1118,10 @@ class Urls:
         """The routes of a module whose mount the project does not show, at `mount`."""
         for call, env, routed in self._unmounted(path):
             if routed:
-                self._registered(path, call, mount, (path,), env)
+                self._safely(path, call, mount, (path,), lambda: self._registered(
+                    path, call, mount, (path,), env, self._router_shape(path, call.func.value)))
             else:
-                self._pattern(path, call, mount, (path,), env,
-                              self.called(path, call) != 'path')
+                self._part(path, Part(call, env), mount, (path,))
 
     def unmounted(self, path):
         """The addresses of the routes of a module that nothing mounts, for a message."""
@@ -694,41 +1130,102 @@ class Urls:
 
     def _pattern(self, path, call, mount, chain, env, regex):
         self.visited.add(id(call))
-        text = self._text(path, argument(call, 0, 'route', 'regex'), env)
         view = argument(call, 1, 'view')
-        route = mount.then(
-            clean_regex(text) if regex else text,
-            regex_shape(text) if regex else path_shape(text))
-        if isinstance(view, ast.Call) and self.called(path, view) == 'include':
-            self._include(path, view, route, chain, env)
-        elif isinstance(view, ast.Attribute) and view.attr == 'urls':
-            self.patterns(path, view, route, chain, env)
-        elif isinstance(view, (ast.Tuple, ast.List)):         # an (patterns, app_name) pair
-            self.patterns(path, view.elts[0] if view.elts else None, route, chain, env)
-        elif view is not None:
-            self._view(path, view, route if regex else route.then('', '$'), chain, env)
+        included = isinstance(view, ast.Call) and self.called(path, view) == 'include' \
+            or isinstance(view, ast.Attribute) and view.attr == 'urls' \
+            or isinstance(view, (ast.Tuple, ast.List))
+        shown, shape, piece = self._piece(path, argument(call, 0, 'route', 'regex'), env, regex,
+                                          not included)
+        if not included:
+            if view is None:
+                raise Unread(call, 'a pattern with no view')
+            other = None
+            if mount.suffix:                    # the same view, with `.json` after the address
+                text = self._text(path, argument(call, 0, 'route', 'regex'), env)
+                trimmed = text.rstrip('$').rstrip('/')
+                other = regex_piece(trimmed + FORMAT_SUFFIX, True) if regex else path_piece(
+                    f'{trimmed}<{FORMAT_CONVERTER}:format>', True,
+                    dict(self.converters(), **{FORMAT_CONVERTER: r'\.[a-z0-9]+/?'}))
+            route = mount.shown(shown, shape if regex else shape + '$').ends(piece, other)
+            self._view(path, view, route, chain, env)
+            return
+        route = mount.then(shown, shape, piece)
+        if isinstance(view, ast.Call):
+            self._safely(path, view, route, chain,
+                         lambda: self._include(path, view, route, chain, env))
+        elif isinstance(view, ast.Attribute):
+            self._part(path, Part(view, env), route, chain)
+        else:                                               # an (patterns, app_name) pair
+            self._part(path, Part(view.elts[0] if view.elts else view, env, one=False), route,
+                       chain)
 
     def _include(self, path, call, prefix, chain, env):
+        """What `include(...)` leads to: a module by name or by itself, a list, a router.
+        One that cannot be followed is reported, and counts as dropped."""
         target = argument(call, 0, 'arg')
-        if isinstance(target, ast.Tuple) and target.elts:     # include((patterns, 'app'))
-            target = target.elts[0]
-        if isinstance(target, ast.Constant) and isinstance(target.value, str):
-            found = self.index.find_module(target.value, path)
-            if found is None:
-                self.external.append((prefix.route, target.value))
-            else:
-                self.module(found, prefix, chain)
+        if target is None:
+            raise Unread(call, 'an include of nothing')
+        if held(env, target) is not None:
+            for part in held(env, target):
+                self._part(path, part, prefix, chain)
             return
-        entity = self.index.resolve_expr(path, target) if target is not None else None
-        if entity is not None and entity.kind == 'module' and not entity.rest:
+        if isinstance(target, ast.Name) and target.id in env:
+            target = env[target.id]
+        named = path, target
+        where, value = self._constant(*named)
+        if isinstance(value, (ast.Tuple, ast.List)) and value.elts \
+                and len(value.elts) == 2 and not isinstance(value.elts[0], ast.Call):
+            named = where, value.elts[0]                            # (patterns, 'app')
+            where, value = self._constant(*named)
+        if isinstance(value, (ast.JoinedStr, ast.BinOp)) or isinstance(value, ast.Constant) \
+                and isinstance(value.value, str):
+            text, exact = self._exact(where, value, env if where == path else {'': None})
+            if exact:
+                found = self.index.find_module(text, path)
+                if found is None:
+                    self._subtree(chain, prefix, text)
+                elif found not in self.index.modules or found in chain \
+                        or len(chain) > MAX_INCLUDES:
+                    raise Unread(call, f'an include of {text}, which is not followed')
+                else:
+                    self.module(found, prefix, chain)
+                return
+            raise Unread(call, 'an include of a name the source does not give')
+        entity = self.index.resolve_expr(where, value)
+        if entity is not None and entity.kind == 'module' and not entity.rest \
+                and entity.path in self.index.modules:
+            if entity.path in chain or len(chain) > MAX_INCLUDES:
+                raise Unread(call, f'an include of {entity.path}, which is not followed')
             self.module(entity.path, prefix, chain)
-        elif target is not None:
-            self.patterns(path, target, prefix, chain, env)
+            return
+        variable = self._variable(*named)
+        if variable is not None and [p.node for p in self._list_parts(*variable)] != [value]:
+            where, value = named                # a list by its name: as the module leaves it
+        names = env if where == path else {'': self.index.modules.get(where)}
+        made = self.called(where, value) if isinstance(value, ast.Call) else None
+        if made is not None and made not in ('path', 're_path', 'url', 'include'):
+            read = self._made(where, value, made, prefix, chain, names, named=True)
+        else:
+            read = self.patterns(where, value, prefix, chain, names)
+        if not read:
+            raise Unread(call, 'an include that cannot be followed')
 
-    def _outside(self, path, node, prefix):
+    def _outside(self, path, node, prefix, chain):
         entity = self.index.resolve_expr(path, node)
-        self.external.append((prefix.route, entity.name if entity and entity.kind == 'external'
-                              else ast.unparse(node)))
+        self._subtree(chain, prefix, entity.name if entity and entity.kind == 'external'
+                      else ast.unparse(node))
+
+    def _subtree(self, chain, mount, name):
+        """Patterns this parser does not see, mounted at `mount`: an installed package, or
+        source it could not follow. Whether they take an address under it is not known, so
+        they neither hide a later pattern nor are hidden. `name` says what answers, None
+        when it was reported already."""
+        if name is not None:
+            self.external.append((mount.route, name))
+        self.mounts += 1
+        for rest in ('', '<path:rest>'):
+            self._add(chain, None, None, mount.shown(rest, rest)._replace(loose=True).unsure(),
+                      pattern=rest, outside=name or '')
 
     # ------------------------------------------------------------ routers
 
@@ -768,60 +1265,164 @@ class Urls:
         """The standard router methods a project's own router class replaces."""
         kind = self._router_class(router[0], ast.Name(id=router[1], ctx=ast.Load()))
         if not isinstance(kind, tuple):
-            return None, []
+            return kind, []
         found = []
         for owner in self.index.mro(*kind):
             info = self.index.class_info(*owner)
             found += [h for h in ROUTER_HOOKS if h in info.methods or h in info.attrs]
         return kind, found
 
-    def _own_urls(self, kind):
-        """What a router's `get_urls` returns, as [expression | None], None standing for the
-        standard routes. None altogether when the method does more than list them."""
-        owner = self.index.find_method(*kind, 'get_urls')
-        node = self.index.class_info(*owner).methods['get_urls'] if owner else None
-        held = {}
+    def _returned(self, path, function, router=None, owner=None, depth=0):
+        """[(expression, loop names, with a format suffix?)] of the list a function returns.
 
-        def read(value):
-            if isinstance(value, ast.Name):
-                return held.get(value.id)
-            if isinstance(value, ast.Call) and callee(value) == 'get_urls' \
-                    and isinstance(value.func.value, ast.Call) \
-                    and callee(value.func.value) == 'super':
-                return [None]
-            if isinstance(value, ast.BinOp) and isinstance(value.op, ast.Add):
-                sides = read(value.left), read(value.right)
-                return None if None in sides else sides[0] + sides[1]
-            if isinstance(value, ast.List) and all(isinstance(e, ast.Call) for e in value.elts):
-                return list(value.elts)
+        Reads a body that builds one list in a straight line: literals, `+`, `+=`, `.append`,
+        `.extend`, `.insert`, a call to another such function of the project. With `router`,
+        the (path, class) of the object, the function is a `get_urls` declared in `owner`:
+        `super().get_urls()` is then what the next class of the object's MRO gives.
+        Raises Unread for anything else.
+        """
+        if function is None or depth > MAX_INCLUDES:
+            raise Unread(function, 'a function that is not found, or leads back to itself')
+        env, held = {'': self.index.modules[path]}, {}
+
+        def base_urls(call):
+            """What `<something>.get_urls(...)` gives, or None when it is no such call."""
+            func = call.func
+            if router is None or not (isinstance(func, ast.Attribute) and func.attr == 'get_urls'):
+                return None
+            target = func.value
+            if isinstance(target, ast.Call) and callee(target) == 'super':
+                after = owner
+                if target.args:                 # super(Parent, self): past the named class
+                    named = self.index.resolve_expr(path, target.args[0])
+                    after = (named.path, named.name) if named is not None \
+                        and named.kind == 'class' and not named.rest else None
+                order = self.index.full_mro(*router)
+                if after not in order:
+                    raise Unread(call, 'a super() whose class is not in the router\'s bases')
+                return self._router_urls(router, order[order.index(after) + 1:], call, depth + 1)
+            if isinstance(target, ast.Name) and target.id == 'self':
+                raise Unread(call, 'a get_urls that calls itself')
+            named = self.index.resolve_expr(path, target)
+            if named is not None and named.kind == 'class' and not named.rest:
+                return self._router_urls(router, self.index.full_mro(named.path, named.name),
+                                         call, depth + 1)       # Parent.get_urls(self)
+            if named is not None and named.kind == 'external':
+                return self._router_urls(router, [(None, named.name)], call, depth + 1)
             return None
 
-        for stmt in node.body if node else ():
-            if isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Constant):
+        def read(value):
+            if isinstance(value, ast.Name) and value.id in held:
+                return list(held[value.id])
+            if isinstance(value, (ast.List, ast.Tuple)):
+                out = []
+                for item in value.elts:
+                    out += read(item.value) if isinstance(item, ast.Starred) \
+                        else [(item, env, False)]
+                return out
+            if isinstance(value, ast.BinOp) and isinstance(value.op, ast.Add):
+                return read(value.left) + read(value.right)
+            if isinstance(value, ast.Call):
+                found = base_urls(value)
+                if found is not None:
+                    return found
+                if isinstance(value.func, ast.Name) and value.func.id in ('list', 'tuple') \
+                        and len(value.args) == 1 and not value.keywords:
+                    return read(value.args[0])
+                if router is not None and isinstance(value.func, ast.Attribute) \
+                        and isinstance(value.func.value, ast.Name) \
+                        and value.func.value.id == 'self':
+                    home = self.index.find_method(*router, value.func.attr)
+                    if home is not None:        # self.more_urls(): looked up on the object
+                        return self._returned(
+                            home[0], self.index.class_info(*home).methods[value.func.attr],
+                            router, home, depth + 1)
+                named = self.index.resolve_expr(path, value.func)
+                if named is not None and named.kind == 'function' and not named.rest:
+                    return self._returned(named.path, self.index.function_node(named),
+                                          depth=depth + 1)
+            raise Unread(value, 'a value that is not a list of patterns the source shows')
+
+        def place(sequence, node):
+            index = integer(node)
+            parts = [Part(n, e, one=n not in (STANDARD, ROOT)) for n, e, _ in sequence]
+            at = None if index is None else position(parts, index)
+            if at is None:
+                raise Unread(node, 'an insert at a place the source does not say')
+            return at
+
+        for stmt in function.body:
+            if isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Constant) \
+                    or isinstance(stmt, ast.Pass):
                 continue                        # the docstring
-            if isinstance(stmt, ast.Return):
-                found = read(stmt.value)
-                return None if found is None else (owner[0], found)
+            if isinstance(stmt, ast.Return) and stmt.value is not None:
+                return read(stmt.value)
+            call = stmt.value if isinstance(stmt, ast.Expr) else None
             if isinstance(stmt, ast.Assign) and len(stmt.targets) == 1 \
                     and isinstance(stmt.targets[0], ast.Name):
-                name, more, before = stmt.targets[0].id, read(stmt.value), []
-            elif isinstance(stmt, ast.AugAssign) and isinstance(stmt.target, ast.Name):
-                name, more = stmt.target.id, read(stmt.value)
-                before = held.get(name)
-            elif isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Call) \
-                    and callee(stmt.value) in ('append', 'extend') and stmt.value.args \
-                    and isinstance(stmt.value.func, ast.Attribute) \
-                    and isinstance(stmt.value.func.value, ast.Name):
-                name, value = stmt.value.func.value.id, stmt.value.args[0]
-                more = read(ast.List(elts=[value], ctx=ast.Load())
-                            if callee(stmt.value) == 'append' else value)
-                before = held.get(name)
+                held[stmt.targets[0].id] = read(stmt.value)
+            elif isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name) \
+                    and stmt.value is not None:
+                held[stmt.target.id] = read(stmt.value)
+            elif isinstance(stmt, ast.AugAssign) and isinstance(stmt.target, ast.Name) \
+                    and isinstance(stmt.op, ast.Add) and stmt.target.id in held:
+                held[stmt.target.id] += read(stmt.value)
+            elif isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute) \
+                    and isinstance(call.func.value, ast.Name) and call.func.value.id in held \
+                    and not call.keywords \
+                    and (call.func.attr, len(call.args)) in (('append', 1), ('extend', 1),
+                                                             ('insert', 2)):
+                sequence = held[call.func.value.id]
+                if call.func.attr == 'append':
+                    sequence.append((call.args[0], env, False))
+                elif call.func.attr == 'extend':
+                    sequence += read(call.args[0])
+                else:
+                    sequence.insert(place(sequence, call.args[0]), (call.args[1], env, False))
             else:
-                return None
-            if more is None or before is None:
-                return None
-            held[name] = before + more
-        return None
+                raise Unread(stmt, 'a statement that is not followed')
+        raise Unread(function, 'a function that returns no list')
+
+    def _router_urls(self, kind, order, at, depth=0):
+        """What `get_urls` gives for a router of class `kind`, taking the first of the classes
+        in `order` that has one. Only the REST framework's own are known besides the
+        project's: of any other class the routes are not guessed."""
+        full = self.index.full_mro(*kind)
+        for owner in order:
+            if owner[0] is None:
+                if owner[1] == SIMPLE_ROUTER:
+                    return [(STANDARD, None, False)]
+                if owner[1] not in DRF_ROUTERS:
+                    raise Unread(at, f'the get_urls of {owner[1]}, which is not in the '
+                                     'extraction')
+                # DefaultRouter adds its root view and the format suffixes to what the
+                # next class gives, which is SimpleRouter unless a subclass of it is there
+                later = [o for o in (full[full.index(owner) + 1:] if owner in full else [])
+                         if o[0] is None or set(self.index.external_bases(*o)) & DRF_ROUTERS]
+                found = self._router_urls(kind, later + [(None, SIMPLE_ROUTER)], at, depth)
+                root, suffix = self._default_router(kind)
+                found = found + [(ROOT, None, False)] if root else found
+                return [(node, env, suffix or had) for node, env, had in found]
+            info = self.index.class_info(*owner)
+            if info and 'get_urls' in info.methods:
+                return self._returned(owner[0], info.methods['get_urls'], kind, owner, depth)
+            if info and 'get_urls' in info.attrs:
+                raise Unread(info.attrs['get_urls'][-1], 'a get_urls that is not a method')
+        raise Unread(at, 'a get_urls that no class of the router has')
+
+    def _default_router(self, kind):
+        """(has a root view, adds format suffixes): what a router class takes from the REST
+        framework's DefaultRouter, by its own name or by its bases."""
+        if not isinstance(kind, tuple):
+            return (kind or '').endswith('DefaultRouter'), (kind or '').endswith('DefaultRouter')
+        if not any(base.endswith('DefaultRouter') for base in self.index.external_bases(*kind)):
+            return False, False
+        said = []
+        for attr in ('include_root_view', 'include_format_suffixes'):
+            owner, values = self.index.class_values(*kind, attr)
+            value = self._constant(owner[0], values[-1])[1] if values else None
+            said.append(not (isinstance(value, ast.Constant) and not value.value))
+        return tuple(said)
 
     def router(self, router, prefix, chain, seen=()):
         """The routes of everything registered on a router, and of its own `get_urls`."""
@@ -829,31 +1430,67 @@ class Urls:
             return
         kind, redefined = self._redefined(router)
         if not redefined:
-            self._standard(router, prefix, chain, seen)
+            root, suffix = self._default_router(kind)
+            self._standard(router, prefix._replace(suffix=prefix.suffix or suffix), chain, seen)
+            if root:
+                self._root_view(prefix._replace(suffix=prefix.suffix or suffix), chain)
             return
-        where, urls = self._own_urls(kind) or (None, None) \
-            if set(redefined) == {'get_urls'} else (None, None)
-        if urls is None:
-            for path, call, _ in self.registrations.get(router, []):
-                self.visited.add(id(call))
+        for path, call, _ in self.registrations.get(router, []):
+            self.visited.add(id(call))          # replaced or dropped, not forgotten
+        if set(redefined) != {'get_urls'}:
             self.drop(router[0], f'{kind[1]} redefines {", ".join(dict.fromkeys(redefined))}: '
                       'its routes are not the standard ones', f'/{prefix.route} {router[1]}')
+            self._subtree(chain, prefix, None)
             return
-        for item in urls:
-            if item is None:
-                self._standard(router, prefix, chain, seen)
-            else:
-                self.patterns(where, item, prefix, chain + (where,),
-                              {'': self.index.modules[where]})
-        for path, call, _ in self.registrations.get(router, []):
-            self.visited.add(id(call))          # replaced, not forgotten
+        try:
+            urls = self._router_urls(kind, self.index.full_mro(*kind), None)
+        except Unread as unread:
+            self.drop(router[0], f'{kind[1]}.get_urls is not read: {unread.why}'
+                      + (f' (line {unread.line})' if unread.line else ''),
+                      f'/{prefix.route} {router[1]}')
+            self._subtree(chain, prefix, None)
+            return
+        self._open.append(router)
+        try:
+            for node, env, suffix in urls:
+                under = prefix._replace(suffix=prefix.suffix or suffix)
+                if node is STANDARD:
+                    self._standard(router, under, chain, seen)
+                elif node is ROOT:
+                    self._root_view(under, chain)
+                else:
+                    where = env[''].path
+                    self._part(where, Part(node, env), under, chain + (where,))
+        finally:
+            self._open.pop()
+
+    def _root_view(self, prefix, chain):
+        """The index a DefaultRouter serves at its mount: the framework's, in its place."""
+        self.mounts += 1
+        other = path_piece(f'<{FORMAT_CONVERTER}:format>', True,
+                           {FORMAT_CONVERTER: r'\.[a-z0-9]+/?'}) if prefix.suffix else None
+        self._add(chain, None, None, prefix.shown('', '$').ends(path_piece('', True, {}), other),
+                  pattern='', outside='rest_framework.routers.APIRootView')
+
+    def _router_shape(self, path, node):
+        """(the end of a router's addresses, are they regular expressions) from the call
+        that made the router variable `node` names."""
+        where, made = self._router_value(path, node)
+        said = []
+        for at, name in enumerate(('trailing_slash', 'use_regex_path')):
+            value = argument(made, at, name) if made else None
+            value = self._constant(where, value)[1] if value is not None else None
+            said.append(not (isinstance(value, ast.Constant) and not value.value))
+        return '/' if said[0] else '', said[1]
 
     def _standard(self, router, prefix, chain, seen):
         start = self._nested_prefix(router, prefix)
-        where, made = self._router_value(router[0], ast.Name(id=router[1], ctx=ast.Load()))
-        slash = made and next((k.value for k in made.keywords if k.arg == 'trailing_slash'),
-                              made.args[0] if made.args else None)
-        end = '' if isinstance(slash, ast.Constant) and slash.value is False else '/'
+        if start is not prefix:                 # a third-party router: its patterns are its own
+            start = start.unsure()
+        shape = self._router_shape(router[0], ast.Name(id=router[1], ctx=ast.Load()))
+        for path, line in self.hidden.get(router, ()):
+            self.drop(path, 'viewsets registered in a loop over something the source does not '
+                      'list', f'/{prefix.route} {router[1]} (line {line})')
         for path, call, env in self.registrations.get(router, []):
             here = chain + (path,)
             if call.func.attr == 'extend':
@@ -863,23 +1500,28 @@ class Urls:
                 if other is not None:
                     self.router(other, prefix, here, seen + (router,))
                 continue
-            self._registered(path, call, start, here, env, end)
+            self._safely(path, call, start, here,
+                         lambda: self._registered(path, call, start, here, env, shape))
 
-    def _registered(self, path, call, prefix, chain, env, end='/'):
+    def _registered(self, path, call, prefix, chain, env, shape=('/', True)):
         self.visited.add(id(call))
-        text = self._text(path, argument(call, 0, 'prefix'), env)
+        text, exact = self._exact(path, argument(call, 0, 'prefix'), env)
         view = argument(call, 1, 'viewset')
-        if view is not None:
-            self._view(path, view, prefix.then(clean_regex(text), regex_shape(text)), chain, env,
-                       routed=end)
+        if view is None:
+            raise Unread(call, 'a registration with no viewset')
+        end, regex = shape
+        routed = Routed(end, text if exact else None, regex)
+        shown = prefix.shown(clean_regex(text), regex_shape(text)) if regex \
+            else prefix.shown(text, path_shape(text))
+        self._view(path, view, shown, chain, env, routed=routed)
 
     # ------------------------------------------------------------ views
 
     def _view(self, path, node, mount, chain, env, routed=None):
-        """The entry points of one mounted view; `routed` is the end of a router's urls."""
+        """The entry points of one mounted view; `routed` when a router mounts it."""
         if isinstance(node, ast.Name) and node.id in env:
             node = env[node.id]
-        actions = None
+        actions, given = None, node
         while isinstance(node, ast.Call):
             if callee(node) == 'as_view' and isinstance(node.func, ast.Attribute):
                 mapping = argument(node, 0, 'actions')
@@ -892,12 +1534,12 @@ class Urls:
             else:
                 node = node.func
         name = callee(node)
-        if not name or any(ignored in name for ignored in self.ignore_views):
-            return
         mount = mount._replace(route='/' + mount.route.lstrip('/'))
         self.mounts += 1
-        entity = self.index.resolve_expr(path, node)
-        if entity is not None and entity.kind == 'function' and not entity.rest:
+        entity = self.index.resolve_expr(path, node) if name else None
+        if name and any(ignored in name for ignored in self.ignore_views):
+            self._elsewhere(chain, mount, routed, '')
+        elif entity is not None and entity.kind == 'function' and not entity.rest:
             self._function(entity, mount, chain)
         elif entity is not None and entity.kind == 'class' and not entity.rest:
             self._class(entity.path, entity.name, mount, chain, routed, actions)
@@ -905,15 +1547,31 @@ class Urls:
             self._class(self.class_file[name], name, mount, chain, routed, actions)
         elif entity is not None and entity.kind == 'external':
             self.external.append((mount.route, entity.name))
+            self._elsewhere(chain, mount, routed, entity.name)
         else:
-            self.drop(path, 'view class not found in the extraction', f'{mount.route} {name}')
+            text = name or ast.unparse(given)
+            self.drop(path, 'view class not found in the extraction' if name else
+                      'view that is not a name', f'{mount.route} {text[:60]}')
+            self._elsewhere(chain, mount, routed, '')
 
-    def _add(self, chain, path, symbol, mount, methods=(), pattern=None, **more):
+    def _elsewhere(self, chain, mount, routed, name):
+        """A view the map has no place for keeps its pattern: it answers there all the
+        same, and a later pattern with the same address does not."""
+        if routed is not None:                # a viewset: its routes are not known
+            self._subtree(chain, mount.shown('/', '/'), None)
+        else:
+            self._add(chain, None, None, mount, pattern='', outside=name)
+
+    def _add(self, chain, path, symbol, mount, methods=(), pattern=None, outside=None, **more):
         """Record one entry. `pattern` tells apart the patterns of one view; None is the
-        view itself, which is there as long as one of its patterns answers."""
+        view itself, which is there as long as one of its patterns answers. `outside` names
+        what answers when no file of the map does."""
         route = mount.route
         label = f'{", ".join(methods)} {route}' if methods else route
-        entry = {'label': label, 'kind': 'http', 'path': path, 'symbol': symbol}
+        if outside is not None:
+            entry = {'outside': outside}
+        else:
+            entry = {'label': label, 'kind': 'http', 'path': path, 'symbol': symbol}
         if methods:
             entry['route'] = route
         entry.update({k: v for k, v in more.items() if v})
@@ -922,7 +1580,8 @@ class Urls:
 
     def _function(self, entity, mount, chain):
         methods = []
-        for decorator in self.index.function_node(entity).decorator_list:
+        node = self.index.function_node(entity)
+        for decorator in node.decorator_list if node is not None else ():
             if isinstance(decorator, ast.Call) and self.called(entity.path, decorator) in (
                     'api_view', 'require_http_methods'):
                 listed = argument(decorator, 0, 'http_method_names', 'request_method_list')
@@ -936,9 +1595,16 @@ class Urls:
 
     def _class(self, path, name, mount, chain, routed, actions):
         """The mount of a class-based view, then one entry per route it answers."""
-        self._add(chain, path, name, mount)
+        served = self._served(path, name, routed, actions)
+        if routed is None or self.index.class_info(path, name) is None:
+            self._add(chain, path, name, mount)
+        else:                                 # the address of the mount is the list's, if any
+            at_mount = [self._routed(mount, routed, tail) for _, _, _, _, tail in served
+                        if tail == '']
+            self._add(chain, path, name, at_mount[0] if at_mount else mount._replace(
+                rx='(?!)', plain=False))
         allowed = self._allowed(path, name)
-        for method, action, suffix, shape in self._served(path, name, routed, actions):
+        for method, action, suffix, shape, tail in served:
             if allowed is not None and method and method.lower() not in allowed:
                 continue
             owner, base = self._provider(path, name, action)
@@ -949,9 +1615,31 @@ class Urls:
                 via['runs'] = self.index.runs(path, name, action, framework_calls)
             where = mount._replace(route=mount.route.rstrip('/') + suffix) if suffix else mount
             if routed is not None:
-                where = where._replace(shape=mount.shape + shape + routed + '$')
+                here = shape + routed.end
+                where = self._routed(where, routed, tail)._replace(shape=mount.shape + (
+                    here[1:] if routed.prefix == '' and here.startswith('/') else here) + '$')
             self._add(chain, path, f'{name}.{action}', where, [method] if method else [],
                       pattern=suffix, **via)
+
+    def _routed(self, mount, routed, tail):
+        """`mount` with the pattern a router builds for one route of a viewset. `tail` is
+        what the route has after the prefix of the registration, None when not known."""
+        if tail is None or routed.prefix is None:
+            return mount.unsure()
+        if routed.regex:
+            text = f'^{routed.prefix}{tail}{routed.end}$'
+            text = '^' + text[2:] if not routed.prefix and text.startswith('^/') else text
+            piece = regex_piece(text, True)
+            other = regex_piece(text.rstrip('$').rstrip('/') + FORMAT_SUFFIX, True)
+        else:
+            text = f'{routed.prefix}{tail}{routed.end}'
+            text = text[1:] if not routed.prefix and text.startswith('/') else text
+            known = dict(self.converters(), **{FORMAT_CONVERTER: r'\.[a-z0-9]+/?'})
+            piece = path_piece(text, True, known)
+            other = path_piece(f'{text.rstrip("$").rstrip("/")}<{FORMAT_CONVERTER}:format>',
+                               True, known)
+        # a router's address is shown without the end of its urls: the pattern has it
+        return mount.ends(piece._replace(plain=False), other if mount.suffix else None)
 
     def _provider(self, path, name, method):
         """((path, class), None) or (None, framework class) that has a method, by the MRO."""
@@ -974,66 +1662,92 @@ class Urls:
         return None if found is None else {m.lower() for m in found}
 
     def _served(self, path, name, routed, actions):
-        """(HTTP method, python method, route suffix, its shape), in the router's order."""
+        """(HTTP method, python method, route suffix, its shape, the same as the router
+        writes it), in the router's order. The last is None when the source does not say."""
         if actions is not None:                        # as_view({'get': 'list'})
-            return [(verb.upper(), action, '', '') for verb, action in actions]
+            return [(verb.upper(), action, '', '', None) for verb, action in actions]
 
         def has(method):
             return any(self._provider(path, name, method))
 
         if routed is None:
-            return [(verb.upper(), verb, '', '') for verb in HTTP_METHODS if has(verb)]
-        given = {}
-        for attr in ('lookup_field', 'lookup_url_kwarg', 'lookup_value_regex'):
+            return [(verb.upper(), verb, '', '', None) for verb in HTTP_METHODS if has(verb)]
+        given, exact = {}, True
+        for attr in ('lookup_field', 'lookup_url_kwarg', 'lookup_value_regex',
+                     'lookup_value_converter'):
             owner, values = self.index.class_values(path, name, attr)
             _, value = self._constant(owner[0], values[-1]) if values else (None, None)
-            given[attr] = value.value if isinstance(value, ast.Constant) else None
+            said = isinstance(value, ast.Constant) and isinstance(value.value, (str, type(None)))
+            given[attr] = value.value if said else None
+            exact = exact and (not values or said)
         key = given['lookup_url_kwarg'] or given['lookup_field'] or 'pk'
-        one = f'/<{key}>', '/' + token(given['lookup_value_regex'] or '[^/.]+')
-        many = '', ''
+        if routed.regex:
+            value = given['lookup_value_regex'] or '[^/.]+'
+            lookup = f'/(?P<{key}>{value})'
+        else:                                          # `path()` routes: a converter
+            kind = given['lookup_value_converter'] or given['lookup_value_regex'] or 'str'
+            value, lookup = CONVERTERS.get(kind, f':{kind}'), f'/<{kind}:{key}>'
+        one = f'/<{key}>', '/' + token(value), lookup if exact else None
+        many = '', '', ''
         standard = [(verb, action) + (one if detail else many)
                     for action, (verb, detail) in ROUTER_ACTIONS.items() if has(action)]
-        extra = self._extra_actions(path, name, one)
-        return [r for r in standard if not r[2]] + [r[:4] for r in extra if not r[4]] + \
-            [r for r in standard if r[2]] + [r[:4] for r in extra if r[4]]
+        extra = self._extra_actions(path, name, one, routed.regex)
+        return [r for r in standard if not r[2]] + [r[:5] for r in extra if not r[5]] + \
+            [r for r in standard if r[2]] + [r[:5] for r in extra if r[5]]
 
-    def _extra_actions(self, path, name, one):
-        """The `@action` routes of a viewset, inherited ones included, each with whether it
-        is on one object."""
-        found, routes, seen = [], {}, set()
+    def _extra_actions(self, path, name, one, regex=True):
+        """The `@action` routes of a viewset, each with whether it is on one object, in the
+        order the router lists them: by the name of the method. What counts is what the class
+        ends up with, so a subclass that gives the name to something else removes the route."""
+        members = {}
         for owner in self.index.mro(path, name):
             info = self.index.class_info(*owner)
-            for method, node in (info.methods.items() if info else ()):
-                if method in seen or not isinstance(node, FUNCTIONS):
+            for method in list(info.methods) + list(info.attrs) if info else ():
+                members.setdefault(method, (owner, info.methods.get(method)))
+        found, routes = [], {}
+        for method in sorted(members):
+            owner, node = members[method]
+            for decorator in node.decorator_list if isinstance(node, FUNCTIONS) else ():
+                if not (isinstance(decorator, ast.Call)
+                        and self.called(owner[0], decorator) == 'action'):
                     continue
-                seen.add(method)
+                env = {'': self.index.modules[owner[0]]}
+                given = argument(decorator, 2, 'url_path')
+                text, exact = (method, True) if given is None or is_none(given) \
+                    else self._exact(owner[0], given, env)
+                text = text or method
+                _, detail = self._constant(owner[0], argument(decorator, 1, 'detail'))
+                detail = bool(isinstance(detail, ast.Constant) and detail.value)
+                start = one if detail else ('', '', '')
+                tail = None if start[2] is None or not exact else f'{start[2]}/{text}'
+                routes[method] = (
+                    f'{start[0]}/{clean_regex(text) if regex else text}',
+                    f'{start[1]}/{regex_shape(text) if regex else path_shape(text)}',
+                    tail, detail)
+                listed = argument(decorator, 0, 'methods')
+                verbs = ['get'] if listed is None or is_none(listed) \
+                    else self._strings(owner[0], listed, env)
+                if verbs is None:
+                    self.unread.append((f'{name}.{method}',
+                                        'its HTTP methods are not literal'))
+                found += [(v.upper(), method) + routes[method]
+                          for v in ([''] if verbs is None else verbs)]
+        # @borrow.mapping.delete: another method on the route of `borrow`. The mapping is
+        # the action's own, so it is read where the action is declared, or below, and holds
+        # whatever a subclass makes of the method it names.
+        order = self.index.mro(path, name)
+        for owner in order:
+            info = self.index.class_info(*owner)
+            for method, node in info.methods.items() if info else ():
                 for decorator in node.decorator_list:
-                    if isinstance(decorator, ast.Call) \
-                            and self.called(owner[0], decorator) == 'action':
-                        env = {'': self.index.modules[owner[0]]}
-                        given = argument(decorator, 2, 'url_path')
-                        text = method if given is None or is_none(given) \
-                            else self._text(owner[0], given, env)
-                        _, detail = self._constant(owner[0], argument(decorator, 1, 'detail'))
-                        detail = bool(isinstance(detail, ast.Constant) and detail.value)
-                        start = one if detail else ('', '')
-                        routes[method] = (f'{start[0]}/{clean_regex(text)}',
-                                          f'{start[1]}/{regex_shape(text)}', detail)
-                        listed = argument(decorator, 0, 'methods')
-                        verbs = ['get'] if listed is None or is_none(listed) \
-                            else self._strings(owner[0], listed, env)
-                        if verbs is None:
-                            self.unread.append((f'{name}.{method}',
-                                                'its HTTP methods are not literal'))
-                        found += [(v.upper(), method) + routes[method]
-                                  for v in ([''] if verbs is None else verbs)]
-                    elif isinstance(decorator, ast.Attribute) \
-                            and isinstance(decorator.value, ast.Attribute) \
-                            and decorator.value.attr == 'mapping' \
-                            and callee(decorator.value.value) in routes:
-                        # @borrow.mapping.delete: another method on the route of `borrow`
-                        found.append((decorator.attr.upper(), method)
-                                     + routes[callee(decorator.value.value)])
+                    action = callee(decorator.value.value) if isinstance(
+                        decorator, ast.Attribute) and isinstance(decorator.value, ast.Attribute) \
+                        and decorator.value.attr == 'mapping' else None
+                    if action not in routes or order.index(owner) > order.index(members[action][0]):
+                        continue
+                    at = max((n for n, route in enumerate(found) if route[1] == action
+                              or route[2:] == routes[action]), default=len(found) - 1)
+                    found.insert(at + 1, (decorator.attr.upper(), method) + routes[action])
         return found
 
     # ------------------------------------------------------------ what answers
@@ -1043,15 +1757,21 @@ class Urls:
 
         Django takes the first pattern that matches. A later one whose every address is
         already taken never runs, whatever its HTTP methods are. A pattern that a condition
-        may leave out takes nothing from the ones after it.
+        may leave out takes nothing from the ones after it, and one whose place or extent
+        is not known neither takes nor is taken. A pattern answered outside the project
+        counts like any other.
         """
         alive, dead, before, taken = [], [], {}, {}
         for found in self.entries:
             pattern = (found.tree, found.view, found.pattern)
             if found.pattern is not None and pattern not in taken:
                 earlier = before.setdefault(found.tree, [])
-                taken[pattern] = any(covers(shape, found.mount.shape) for shape in earlier)
-                if not taken[pattern] and not found.mount.maybe:
+                taken[pattern] = not found.mount.loose and any(
+                    covers(shape, found.mount.shape) for shape in earlier)
+                # under a prefix that is matched once (`<path:p>/`, `(?:a|ab)`), a pattern
+                # takes less than its address shows: nothing is concluded from it
+                if not taken[pattern] and not found.mount.maybe and not found.mount.loose \
+                        and not found.mount.groups:
                     earlier.append(found.mount.shape)
         answers = {}
         for (tree, view, _), gone in taken.items():
@@ -1062,9 +1782,11 @@ class Urls:
             else:
                 gone = taken[found.tree, found.view, found.pattern]
             if gone:
-                dead.append(f'{found.entry["label"]} ({found.entry["symbol"]})')
+                dead.append(f'{found.entry["label"]} ({found.entry["symbol"]})'
+                            if 'outside' not in found.entry else
+                            f'{found.mount.route} ({found.entry["outside"] or "not on the map"})')
                 continue
-            found.entry['routes'] = [[order, found.mount.route, list(found.methods)]]
+            found.entry['routes'] = [found.mount.item(order, found.methods)]
             alive.append(found)
         return alive, dead
 
@@ -1088,16 +1810,20 @@ def join_methods(entries):
         route = entry.get('route', entry['label'])
         key = (entry['path'], entry['symbol'], route)
         verbs = entry['label'][:-len(route)].strip()
-        if key in at and verbs:
-            kept = merged[at[key]]
-            before = kept['label'][:-len(route)].strip()
-            if verbs not in before.split(', '):
-                kept['label'] = f'{before}, {verbs} {route}' if before else entry['label']
-                kept['routes'][0][2] += [v for v in entry['routes'][0][2]
-                                         if v not in kept['routes'][0][2]]
-        elif key not in at:
+        if key not in at:
             at[key] = len(merged)
             merged.append(entry)
+            continue
+        kept, new = merged[at[key]], entry['routes'][0]
+        before = kept['label'][:-len(route)].strip()
+        if verbs and verbs not in before.split(', '):
+            kept['label'] = f'{before}, {verbs} {route}' if before else entry['label']
+        # two patterns that read alike and accept different addresses stay two
+        same = next((r for r in kept['routes'] if r[3:] == new[3:]), None)
+        if same is None:
+            kept['routes'].append(new)
+        else:
+            same[2] += [v for v in new[2] if v not in same[2]]
     return merged
 
 
@@ -1116,11 +1842,7 @@ def parse(files, class_file, options, index=None, repo_root=None):
     for key in options:
         if key not in OPTIONS:
             warn(f'warning: parser {NAME}: unknown option "{key}"')
-    try:
-        from . import record_parser_drop
-    except ImportError:  # pragma: no cover - parser used outside the package
-        def record_parser_drop(_parser, _file, reason, what):
-            warn(f'parser {NAME} ({_file}): dropped [{reason}]: {what}')
+    from . import record_outside_routes, record_parser_drop
 
     alone = index is None
     if alone and files:
@@ -1137,6 +1859,7 @@ def parse(files, class_file, options, index=None, repo_root=None):
     # `TemplateView` that comes from Django is not the project's class of the same name.
     urls = Urls(index, class_file if alone else {}, options.get('ignore_views') or [],
                 lambda path, reason, what: drops.append((path, reason, what)))
+    urls.roots = tuple(roots)
     for root in roots:
         urls.tree += 1
         urls.module(root, Mount())
@@ -1170,8 +1893,10 @@ def parse(files, class_file, options, index=None, repo_root=None):
 
     alive, dead = urls.answering()
     wanted = set(listed)
-    entries = [found.entry for found in alive if not wanted or wanted & set(found.chain)]
-    for path, reason, what in drops:
+    kept = [found.entry for found in alive if not wanted or wanted & set(found.chain)]
+    entries = [entry for entry in kept if 'outside' not in entry]
+    record_outside_routes([entry['routes'][0] for entry in kept if 'outside' in entry])
+    for path, reason, what in dict.fromkeys(drops):
         record_parser_drop(NAME, path, reason, what)
 
     def tell(found, what):
@@ -1185,6 +1910,9 @@ def parse(files, class_file, options, index=None, repo_root=None):
          'routes lead outside the extraction')
     tell(unmounted, 'routes are declared and mounted nowhere, so they are not on the map')
     tell(dead, 'routes never answer, because an earlier pattern takes their address')
+    tell([f'{path}:{line} ({why})' for (path, line), why in urls.unplaced.items()],
+         'changes to a url list leave the place of its patterns unknown, so the map does not '
+         'say which of them answers first')
     tell([f'{what} ({why})' for what, why in dict.fromkeys(urls.unread)],
          'routes are on the map without their HTTP methods')
     return join_methods(entries)

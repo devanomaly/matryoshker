@@ -5,14 +5,26 @@ DJANGO is what the url resolver of Django itself lists for tests/fixtures/django
 suffix routes and trailing slashes left out). The parser never imports the project, so
 the suite needs neither installed: it has to reach the same table from the source alone.
 
-Reference: docs/data-contract.md, section 6.4.
+Reference: docs/data-contract.md, sections 6.4 and 6.5.
 """
+import ast
+import contextlib
+import copy
+import io
+import json
 import os
+import re
+import shutil
+import subprocess
+import sys
+import warnings
+from random import Random
 
 import pytest
 
-from pipeline import prep_extra
-from pipeline.entry_points import django_drf, merge_entry_points
+from conftest import skip_without_node_binary
+from pipeline import inject, prep_extra
+from pipeline.entry_points import django_drf, merge_entry_points, outside_routes, portable
 from pipeline.pyindex import PyIndex
 
 FIXTURE = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'fixtures', 'django-urls')
@@ -104,9 +116,9 @@ def test_every_entry_is_in_the_file_that_has_it_and_only_once(parsed):
         module = index.modules[entry['path']]
         assert name in module.classes or name in module.functions, entry
     served = [(e['path'], e['symbol'], route.rstrip('/'), verb)
-              for e in entries for _, route, verbs in e['routes'] for verb in verbs or ['']]
+              for e in entries for _, route, verbs, *_ in e['routes'] for verb in verbs or ['']]
     assert len(served) == len(set(served))
-    places = [at for e in entries for at, _, _ in e['routes']]
+    places = [route[0] for e in entries for route in e['routes']]
     assert places == sorted(places) and len(places) == len(set(places))
 
 
@@ -253,3 +265,232 @@ def test_an_inherited_route_lists_what_the_project_runs_for_it(tmp_path):
     assert sorted(update['runs']) == [[at['base.py'], 'Tenant.get_queryset'],
                                       [at['views.py'], 'Books.narrow'],
                                       [at['views.py'], 'Books.perform_update']]
+
+
+OUTSIDE = {
+    'views.py': 'def plain(request): pass\ndef other(request): pass\n',
+    'urls.py': '''
+from django.urls import path, re_path
+from django.views.generic import TemplateView
+from views import other, plain
+urlpatterns = [path("about/", TemplateView.as_view()), path("about/", other),
+               re_path(r"^obj/(?P<pk>[0-9]+)/$", plain)]
+'''}
+
+
+def test_a_route_answered_outside_the_project_reaches_the_page_in_its_place(tmp_path, capsys):
+    """Through the scripts of the pipeline: the framework's view keeps the place Django
+    gives it, ahead of the view of the project it hides, and a pattern travels with its
+    route."""
+    for name, text in OUTSIDE.items():
+        (tmp_path / name).write_text(text, encoding='utf-8')
+    given = {'es': {'results': [{'path': name, 'language': 'python', 'fileCategory': 'code',
+                                 'totalLines': 9} for name in sorted(OUTSIDE)]},
+             'im': {'importMap': {}},
+             'config': {'repo': 'demo', 'categories': [{'id': 'app', 'label': 'App'}],
+                        'rules': [], 'fallback_category': 'app', 'entry_points': {
+                            'parsers': [{'name': 'django-drf', 'files': ['urls.py']}]}}}
+    for name, value in given.items():
+        (tmp_path / f'{name}.json').write_text(json.dumps(value), encoding='utf-8')
+    (tmp_path / 'page.html').write_text(inject.PLACEHOLDER, encoding='utf-8')
+    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+    def step(script, out, *args):
+        done = subprocess.run([sys.executable, os.path.join(here, 'pipeline', script), *args,
+                               '--out', str(tmp_path / out)],
+                              capture_output=True, text=True, encoding='utf-8')
+        assert done.returncode == 0, done.stderr
+        return done.stderr
+    common = ['--es', str(tmp_path / 'es.json'), '--imports', str(tmp_path / 'im.json'),
+              '--config', str(tmp_path / 'config.json'), '--repo', str(tmp_path)]
+    step('prep_data.py', 'data.json', *common)
+    said = step('prep_extra.py', 'extra.json', *common)
+    assert '1 routes never answer, because an earlier pattern takes their address: ' \
+           '/about/ (other)' in said
+    step('inject.py', 'map.html', '--data', str(tmp_path / 'data.json'), '--extra',
+         str(tmp_path / 'extra.json'), '--template', str(tmp_path / 'page.html'))
+    page = json.loads((tmp_path / 'map.html').read_text(encoding='utf-8'))
+    assert page['outside_routes'] == [[0, '/about/', []]]
+    assert [(e['symbol'], e['routes']) for e in page['entry_points']] == [
+        ('plain', [[2, '/obj/<pk>/', [], 'obj/(?:[0-9]+)/']])]
+
+
+def test_each_parser_numbers_its_outside_routes_after_the_ones_before(tmp_path):
+    for name, text in OUTSIDE.items():
+        (tmp_path / name).write_text(text, encoding='utf-8')
+    index = index_of(str(tmp_path))
+    at = {p: i for i, p in enumerate(sorted(index.modules))}
+    parser = {'name': 'django-drf', 'files': ['urls.py']}
+    entries = prep_extra.run_parsers({'entry_points': {'parsers': [parser, parser]}},
+                                     str(tmp_path), {}, at, index)
+    assert [r[:2] for r in outside_routes()] == [[0, '/about/'], [3, '/about/']]
+    assert [r[0] for e in entries for r in e['routes']] == [2, 5]
+
+
+# Patterns a project may write, and texts to try them on: digits and spaces of other
+# scripts, line breaks, what the syntax of a pattern is made of.
+PATTERNS = [
+    r'^obj/(?P<pk>\d+)/$', r'^(?:en|pt)/books/$', r'^v[0-9]+/books/(?P<pk>\d+)/$',
+    r'^(?:old/)?loans/$', r'^a/(?P<x>(?:b|c)+)/(\d+)/?$', r'v\.1/x$',
+    r'^x/(?P<y>[0-9]{4})/(?P<m>[0-9]{1,2})/$', r'(?a)^(?P<s>[\w-]+)/$', r'(?a)^\d+\s\S\W$',
+    r'^.+/$', r'(?s)^.+$', r'^a.b$', r'^[^/.]+\.[a-z0-9]+/?$', r'^\s+$', r'^\S+$', r'^\D+$',
+    r'^[^\d]+$', r'^[\s\S]$', r'^a$|^b/$', r'^(?=ab)a.$', r'^(?!ab)..$', r'^a\Z', r'^a$',
+    r'^(a|ab)(c|bcd)$', r'^a{2,3}?a$', r'^\-\_\/\:x$', r'^[\]\-^a|&~]+$', '^\u00e9/\u00fc$',
+    r'^\N{DIGIT ONE}$', '(?x)^ a b # c\n$', r'^\x41\u00e9\101$', r'^[a-f\d]+$', r'^[!-~]+$',
+    r'^[\x00-\x1f]$', r'^\$a\$$', r'^a\$', r'^$', r'^(?:)$', r'^[.]$', r'^\.$',
+    r'^[$?*+(){}]+$', r'^(?P<a>x)?y$', r'^(?:a|b|)c$', r'^[^a-c\s]$',
+]
+# Patterns with no text that means the same to both: `rewrite` has to say so.
+NOT_PORTABLE = [r'^(?P<slug>[\w-]+)/$', r'^\w+$', r'(?i)^books/$', r'^a\b$', r'^(?<=a)b$',
+                r'^(a)\1$', r'^a*+$', r'(?m)^a$', r'^(?>a)b$', '^\U0001F600$', r'^[\d\D\W]$',
+                r'^(', r'^(?P<a>x)(?(a)y|z)$', r'^a/|b/$']
+TEXTS = ['', 'a', 'b', 'ab', 'aa', 'aaa', 'aaaa', 'abc', 'abcd', 'obj/42/', 'obj/\u0664\u0662/',
+         'obj/x/', 'obj/42', 'en/books/', 'fr/books/', 'v12/books/7/', 'loans/', 'old/loans/',
+         'a/bcb/12/', 'a/bcb/12', 'v.1/x', 'vx1/x', 'x/2024/12/', 'x/24/1/', 'books/',
+         'slug-1_x/', 'caf\u00e9/', 'a b', 'a\nb', 'a\n', '\n', ' ', '\u2003', '\u00a0', '\x1c',
+         '7', '\uff17', 'x', '\u00e9/\u00fc', '1', 'A\u00e9A', '-_/:x', ']-^a|&~', 'a$', '$a$',
+         'ab.', 'a.b', 'a\u2028b', 'a\rb', 'x.json', 'x.json/', '.', '$?*+(){}', '\x01', 'x/',
+         '/', 'xy', 'y', 'a/', 'b/', 'c', 'ac', 'd', '\u0085', '9 x!', '12 . ']
+
+
+def rewritten():
+    """[(pattern, its portable text, the TEXTS it takes whole)]."""
+    out = []
+    for pattern in PATTERNS:
+        piece = portable.rewrite(pattern, whole=True)
+        assert piece is not None, pattern
+        out.append((pattern, piece.text if piece.anchored else '[\\s\\S]*?' + piece.text,
+                    [bool(re.fullmatch(pattern, text)) for text in TEXTS]))
+    return out
+
+
+def test_a_rewritten_pattern_takes_in_python_what_the_pattern_takes():
+    for pattern, text, takes in rewritten():
+        assert [bool(re.fullmatch(text, t)) for t in TEXTS] == takes, (pattern, text)
+
+
+def test_a_rewritten_pattern_takes_in_javascript_what_the_pattern_takes():
+    """With no flag and with `u`, the two ways a page may build the expression."""
+    skip_without_node_binary()
+    script = '''
+const rows = JSON.parse(require('fs').readFileSync(0, 'utf8')), bad = [];
+for (const [pattern, text, takes, texts] of rows) for (const flags of ['', 'u']) {
+  const rx = new RegExp('^(?:' + text + ')$', flags);
+  texts.forEach((t, n) => { if (rx.test(t) !== takes[n]) bad.push([pattern, flags, t]); });
+}
+console.log(JSON.stringify(bad));
+'''
+    done = subprocess.run(['node', '-e', script], capture_output=True, text=True,
+                          encoding='utf-8',
+                          input=json.dumps([row + (TEXTS,) for row in rewritten()]))
+    assert done.returncode == 0, done.stderr
+    assert json.loads(done.stdout) == []
+
+
+@pytest.mark.parametrize('pattern', NOT_PORTABLE)
+def test_a_pattern_the_two_languages_read_differently_is_not_rewritten(pattern):
+    assert portable.rewrite(pattern, whole=True) is None
+
+
+def test_the_digits_and_spaces_listed_are_the_ones_python_means():
+    digits = {start + n for start in portable.DIGIT_RUNS for n in range(10)}
+    spaces = {code for first, last in portable.SPACE_RUNS for code in range(first, last + 1)}
+    assert digits == {code for code in range(0x10000) if re.fullmatch(r'\d', chr(code))}
+    assert spaces == {code for code in range(0x10000) if re.fullmatch(r'\s', chr(code))}
+
+
+def test_a_prefix_is_matched_once_like_django_matches_it():
+    """Django takes a prefix, then tries what is under it on the rest, and never comes back
+    for another way to match the prefix."""
+    prefix = portable.rewrite(r'^(?:a|ab)', whole=False)
+    assert not prefix.settled
+    text = portable.once(prefix.text, 1) + 'c'
+    assert re.fullmatch(text, 'ac') and not re.fullmatch(text, 'abc')
+    assert re.fullmatch(prefix.text + 'c', 'abc')           # what a plain join would take
+    assert portable.rewrite(r'^[0-9]+/', whole=False).settled
+
+
+# Odd but valid Python to put where a url module has an expression or a statement.
+ODD_EXPRESSIONS = [
+    'x', 'None', '0', '-1', '"s"', 'f"{x}/"', 'x.y', 'x.y.z', 'x()', 'x.y()', 'x()()', 'x[0]',
+    'x[1:]', 'lambda r: None', '[]', '()', '{}', '[x]', '(x, "a")', '[*x]', 'x + y', 'x % y',
+    'x if y else z', '[p for p in x]', '[p for p in x if p]', '[p for a in x for p in a]',
+    'not x', 'x or y', 'x.urls', 'x().urls', 'self.x', 'super().get_urls()',
+    'super(X, self).get_urls()', 'X.get_urls(self)', 'self.get_urls()', 'path("a/", x)',
+    'path()', 'path(x)', 'path(*x)', 'path(route="a/", view=x)', 're_path(r"^(a", x)',
+    're_path("[", x)', 'include()', 'include(x)', 'include("x")', 'include((x,))',
+    'include((x, y, z))', 'include([])', 'include("")', 'include(".")', 'views', 'action()',
+    '"a" + "b"', 'b"x"', '...', '(x := 1)', '{"a": x}', '{**x}', 'x.register', 'router.urls',
+    'router.registry', 'type("X", (), {})', 'int', 'DefaultRouter(*x, **y)', 'urlpatterns',
+    'urlpatterns[0]', 'urlpatterns + urlpatterns', '[urlpatterns]', '10 ** 100', '-x',
+    '"%s" % x', 'x @ y', 'await_ready', 'include(urlpatterns)', 'include(router.urls)']
+ODD_STATEMENTS = [
+    'urlpatterns.insert(x, y)', 'urlpatterns.insert()', 'urlpatterns.pop(x)',
+    'urlpatterns.pop(0, 1)', 'del urlpatterns[x]', 'del urlpatterns', 'urlpatterns[x] = y',
+    'urlpatterns[::2] = []', 'urlpatterns[1:x] = y', 'urlpatterns += x', 'urlpatterns *= 2',
+    'urlpatterns: list', 'urlpatterns: list = x', 'urlpatterns = urlpatterns',
+    'urlpatterns.append()', 'urlpatterns.extend(x, y)', 'urlpatterns.sort()',
+    'urlpatterns.remove(x)', 'for a in x: urlpatterns.append(a)',
+    'for a, b in [(1, 2), 3]: urlpatterns.append(a)', 'for a.b in [1]: pass',
+    'for a in [1]:\n  for b in a: urlpatterns.append(b)', 'while x: urlpatterns.append(y)',
+    'with x: urlpatterns = []', 'try:\n  urlpatterns = x\nexcept E:\n  urlpatterns = y',
+    'if x: urlpatterns.clear()', 'router.register()', 'router.register(x)',
+    'router.register(*x)', 'router.registry.extend(x)', 'router = x', 'router, other = x',
+    'urlpatterns, x = [], 1', 'register_converter(x, y)', 'ROOT_URLCONF = x',
+    'from x import *', 'from . import urls', 'urlpatterns = [path("u/", include(urlpatterns))]',
+    'class R(SimpleRouter):\n  get_urls = x\nurlpatterns += R().urls',
+    'class Q(x.y, *z):\n  def get_urls(self): return [*self.get_urls()]\nurlpatterns = Q().urls',
+    'class P(SimpleRouter):\n  def get_urls(self):\n    if x: return []\n'
+    '    return super().get_urls()\nurlpatterns += P().urls',
+    'class O(SimpleRouter):\n  def get_urls(self): return [o.registry]\no = O()\n'
+    'urlpatterns = o.urls', 'def made(): return made()\nurlpatterns += made()']
+
+
+def bent(tree, random):
+    """A url module with a few of its expressions and statements swapped for odd ones."""
+    tree = copy.deepcopy(tree)
+    spots = [(parent, field, at) for parent in ast.walk(tree)
+             if not isinstance(parent, (ast.JoinedStr, ast.FormattedValue))
+             for field, value in ast.iter_fields(parent)
+             for at, child in (enumerate(value) if isinstance(value, list) else [(None, value)])
+             if isinstance(child, ast.expr) and not isinstance(child, ast.Starred)]
+    for _ in range(random.randint(1, 3)):
+        parent, field, at = random.choice(spots)
+        new = ast.parse(random.choice(ODD_EXPRESSIONS)).body[0].value
+        if at is None:
+            setattr(parent, field, new)
+        else:
+            getattr(parent, field)[at] = new
+    for _ in range(random.randint(0, 2)):
+        at = random.randint(0, len(tree.body))
+        tree.body[at:at] = ast.parse(random.choice(ODD_STATEMENTS)).body
+    return ast.unparse(ast.fix_missing_locations(tree))
+
+
+def test_no_url_module_stops_the_build(tmp_path):
+    """Whatever a url module or its views hold, the parser ends, loses at most what it could
+    not read and says so: it never raises, and its own safety net is never what catches the
+    source."""
+    root = tmp_path / 'project'
+    shutil.copytree(FIXTURE, root)
+    sources = {name: ast.parse((root / name).read_text(encoding='utf-8'))
+               for name in ('project/urls.py', 'shop/urls.py', 'shop/api.py', 'shop/views.py')}
+    random = Random(7)
+    made = 0
+    with warnings.catch_warnings():
+        warnings.simplefilter('ignore', SyntaxWarning)
+        for _ in range(400):
+            name = random.choice(sorted(sources))
+            try:
+                text = bent(sources[name], random)
+                compile(text, name, 'exec')
+            except (SyntaxError, ValueError, TypeError):   # the swap gave no valid module
+                continue
+            (root / name).write_text(text, encoding='utf-8')
+            said = io.StringIO()
+            with contextlib.redirect_stderr(said):
+                parse(str(root), ['project/urls.py'])
+            assert django_drf.FAILED not in said.getvalue(), text
+            (root / name).write_text(ast.unparse(sources[name]), encoding='utf-8')
+            made += 1
+    assert made > 300

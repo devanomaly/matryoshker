@@ -2,26 +2,30 @@
 
 The parser reads sources and never imports a project. Here each small project is also
 loaded for real, in a process of its own, and asked which method answers a request; the
-entry points have to say the same, a 404 included. A second test runs requests and records
-the methods of the project each one executes, to compare with `runs`. A third compares the
-table of framework classes with the sources of the framework.
+entry points have to say the same, a 404 included, for addresses a pattern refuses as well
+as for the ones it takes. Other tests run requests and record the declarations of the
+project each one executes, to compare with `runs`; ask the installed framework classes
+what their methods call, to compare with the parser's table; and check that what the
+parser cannot follow is said.
 
-Needs requirements-test.txt; skipped without it. Reference: docs/data-contract.md, 6.4.
+Needs requirements-test.txt; skipped without it. Reference: docs/data-contract.md, 6.4, 6.5.
 """
-import ast
 import json
 import re
 import subprocess
 import sys
-from pathlib import Path
 
 import pytest
 
 pytest.importorskip('django')
 pytest.importorskip('rest_framework')
 
-from pipeline.entry_points import django_drf, reset_parser_drops  # noqa: E402
+from conftest import skip_without_node_binary  # noqa: E402
+from pipeline.entry_points import (django_drf, outside_routes, parser_drops,  # noqa: E402
+                                   reset_parser_drops)
 from test_django_urls import parse  # noqa: E402
+
+OUTSIDE = 'outside'           # what the map says of a route no file of the project answers
 
 SETTINGS = ('SECRET_KEY = "x"\nROOT_URLCONF = "urls"\nALLOWED_HOSTS = ["*"]\n'
             'INSTALLED_APPS = ["django.contrib.contenttypes", "django.contrib.auth", '
@@ -35,14 +39,18 @@ os.environ["DJANGO_SETTINGS_MODULE"] = "settings"
 import django
 django.setup()
 from django.urls import Resolver404, resolve
-out = []
-for verb, address in json.loads(sys.argv[1]):
+out, here = [], os.getcwd()
+for verb, address in json.load(sys.stdin):
     try:
         view = resolve(address).func
     except Resolver404:
         out.append(None)
         continue
     name, cls = verb.lower(), getattr(view, "cls", None) or getattr(view, "view_class", None)
+    home = getattr(sys.modules.get((cls or view).__module__), "__file__", "") or ""
+    if not home.startswith(here) or not (cls or view).__name__.isidentifier():
+        out.append("outside")          # the framework's, or a view with no name of its own
+        continue
     actions = getattr(view, "actions", None)
     if actions is not None:
         served = name in actions and name in cls.http_method_names
@@ -65,13 +73,23 @@ import django
 django.setup()
 from django.test import RequestFactory
 from django.urls import resolve
+from django.views import View
 here, out = os.getcwd(), []
-for verb, address in json.loads(sys.argv[1]):
+def declared(code, owner):
+    """[file, Class.method, first line] of the method a frame runs, found by its code."""
+    for cls in owner.__mro__:
+        for held in vars(cls).values():
+            if getattr(getattr(held, "fget", held), "__code__", None) is code:
+                return [os.path.relpath(code.co_filename, here).replace(os.sep, "/"),
+                        cls.__qualname__ + "." + code.co_name, code.co_firstlineno]
+    return [code.co_filename, code.co_name, code.co_firstlineno]
+for verb, address in json.load(sys.stdin):
     ran = []
     def watch(frame, event, _arg):
         code = frame.f_code
-        if event == "call" and code.co_filename.startswith(here) and "self" in frame.f_locals:
-            ran.append(code.co_name)
+        if event == "call" and code.co_filename.startswith(here) \
+                and isinstance(frame.f_locals.get("self"), View):   # the view, no helper object
+            ran.append(declared(code, type(frame.f_locals["self"])))
     match = resolve(address)
     request = getattr(RequestFactory(), verb.lower())(address)
     sys.setprofile(watch)
@@ -79,13 +97,13 @@ for verb, address in json.loads(sys.argv[1]):
         response = match.func(request, *match.args, **match.kwargs)
     finally:
         sys.setprofile(None)
-    out.append([response.status_code, sorted(set(ran))])
+    out.append([response.status_code, sorted(map(list, set(map(tuple, ran))))])
 print(json.dumps(out))
 '''
 
 
 def ask(root, script, probes):
-    done = subprocess.run([sys.executable, '-c', script, json.dumps(probes)], cwd=root,
+    done = subprocess.run([sys.executable, '-c', script], input=json.dumps(probes), cwd=root,
                           capture_output=True, text=True, encoding='utf-8')
     assert done.returncode == 0, done.stderr
     return json.loads(done.stdout)
@@ -98,26 +116,53 @@ def write(root, files):
         path.write_text(text, encoding='utf-8')
 
 
-def matcher(route):
-    """The addresses a route of the map stands for, as a regular expression."""
-    parts = []
-    for text, slot in re.findall(r'([^<]+)|<([^>]*)>', route.strip('/')):
-        kind = slot.split(':')[0] if ':' in slot else ''
-        parts.append(text if text else {'int': r'\\d+', 'path': '.+'}.get(kind, '[^/]+')
-                     .replace('\\\\', '\\') if re.fullmatch(r'[\w:]+', slot) else slot)
-    return re.compile('/' + ''.join(parts) + '/?')
+CONVERTERS = {'int': '[0-9]+', 'slug': '[-a-zA-Z0-9_]+', 'path': '.+',
+              'uuid': '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'}
 
 
-def answer(entries, verb, address):
-    """What the map says of a request: the first route that matches, and its method."""
-    routes = sorted((order, route, verbs, entry['symbol']) for entry in entries
-                    for order, route, verbs in entry['routes'])
-    detailed = {symbol.split('.')[0] for _, _, _, symbol in routes if '.' in symbol}
-    routes = [r for r in routes if r[3] not in detailed]
-    first = next((r[1] for r in routes if matcher(r[1]).fullmatch(address)), None)
-    if first is None:
-        return None
-    return next((r[3] for r in routes if r[1] == first and (not r[2] or verb in r[2])), '405')
+def takes(route, address):
+    """Whether a route of the map takes an address: by its pattern when it has one, else by
+    its address as it reads. None when the map says it does not know."""
+    if len(route) > 3:
+        return re.fullmatch(route[3], address[1:]) is not None if route[3] else None
+    parts = [re.escape(text) if text else CONVERTERS.get(slot.split(':')[0], '[^/]+')
+             if ':' in slot else '[^/]+'
+             for text, slot in re.findall(r'([^<]+)|<([^>]*)>', route[1])]
+    return re.fullmatch(''.join(parts), address) is not None
+
+
+def in_order(entries, outside=()):
+    """Every route of the map with what it leads to, as the framework tries them. The entry
+    of a class is left out when its methods have their own."""
+    detailed = {e['symbol'].split('.')[0] for e in entries if '.' in e['symbol']}
+    routes = [(route, e['symbol']) for e in entries if e['symbol'] not in detailed
+              for route in e['routes']] + [(route, OUTSIDE) for route in outside]
+    return sorted(routes, key=lambda pair: pair[0][0])
+
+
+def answer(entries, verb, address, outside=()):
+    """What the map says of a request: the first route that takes it, and its method.
+
+    A route the map is not sure of does not settle it: the answer then starts with '?'
+    and names every candidate up to the first sure one.
+    """
+    routes, unsure = in_order(entries, outside), []
+    for route, symbol in routes:
+        taken = takes(route, address)
+        if taken is None and takes(route[:3], address):
+            unsure.append(symbol if not route[2] or verb in route[2] else '405')
+        if not taken:
+            continue
+        same = [s for r, s in routes if r[1] == route[1] and r[3:] == route[3:]
+                and (not r[2] or verb in r[2])]
+        found = same[0] if same else '405'
+        return '? ' + ' | '.join(unsure + [found]) if unsure else found
+    return '? ' + ' | '.join(unsure + ['None']) if unsure else None
+
+
+def agree(said, real):
+    """The map's answer is Django's, or names it among the ones it is not sure of."""
+    return said == real or str(said).startswith('? ') and str(real) in said[2:].split(' | ')
 
 
 VIEWS = '''
@@ -143,6 +188,40 @@ class Lists(viewsets.ViewSet):
 
 class Loans(viewsets.ModelViewSet):
     http_method_names = METHODS + ["get"]
+
+class Keyed(viewsets.ViewSet):
+    lookup_value_regex = "[0-9]+"
+    lookup_url_kwarg = "number"
+    def retrieve(self, request, number=None): return Response()
+    @action(detail=False, url_path=r"(?P<key>[a-z]+)")
+    def zeta(self, request, key=None): return Response()
+    @action(detail=False, url_path="export")
+    def alpha(self, request): return Response()
+    @action(detail=True, methods=["get", "post"])
+    def beta(self, request, number=None): return Response()
+    @beta.mapping.delete
+    def unbeta(self, request, number=None): return Response()
+    @action(detail=True, url_path="")
+    def gamma(self, request, number=None): return Response()
+
+class Narrow(Keyed):
+    lookup_value_regex = "[a-f]{2}"
+    lookup_field = "code"
+    lookup_url_kwarg = None
+    alpha = None
+    def zeta(self, request, key=None): return Response()
+    @action(detail=False)
+    def Beta(self, request): return Response()
+    @action(detail=False, url_path=r"(?P<key>[a-z]+)")
+    def omega(self, request, key=None): return Response()
+    def unbeta(self, request, code=None): return Response()
+
+class Counted(viewsets.ViewSet):
+    lookup_value_converter = "int"
+    def list(self, request, shelf=None): return Response()
+    def retrieve(self, request, pk=None, shelf=None): return Response()
+    @action(detail=True)
+    def pages(self, request, pk=None, shelf=None): return Response()
 
 class First(APIView):
     def get(self, request): return Response()
@@ -234,7 +313,209 @@ urlpatterns = [at("a/", mount([at("b/", views.plain)]))]
 from django.urls import path
 from django.views.generic import TemplateView
 urlpatterns = [path("about/", TemplateView.as_view(template_name="a.html"))]
-''', 'widgets.py': 'class TemplateView:\n    def post(self, request): pass\n'}, []),
+''', 'widgets.py': 'class TemplateView:\n    def post(self, request): pass\n'},
+        [('GET', '/about/'), ('POST', '/about/')]),
+    'a router whose parent lists its own urls': ({'urls.py': ROUTER + PATHS + '''
+class Parent(SimpleRouter):
+    def get_urls(self):
+        return [path("only/", views.plain)]
+class Child(Parent):
+    def get_urls(self):
+        return super().get_urls() + [path("more/", views.push)]
+router = Child()
+router.register("books", views.Books, basename="b")
+urlpatterns = [path("x/", include(router.urls))]
+'''}, [('GET', '/x/only/'), ('POST', '/x/more/'), ('GET', '/x/books/')]),
+    'a router whose urls go up three classes and a mixin': ({'urls.py': ROUTER + PATHS + '''
+class Extra:
+    def get_urls(self):
+        return [path("extra/", views.plain)] + super().get_urls()
+class Unused:
+    def get_urls(self):
+        return [path("unused/", views.plain)]
+class Low(Extra, SimpleRouter, Unused):
+    pass
+class Middle(Low):
+    def get_urls(self):
+        urls = super().get_urls()
+        urls.insert(0, path("books/", views.push))
+        return urls
+class Top(Middle):
+    def get_urls(self):
+        return [*Middle.get_urls(self), path("top/", views.First.as_view())]
+router = Top()
+router.register("books", views.Books, basename="b")
+urlpatterns = router.urls
+'''}, [('GET', '/extra/'), ('POST', '/books/'), ('GET', '/books/'), ('GET', '/books/7/'),
+       ('GET', '/top/'), ('GET', '/unused/')]),
+    'a router that skips a class with super(Class, self)': ({'urls.py': ROUTER + PATHS + '''
+class Parent(SimpleRouter):
+    def get_urls(self):
+        return [path("only/", views.plain)]
+class Child(Parent):
+    def get_urls(self):
+        return super(Parent, self).get_urls() + self.more()
+    def more(self):
+        return helper()
+def helper():
+    made = [path("more/", views.push)]
+    made.append(path("last/", views.plain))
+    return made
+router = Child()
+router.register("books", views.Books, basename="b")
+urlpatterns = [path("x/", include(router.urls))]
+'''}, [('GET', '/x/only/'), ('POST', '/x/more/'), ('GET', '/x/last/'), ('GET', '/x/books/')]),
+    'a router whose urls come from a function': ({'urls.py': ROUTER + PATHS + '''
+def get_urls():
+    return [path("only/", views.plain)]
+class Local(SimpleRouter):
+    def get_urls(self):
+        return get_urls()
+router = Local()
+router.register("books", views.Books, basename="b")
+urlpatterns = [path("x/", include(router.urls)), path("y/", include(get_urls()))]
+'''}, [('GET', '/x/only/'), ('GET', '/x/books/'), ('GET', '/y/only/')]),
+    'a default router with its root view and format suffixes': ({'urls.py': ROUTER + PATHS + '''
+class Quiet(DefaultRouter):
+    include_root_view = False
+class Mixed(SimpleRouter):
+    def get_urls(self):
+        return super().get_urls() + [path("mixed/", views.plain)]
+class Both(DefaultRouter, Mixed):
+    include_format_suffixes = True
+router = DefaultRouter()
+quiet = Quiet()
+both = Both()
+bare = DefaultRouter(trailing_slash=False)
+router.register("books", views.Books, basename="b")
+quiet.register("books", views.Books, basename="q")
+both.register("books", views.Books, basename="o")
+bare.register("books", views.Books, basename="a")
+urlpatterns = [path("api/", include(router.urls)), path("api/", views.plain),
+               path("quiet/", include(quiet.urls)), path("quiet/", views.plain),
+               path("both/", include(both.urls)), path("bare/", include(bare.urls))]
+'''}, [('GET', '/api/'), ('GET', '/api/.json'), ('GET', '/api/books/'), ('GET', '/api/books.json'),
+       ('GET', '/api/books/7.json'), ('GET', '/api/books/7.json/'), ('GET', '/api/books/7/x'),
+       ('GET', '/quiet/'), ('GET', '/quiet/books.api'), ('GET', '/both/mixed/'),
+       ('GET', '/both/mixed.json'), ('GET', '/both/'), ('GET', '/bare/books'),
+       ('GET', '/bare/books/'), ('GET', '/bare/books/7.json')]),
+    'extra actions in the order of their names': ({'urls.py': ROUTER + PATHS + '''
+router = SimpleRouter()
+slashless = SimpleRouter(trailing_slash=False)
+pathed = SimpleRouter(use_regex_path=False)
+router.register("keyed", views.Keyed, basename="k")
+router.register("narrow", views.Narrow, basename="n")
+router.register("", views.Keyed, basename="e")
+slashless.register("keyed", views.Keyed, basename="s")
+pathed.register("counted/<int:shelf>", views.Counted, basename="p")
+pathed.register("", views.Counted, basename="q")
+urlpatterns = [path("s/", include(slashless.urls)), path("p/", include(pathed.urls)),
+               path("y/", include(router.urls))]
+'''}, [('GET', '/y/keyed/export/'), ('GET', '/y/keyed/other/'), ('GET', '/y/keyed/12/'),
+       ('GET', '/y/keyed/ab/'), ('POST', '/y/keyed/12/beta/'), ('DELETE', '/y/keyed/12/beta/'),
+       ('GET', '/y/keyed/12/gamma/'), ('GET', '/y/narrow/export/'), ('GET', '/y/narrow/Beta/'),
+       ('GET', '/y/narrow/ab/'), ('GET', '/y/narrow/abc/'), ('DELETE', '/y/narrow/ab/beta/'),
+       ('GET', '/y/export/'), ('GET', '/y/12/'), ('GET', '/y/12/beta/'), ('GET', '/s/keyed/12'),
+       ('GET', '/s/keyed/12/'), ('GET', '/s/keyed/export'), ('GET', '/p/counted/3/7/'),
+       ('GET', '/p/counted/3/x/'), ('GET', '/p/counted/x/7/'), ('GET', '/p/counted/3/7/pages/'),
+       ('GET', '/p/7/'), ('GET', '/p/')]),
+    'a list changed by place': ({'urls.py': PATHS + '''
+urlpatterns = [path("ping/", views.plain), path("items/<slug:pk>/", views.First.as_view())]
+urlpatterns.insert(1, path("items/new/", views.push))
+urlpatterns.insert(-1, path("items/old/", views.plain))
+urlpatterns.insert(-99, path("ping/", views.First.as_view()))
+urlpatterns.insert(99, path("items/late/", views.plain))
+urlpatterns[2:2] = [path("items/cut/", views.Second.as_view())]
+urlpatterns[0:0] = (path("front/", views.plain),)
+urlpatterns[1] = path("ping/", views.push)
+urlpatterns.extend([path("gone/", views.plain), path("gone/", views.push)])
+del urlpatterns[-2]
+urlpatterns.append(path("last/", views.plain))
+urlpatterns.pop()
+urlpatterns.reverse()
+'''}, [('POST', '/items/new/'), ('GET', '/items/new/'), ('GET', '/items/old/'), ('POST', '/ping/'),
+       ('GET', '/ping/'), ('GET', '/items/late/'), ('POST', '/items/cut/'), ('GET', '/front/'),
+       ('POST', '/gone/'), ('GET', '/last/'), ('GET', '/items/other/')]),
+    'a list made again from what it was': ({'urls.py': PATHS + '''
+from rest_framework.urlpatterns import format_suffix_patterns
+urlpatterns = [path("a/", views.plain), path("b/<int:pk>/", views.First.as_view())]
+urlpatterns = format_suffix_patterns(urlpatterns)
+urlpatterns = [path("v2/", include(urlpatterns))] + urlpatterns
+urlpatterns += [path("late/", views.push)]
+shared = [path("c/", views.plain)]
+urlpatterns = urlpatterns + [path("s/", include(shared)), path("t/", include((shared, "t")))]
+shared.append(path("d/", views.push))
+'''}, [('GET', '/a/'), ('GET', '/a.json'), ('GET', '/v2/a/'), ('GET', '/v2/a.json'),
+       ('GET', '/v2/b/7/'), ('GET', '/v2/b/7.api'), ('GET', '/v2/v2/a/'), ('POST', '/late/'),
+       ('POST', '/v2/late/'), ('POST', '/late.json'), ('GET', '/s/c/'), ('POST', '/s/d/'),
+       ('POST', '/t/d/')]),
+    'a prefix that is matched once and not again': ({'urls.py': PATHS + '''
+urlpatterns = [
+    path("<path:p>/", include([path("<int:n>/", views.push)])),
+    re_path(r"^(?:a|ab)", include([path("c/", views.plain)])),
+    path("7/<int:pk>/", views.Second.as_view()),
+    path("abc/", views.First.as_view()),
+]
+'''}, [('GET', '/7/7/'), ('POST', '/7/7/'), ('POST', '/x/7/'), ('GET', '/abc/'), ('GET', '/ac/'),
+       ('GET', '/abc/c/')]),
+    'a framework view before a view of the project': ({'urls.py': PATHS + '''
+from django.views.generic import RedirectView, TemplateView
+urlpatterns = [
+    path("same/", TemplateView.as_view(template_name="a.html")),
+    path("same/", views.plain),
+    path("p/<int:pk>/", RedirectView.as_view(url="/")),
+    path("p/<slug:name>/", views.plain),
+    path("p/7/", views.push),
+    re_path(r"^q/(?P<pk>[0-9]+)/$", lambda request, pk: None),
+    path("q/<str:name>/", views.plain),
+]
+'''}, [('GET', '/same/'), ('GET', '/p/7/'), ('GET', '/p/seven/'), ('POST', '/p/7/'),
+       ('GET', '/q/7/'), ('GET', '/q/seven/')]),
+    'an include named by a constant': ({'urls.py': PATHS + '''
+from names import BRANCH, PAIR
+LEAF = "leaf"
+ROOT = "le"
+urlpatterns = [path("api/", include(LEAF)), path("b/", include(BRANCH)),
+               path("c/", include(ROOT + "af")), path("d/", include(PAIR)),
+               path("e/", include((LEAF, "tagged")))]
+for part in ("leaf", "twig"):
+    urlpatterns.append(path(f"{part}/", include(f"{part}")))
+''', 'names.py': 'TWIG = "twig"\nBRANCH = TWIG\nPAIR = (BRANCH, "paired")\n',
+        'leaf.py': PATHS + 'urlpatterns = [path("local/", views.plain)]\n',
+        'twig.py': PATHS + 'urlpatterns = [path("far/", views.push)]\n'},
+        [('GET', '/api/local/'), ('POST', '/b/far/'), ('GET', '/c/local/'), ('POST', '/d/far/'),
+         ('GET', '/e/local/'), ('GET', '/leaf/local/'), ('POST', '/twig/far/')]),
+    'patterns that accept less than their address shows': ({'urls.py': PATHS + r'''
+from django.urls import register_converter
+class Year:
+    regex = "[0-9]{4}"
+    def to_python(self, value): return int(value)
+    def to_url(self, value): return str(value)
+register_converter(Year, "year")
+def digits(request, pk): pass
+def byname(request, name): pass
+urlpatterns = [
+    re_path(r"^obj/(?P<pk>\d+)/$", digits),
+    path("obj/<slug:name>/", byname),
+    path("y/<year:y>/", digits),
+    path("y/<int:n>/", byname),
+    path("y/<uuid:u>/", views.plain),
+    path("y/<str:s>/", views.push),
+    re_path(r"^open/(?P<pk>[0-9]+)", digits),
+    re_path(r"loose/$", byname),
+    re_path(r"^v(?P<n>[0-9]+)/", include([path("deep/", views.plain),
+                                          re_path(r"^(?P<m>[0-9])x/$", digits)])),
+    path("files/<path:rest>/", include([path("x/", views.push)])),
+    path("files/<path:rest>", views.plain),
+    re_path(r"^word/(?P<w>\w+)/$", byname),
+    path("word/<str:w>/", views.plain),
+]
+'''}, [('GET', '/obj/42/'), ('GET', '/obj/foo/'), ('GET', '/obj/\u0664\u0662/'),
+       ('GET', '/y/2024/'), ('GET', '/y/24/'), ('GET', '/y/0b9d4b10-1b1c-4b6e-8f0a-3c2d1e0f9a8b/'),
+       ('GET', '/y/0B9D4B10-1B1C-4B6E-8F0A-3C2D1E0F9A8B/'), ('GET', '/open/7/and/more'),
+       ('GET', '/open/x'), ('GET', '/very/loose/'), ('GET', '/loose/x'), ('GET', '/v12/deep/'),
+       ('GET', '/v12/3x/'), ('GET', '/v123x/'), ('POST', '/files/a/x/'), ('GET', '/files/a/x/'),
+       ('GET', '/word/caf\u00e9/'), ('GET', '/word/a-b/')]),
 }
 
 
@@ -242,31 +523,121 @@ urlpatterns = [path("about/", TemplateView.as_view(template_name="a.html"))]
 def test_the_map_answers_what_django_answers(name, tmp_path):
     files, probes = PROJECTS[name]
     write(tmp_path, dict({'views.py': VIEWS}, **files))
+    reset_parser_drops()
     entries, _ = parse(str(tmp_path), ['urls.py'])
+    outside = list(outside_routes())
     truth = ask(tmp_path, ASK, probes)
-    assert [(p, answer(entries, *p)) for p in probes] == list(zip(probes, truth))
-    if not probes:          # everything mounted is the framework's own
+    said = [answer(entries, *p, outside) for p in probes]
+    assert [(p, s) for p, s, real in zip(probes, said, truth) if not agree(s, real)] == [], truth
+    if set(truth) == {OUTSIDE}:     # everything mounted is the framework's own
         assert entries == []
 
 
-@pytest.mark.parametrize('name', [n for n in PROJECTS if PROJECTS[n][1]])
-def test_the_map_has_no_route_django_refuses(name, tmp_path):
-    """The other direction: an address made up from each route resolves to its method."""
+# What an address is made of where a route has a parameter: values a pattern takes and
+# values it refuses, so that a route that says less than its pattern is caught.
+VALUES = ('7', 'new', 'a.b', 'a-b_1', 'Z', '\u00e9', '\u0663', 'a/b', '', ' ', '4.5',
+          '0b9d4b10-1b1c-4b6e-8f0a-3c2d1e0f9a8b')
+
+
+def addresses(routes):
+    """Addresses made up from the routes of a map: each parameter with each value, then
+    the same without the last slash, with one more segment after or before, with more text
+    in front, with a format suffix and with a line break at the end."""
+    made = []
+    for route in routes:
+        text = re.sub(r'\((\w+)\|[^)]*\)', r'\1', route[1])
+        slots = re.findall(r'<[^>]*>', text)
+        for at in range(max(len(slots), 1)):
+            for value in VALUES if slots else ('',):
+                fill = iter(value if n == at else '7' for n in range(len(slots)))
+                address = re.sub(r'<[^>]*>', lambda _: next(fill), text)
+                bare = address.rstrip('/')
+                made += [address, bare, bare + '/', bare + '/more/', bare + '.json',
+                         bare + '.json/', '/x' + address, '/x' + address[1:], address + '\n']
+    return list(dict.fromkeys(a for a in made if a.startswith('/')))
+
+
+@pytest.mark.parametrize('name', PROJECTS)
+def test_the_map_and_django_agree_on_every_address_made_from_its_routes(name, tmp_path):
+    """The other direction, refusals included: an address made up from a route goes where
+    Django sends it, and one the pattern refuses goes nowhere, or to the next route."""
     files, _ = PROJECTS[name]
     write(tmp_path, dict({'views.py': VIEWS}, **files))
+    reset_parser_drops()
     entries, _ = parse(str(tmp_path), ['urls.py'])
-    made, said = [], []
-    detailed = {e['symbol'].split('.')[0] for e in entries if '.' in e['symbol']}
-    for entry in entries:
-        if entry['symbol'] in detailed:         # the class itself; its methods follow
-            continue
-        for _, route, verbs in entry['routes']:
-            address = re.sub(r'\((\w+)\|[^)]*\)', r'\1', route).rstrip('/') + '/'
-            address = re.sub(r'<[^>]*>', '7', address)
-            for verb in verbs or ['GET']:
-                made.append((verb, address))
-                said.append(entry['symbol'])
-    assert made and ask(tmp_path, ASK, made) == said
+    outside = list(outside_routes())
+    routes = [route for route, _ in in_order(entries, outside)]
+    verbs = sorted({'GET'} | {verb for route in routes for verb in route[2]})
+    probes = [(verb, address) for address in addresses(routes) for verb in verbs]
+    assert probes
+    truth = ask(tmp_path, ASK, probes)
+    said = [answer(entries, *p, outside) for p in probes]
+    assert [(p, s, real) for p, s, real in zip(probes, said, truth) if not agree(s, real)] == []
+
+
+def test_a_browser_reads_the_patterns_of_the_map_like_python(tmp_path):
+    """Every pattern the map carries, on the addresses made from its routes: JavaScript,
+    with no flag and with `u`, takes the ones Python takes. With the test above, a page
+    that matches an address against a pattern says what Django says."""
+    skip_without_node_binary()
+    rows = []
+    for name, (files, _) in PROJECTS.items():
+        root = tmp_path / str(len(rows))
+        write(root, dict({'views.py': VIEWS}, **files))
+        reset_parser_drops()
+        entries, _ = parse(str(root), ['urls.py'])
+        routes = [route for route, _ in in_order(entries, list(outside_routes()))]
+        texts = [address[1:] for address in addresses(routes)]
+        rows += [(name, route[3], texts, [bool(re.fullmatch(route[3], t)) for t in texts])
+                 for route in routes if route[3:] and route[3]]
+    assert len(rows) > 50
+    script = '''
+const rows = JSON.parse(require('fs').readFileSync(0, 'utf8')), bad = [];
+for (const [name, text, texts, takes] of rows) for (const flags of ['', 'u']) {
+  const rx = new RegExp('^(?:' + text + ')$', flags);
+  texts.forEach((t, n) => { if (rx.test(t) !== takes[n]) bad.push([name, text, flags, t]); });
+}
+console.log(JSON.stringify(bad));
+'''
+    done = subprocess.run(['node', '-e', script], input=json.dumps(rows), capture_output=True,
+                          text=True, encoding='utf-8')
+    assert done.returncode == 0, done.stderr
+    assert json.loads(done.stdout) == []
+
+
+ORDER = '''
+import json, os, sys
+sys.path.insert(0, os.getcwd())
+sys.dont_write_bytecode = True
+os.environ["DJANGO_SETTINGS_MODULE"] = "settings"
+import django
+django.setup()
+from django.urls import get_resolver
+def walk(resolver):
+    for item in resolver.url_patterns:
+        if hasattr(item, "url_patterns"):
+            yield from walk(item)
+        else:
+            view = item.callback
+            actions = getattr(view, "actions", None) or {}
+            yield sorted([verb.upper(), view.cls.__name__ + "." + method]
+                         for verb, method in actions.items()) or [["", view.__name__]]
+print(json.dumps(list(walk(get_resolver()))))
+'''
+
+
+def test_the_routes_of_a_router_come_in_the_order_the_router_gives_them(tmp_path):
+    """Pattern by pattern, as Django holds them: the list route, the extra actions by name,
+    the detail route, the detail actions, for a lookup by regex and for one by converter."""
+    files, _ = PROJECTS['extra actions in the order of their names']
+    write(tmp_path, dict({'views.py': VIEWS}, **files))
+    entries, _ = parse(str(tmp_path), ['urls.py'])
+    said = []
+    for route, symbol in in_order(entries):
+        if not said or said[-1][0] != (route[1], route[3:]):
+            said.append(((route[1], route[3:]), []))
+        said[-1][1].extend([verb, symbol] for verb in route[2] or [''])
+    assert [sorted(pairs) for _, pairs in said] == ask(tmp_path, ORDER, [])
 
 
 HOOKS = {'views.py': '''
@@ -274,6 +645,7 @@ from django.http import HttpResponse
 from django.views.generic import RedirectView, TemplateView
 from rest_framework.generics import ListAPIView, RetrieveAPIView
 from rest_framework.response import Response
+from shared import Shared
 
 class Listing(ListAPIView):
     permission_classes = []
@@ -302,57 +674,169 @@ class Page(TemplateView):
     def get_context_data(self, **kwargs): return super().get_context_data(**kwargs)
     def render_to_response(self, context): return HttpResponse()
     def get_template_names(self): raise AssertionError
+
+class Rows:
+    model = type("Row", (), {"DoesNotExist": LookupError})
+    def get(self, **found): return object()
+
+class Kept(RetrieveAPIView):             # the framework's own get_object: it asks who may
+    permission_classes = []
+    def get_queryset(self): return Rows()
+    def get_permissions(self): return []
+    def get_serializer(self, *args): return type("S", (), {"data": {}})
+
+class Paged(ListAPIView):
+    permission_classes = []
+    def get_queryset(self): return []
+    @property
+    def paginator(self): return None
+    def get_serializer(self, *args, **kwargs): return type("S", (), {"data": []})
+
+class Shelf(ListAPIView):                # the names of `Nearer`, on a class no route asks
+    def get_queryset(self): raise AssertionError
+    def narrow(self, queryset): raise AssertionError
+
+class Nearer(Shared):
+    def narrow(self, queryset): return super().narrow(queryset)
+''', 'shared.py': '''
+from rest_framework.generics import ListAPIView
+from rest_framework.response import Response
+
+class Shared(ListAPIView):
+    permission_classes = []
+    def get_queryset(self): return []
+    def filter_queryset(self, queryset): return self.narrow(queryset)
+    def narrow(self, queryset): return queryset
+    def paginate_queryset(self, queryset): return None
+    def get_serializer(self, *args, **kwargs): return type("S", (), {"data": []})
 ''', 'urls.py': PATHS + '''
 urlpatterns = [path("list/", views.Listing.as_view()), path("one/", views.Single.as_view()),
-               path("away/", views.Away.as_view()), path("page/", views.Page.as_view())]
+               path("away/", views.Away.as_view()), path("page/", views.Page.as_view()),
+               path("near/", views.Nearer.as_view()), path("kept/<pk>/", views.Kept.as_view()),
+               path("paged/", views.Paged.as_view())]
 '''}
 
 
+def where_declared(index, path, symbol):
+    """[file, Class.method, first line of the declaration] of a target of `runs`, as the
+    index of the project has it; the line is None when the file declares no such method."""
+    owner, _, method = symbol.partition('.')
+    info = index.class_info(path, owner)
+    node = info.methods.get(method) if info else None
+    return [path, symbol, node and min([node.lineno] + [d.lineno for d in node.decorator_list])]
+
+
 def test_a_route_runs_the_methods_a_request_executes(tmp_path):
+    """`runs` names the very declarations a request executes: file, class and line, so a
+    method of the same name in another class or file is not taken for it."""
     write(tmp_path, HOOKS)
-    entries, _ = parse(str(tmp_path), ['urls.py'])
+    entries, index = parse(str(tmp_path), ['urls.py'])
     gets = [(e, r[1]) for e in entries for r in e['routes'] if 'GET' in r[2]]
-    assert len(gets) == 4
+    assert len(gets) == 7
     ran = ask(tmp_path, RUN, [('GET', route) for _, route in gets])
     for (entry, _), (status, methods) in zip(gets, ran):
         assert status in (200, 301, 302)
-        assert sorted(s.split('.')[1] for _, s in entry['runs']) == methods, entry['symbol']
+        assert sorted(where_declared(index, *run) for run in entry['runs']) == methods, \
+            entry['symbol']
+    near = [run for entry, route in gets if route == '/near/' for run in entry['runs']]
+    assert ('shared.py', 'Shared.narrow') in near and ('views.py', 'Nearer.narrow') in near
 
 
-def test_the_framework_table_matches_the_framework():
-    import django
-    import rest_framework
-    rest, views = Path(rest_framework.__file__).parent, Path(django.__file__).parent / 'views/generic'
-    seen = set()
-    for source in [rest / f'{m}.py' for m in ('mixins', 'generics', 'viewsets')] + [
-            views / f'{m}.py' for m in ('base', 'detail', 'edit', 'list')]:
-        for node in ast.parse(source.read_text(encoding='utf-8')).body:
-            if not isinstance(node, ast.ClassDef) or node.name not in django_drf.FRAMEWORK:
+# What the installed classes say of themselves, asked without the table: for each class
+# named on stdin its bases, and for every method a handler can reach on any of them what
+# that method calls on its object: `self.x(...)`, a property read through `self`, and
+# `super().x(...)`, the same method up the classes included.
+INSPECT = r"""
+import ast, importlib, inspect, json, os, sys, textwrap
+sys.path.insert(0, os.getcwd())
+os.environ["DJANGO_SETTINGS_MODULE"] = "settings"
+import django
+django.setup()
+HOMES = ["rest_framework." + m for m in ("views", "mixins", "generics", "viewsets")] + [
+    "django.views.generic." + m for m in ("base", "detail", "edit", "list")]
+wanted, starts = json.load(sys.stdin)
+
+def installed(name):
+    for home in HOMES:
+        found = getattr(importlib.import_module(home), name, None)
+        if inspect.isclass(found) and found.__module__ == home:
+            return found
+
+def function(cls, name, after=None):
+    order = cls.__mro__[:-1]
+    for owner in order[order.index(after) + 1 if after else 0:]:
+        held = vars(owner).get(name)
+        held = getattr(held, "fget", held)
+        if inspect.isfunction(held):
+            return owner, held
+    return None, None
+
+def calls(cls, name):
+    out, after = None, None
+    while True:
+        owner, found = function(cls, name, after)
+        if found is None:
+            return out
+        out, again = out or set(), False
+        tree = ast.parse(textwrap.dedent(inspect.getsource(found)))
+        called = {id(n.func) for n in ast.walk(tree) if isinstance(n, ast.Call)}
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Attribute) or node.attr not in names:
                 continue
-            seen.add(node.name)
-            bases, methods = django_drf.FRAMEWORK[node.name]
-            named = [ast.unparse(b).split('.')[-1] for b in node.bases]
-            assert tuple(b for b in named if b in django_drf.FRAMEWORK) == bases, node.name
-            known = {m for _, table in django_drf.FRAMEWORK.values() for m in table}
-            real = {f.name: calls_on_self(f) for f in node.body if isinstance(f, ast.FunctionDef)}
-            assert set(real) & known <= set(methods), node.name
-            for method, calls in methods.items():
-                listed = {c for c in calls if c != 'check_object_permissions'}
-                assert listed == {c for c in real[method] if c.split('.')[-1] in known}, \
-                    f'{node.name}.{method}'
-    assert seen == set(django_drf.FRAMEWORK)
+            value = node.value
+            if isinstance(value, ast.Call) and getattr(value.func, "id", "") == "super":
+                again = again or node.attr == name
+                out |= {node.attr} - {name}
+            elif getattr(value, "id", "") == "self" and (
+                    id(node) in called or node.attr in properties):
+                out.add(node.attr)
+        if not again:
+            return out
+        after = owner
+
+real = {name: installed(name) for name in wanted}
+missing = sorted(name for name, cls in real.items() if cls is None)
+real = {name: cls for name, cls in real.items() if cls is not None}
+family = {k for cls in real.values() for k in cls.__mro__[:-1]}
+names = {n for k in family for n, v in vars(k).items()
+         if inspect.isfunction(getattr(v, "fget", v))}
+properties = {n for k in family for n, v in vars(k).items() if isinstance(v, property)}
+reached = set()
+for cls in real.values():
+    todo = list(starts)
+    while todo:
+        method = todo.pop()
+        found = calls(cls, method)
+        if found is not None and (cls, method) not in reached:
+            reached.add((cls, method))
+            todo += found
+reached = sorted({method for _, method in reached})
+print(json.dumps({
+    "missing": missing, "reached": reached,
+    "bases": {name: [b.__name__ for b in cls.__bases__] for name, cls in real.items()},
+    "calls": {name: {m: None if calls(cls, m) is None else sorted(calls(cls, m))
+                     for m in reached} for name, cls in real.items()}}))
+"""
 
 
-def calls_on_self(function):
-    out = set()
-    for node in ast.walk(function):
-        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
-            value = node.func.value
-            if getattr(value, 'id', '') == 'self':
-                out.add(node.func.attr)
-            elif isinstance(value, ast.Call) and getattr(value.func, 'id', '') == 'super':
-                out.add(f'super.{node.func.attr}')
-    return out
+def test_the_framework_table_matches_the_framework(tmp_path):
+    """The table against the installed classes, which are asked without it: every method a
+    handler can reach on a class of the table calls there what the table says, and one the
+    table does not have is not reached. A class or a method left out of the table shows
+    as a method the installed class has and the table has not."""
+    write(tmp_path, {})
+    starts = sorted(set(django_drf.HTTP_METHODS) | set(django_drf.ROUTER_ACTIONS))
+    real = ask(tmp_path, INSPECT, [sorted(django_drf.FRAMEWORK), starts])
+    assert real['missing'] == []
+    wrong = []
+    for name, (bases, methods) in django_drf.FRAMEWORK.items():
+        assert list(bases) == [b for b in real['bases'][name] if b in django_drf.FRAMEWORK], name
+        assert set(methods) <= set(real['reached']), name       # nothing the check passes by
+        for method, calls in real['calls'][name].items():
+            said = django_drf.framework_calls(name, method)
+            if (None if said is None else sorted(set(said))) != calls:
+                wrong.append((f'{name}.{method}', said, calls))
+    assert wrong == []
 
 
 def test_what_is_left_out_is_said(tmp_path, capsys):
@@ -373,6 +857,133 @@ urlpatterns = odd.urls + [path("x/", views.First.as_view()), path("x/", views.pl
     assert '1 routes are declared and mounted nowhere, so they are not on the map: draft/' in said
     assert '1 routes never answer, because an earlier pattern takes their address: /x/ (plain)' \
         in said
+
+
+LEAF = PATHS + 'urlpatterns = [path("leaf/", views.plain)]\n'
+AFTER = ' + [path("x/", views.plain)]\n'
+
+# Sources this parser cannot follow: (urls.py, where it is mounted, what stderr says of it).
+# Each is one drop, keeps its place as an address the map is not sure of, and costs no
+# other route.
+UNREAD = {
+    'an include of what a function gives': (
+        PATHS + 'def build(): return __import__("leaf").urlpatterns\n'
+        'urlpatterns = [path("m/", include(build()))]' + AFTER,
+        '/m/', 'a value that is not a list of patterns the source shows (line 3)]: '
+               '/m/ line 4: include(build())'),
+    'an include of a setting no settings module gives': (
+        PATHS + 'from django.conf import settings\n'
+        'urlpatterns = [path("m/", include(settings.API_URLS))]' + AFTER,
+        '/m/', 'an include that cannot be followed (line 4)]: /m/ line 4'),
+    'an include of a name made at run time': (
+        PATHS + 'import os\nNAME = os.environ.get("URLS", "leaf")\n'
+        'urlpatterns = [path("m/", include(NAME))]' + AFTER,
+        '/m/', 'an include that cannot be followed (line 5)]: /m/ line 5: include(NAME)'),
+    'an include of a text with an unknown part': (
+        PATHS + 'import os\nurlpatterns = [path("m/", include(f"{os.name}.urls"))]' + AFTER,
+        '/m/', 'an include of a name the source does not give (line 4)]'),
+    'a list that includes itself': (
+        PATHS + 'urlpatterns = [path("m/", include("urls"))]' + AFTER,
+        '/m/', 'an include of urls, which is not followed (line 3)]'),
+    'a list that grows into itself': (
+        PATHS + 'urlpatterns = []\nurlpatterns += [path("m/", include(urlpatterns))]\n'
+        'urlpatterns +=' + AFTER[2:],
+        '/m/', 'a list that holds itself (line 4)]: /m/ line 4: include(urlpatterns)'),
+    'a member that is no pattern': (
+        PATHS + 'urlpatterns = [{"m/": views.plain}]' + AFTER,
+        '/', 'part of a url list is not read]: / line 3: {\'m/\': views.plain}'),
+    'a router on a class of a library': (
+        ROUTER + PATHS + '''
+from nested import NestedRouter
+class Own(NestedRouter):
+    def get_urls(self):
+        return super().get_urls() + [path("extra/", views.plain)]
+router = Own()
+router.register("books", views.Books, basename="b")
+urlpatterns = router.urls''' + AFTER,
+        '/', 'Own.get_urls is not read: the get_urls of nested.NestedRouter, which is not in '
+             'the extraction (line 9)]: / router'),
+    'a router that cuts its urls': (
+        ROUTER + PATHS + '''
+class Own(SimpleRouter):
+    def get_urls(self):
+        urls = super().get_urls()
+        if len(urls) > 3:
+            urls = urls[:3]
+        return urls
+router = Own()
+router.register("books", views.Books, basename="b")
+urlpatterns = router.urls''' + AFTER,
+        '/', 'Own.get_urls is not read: a statement that is not followed (line 9)]: / router'),
+    'a router whose urls hold the router': (
+        ROUTER + PATHS + '''
+class Own(SimpleRouter):
+    def get_urls(self):
+        return [path("again/", include(router.urls))]
+router = Own()
+router.register("books", views.Books, basename="b")
+urlpatterns = router.urls''' + AFTER,
+        '/again/', 'a router whose urls hold themselves (line 8)]'),
+}
+
+
+@pytest.mark.parametrize('name', UNREAD)
+def test_what_is_not_followed_is_a_drop_that_keeps_its_place(name, tmp_path, capsys):
+    text, mount, told = UNREAD[name]
+    write(tmp_path, {'views.py': VIEWS, 'leaf.py': LEAF, 'urls.py': text})
+    reset_parser_drops()
+    entries, _ = parse(str(tmp_path), ['urls.py'])
+    said = capsys.readouterr().err
+    assert parser_drops() == 1 and told in said, said
+    assert 'never answer' not in said and 'lead outside' not in said
+    # no route is made up for it, and the one after it is still there, in its place
+    assert [(e['symbol'], e['routes']) for e in entries] == [('plain', [[2, '/x/', []]])]
+    assert outside_routes() == [[0, mount, [], ''], [1, mount + '<path:rest>', [], '']]
+    assert answer(entries, 'GET', '/x/', outside_routes()) == (
+        '? outside | plain' if mount == '/' else 'plain')
+    assert answer(entries, 'GET', mount + 'leaf/', outside_routes()) == '? outside | None'
+
+
+def test_an_include_of_an_installed_package_is_not_a_drop(tmp_path, capsys):
+    write(tmp_path, {'views.py': VIEWS, 'urls.py': PATHS + '''
+urlpatterns = [path("m/", include("gone.urls"))]''' + AFTER})
+    reset_parser_drops()
+    entries, _ = parse(str(tmp_path), ['urls.py'])
+    assert parser_drops() == 0
+    assert '1 routes lead outside the extraction: /m/ (gone.urls)' in capsys.readouterr().err
+    assert [e['symbol'] for e in entries] == ['plain']
+    assert outside_routes() == [[0, '/m/', [], ''], [1, '/m/<path:rest>', [], '']]
+
+
+def test_a_place_the_source_does_not_give_is_said_and_takes_no_route(tmp_path, capsys):
+    """`insert` at an index only the run knows: the pattern is on the map, nothing is said
+    never to answer because of it, and the map does not choose between it and the rest."""
+    write(tmp_path, {'views.py': VIEWS, 'urls.py': PATHS + '''
+import os
+urlpatterns = [path("items/<slug:pk>/", views.First.as_view())]
+urlpatterns.insert(int(os.environ.get("AT", 0)), path("items/new/", views.push))
+'''})
+    reset_parser_drops()
+    entries, _ = parse(str(tmp_path), ['urls.py'])
+    said = capsys.readouterr().err
+    assert 'urls.py:6 (`insert` at a place the source does not say)' in said
+    assert 'never answer' not in said
+    assert [(e['symbol'], e['routes'][0][3:]) for e in entries] == [
+        ('push', ['']), ('First', []), ('First.get', [])]
+    probes = [('POST', '/items/new/'), ('GET', '/items/new/'), ('GET', '/items/old/')]
+    told = [answer(entries, *probe) for probe in probes]
+    assert told == ['? push | 405', '? 405 | First.get', 'First.get']
+    assert all(agree(*pair) for pair in zip(told, ask(tmp_path, ASK, probes)))
+
+
+def test_a_pattern_with_no_form_for_the_browser_says_so(tmp_path):
+    """`\\w` is any letter of any alphabet: the route is on the map with an empty pattern,
+    and the map names it as a candidate without saying it takes the address."""
+    files, _ = PROJECTS['patterns that accept less than their address shows']
+    write(tmp_path, dict({'views.py': VIEWS}, **files))
+    entries, _ = parse(str(tmp_path), ['urls.py'])
+    assert [r for e in entries for r in e['routes'] if r[1] == '/word/<w>/'][0][3] == ''
+    assert answer(entries, 'GET', '/word/caf\u00e9/').startswith('? byname | ')
 
 
 def test_a_registry_that_is_no_router_is_left_alone(tmp_path):
