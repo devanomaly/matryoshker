@@ -432,7 +432,9 @@ def sealed(repo, source, citation='app/loans.py:run'):
     ('if True:\n    def run():\n        return 1\nelse:\n    def run():\n        return 2\n',
      'if True', 'if False'),
     (A_RUN, 'return 1\n', 'return 1\n\n\nif not A:\n    A.run = None\n'),
-], ids=range(9))
+    ('import sys\nmatch sys.argv:\n    case [_]:\n        def run():\n            return 1\n'
+     '    case _:\n        def run():\n            return 2\n', 'case [_]', 'case [_, _]'),
+], ids=range(10))
 def test_every_declaration_behind_the_name_is_sealed(repo, source, old, new):
     sealed(repo, source, 'app/loans.py:A.run' if 'class A' in source else 'app/loans.py:run')
     edit(repo, old, new)

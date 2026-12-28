@@ -236,18 +236,23 @@ def covered(module, statements):
     """The source behind a name, as [(first line, last line, indentation, branches)].
 
     Each statement from its first decorator and, before it, the header of every `if`,
-    `try`, `except`, `with` and loop around it: what decides whether a declaration is made
-    is part of what was read. `branches` names the `else`, `except` or `finally` it is
-    under. A literal test decides nothing, since the branch it rules out is not read.
+    `try`, `except`, `with`, `match`, `case` and loop around it: what decides whether a
+    declaration is made is part of what was read. `branches` names the `else`, `except`
+    or `finally` it is under. A literal test decides nothing, since the branch it rules
+    out is not read. A `case` has no place of its own in the tree: it starts at its
+    pattern, indented under its `match`.
     """
     spans = set()
     for node in statements:
         around = [(outer, field) for outer, field in module.around(node)
-                  if isinstance(getattr(outer, 'body', None), list) and hasattr(outer, 'lineno')
+                  if isinstance(outer, (ast.stmt, ast.excepthandler, ast.match_case))
                   and not isinstance(outer, FUNCTIONS + (ast.ClassDef,))
                   and not (isinstance(outer, ast.If) and isinstance(outer.test, ast.Constant))]
-        spans |= {(outer.lineno, max(outer.lineno, outer.body[0].lineno - 1),
-                   outer.col_offset, ()) for outer, _ in around}
+        for (outer, _), (above, _) in zip(around, around[1:] + [(None, None)]):
+            at = outer.pattern if isinstance(outer, ast.match_case) else outer
+            inside = outer.cases[0].pattern if isinstance(outer, ast.Match) else outer.body[0]
+            spans.add((at.lineno, max(at.lineno, inside.lineno - 1),
+                       (above if at is not outer else outer).col_offset, ()))
         first = min([node.lineno] + [d.lineno for d in getattr(node, 'decorator_list', ())])
         spans.add((first, node.end_lineno, node.col_offset,
                    tuple(field for _, field in around if field != 'body')))
