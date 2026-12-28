@@ -347,7 +347,7 @@ def test_the_config_lists_folders_on_the_import_path(tmp_path):
         return data['imports'], extra['calls'].get('2', {}).get('x', []), said, fresh
 
     imports, calls, said, fresh = build(['shared'])
-    assert imports == [[2, 1]] and ['start', 1, 'Base.run', 5, {'on': ['Desk']}] in calls and fresh
+    assert imports == [[2, 1]] and ['start', 1, 'Base.run', 5, {'on': [[2, 'Desk']]}] in calls and fresh
     assert 'python_roots' not in said
     imports, calls, said, fresh = build(None)
     assert imports == [] and calls == [] and not fresh

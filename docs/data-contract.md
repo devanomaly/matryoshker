@@ -823,7 +823,8 @@ followed by `<path:rest>`.
 
 An inherited method also says what it `runs`: methods reached through `self` and `super()`,
 looked up from the mounted class, so an override counts and the version it replaces does
-not. Naming a method without calling it does not count. Where the way goes through the
+not. Where each search starts, and what a nested function runs, is read as for the call
+edges (8.2). Naming a method without calling it does not count. Where the way goes through the
 framework, the parser holds a table of its classes and of what each of their methods calls
 (`update` calls `get_object`, `get_serializer` and `perform_update`). The tests ask the
 installed classes, without the table, what every method a handler can reach calls on its
@@ -1143,8 +1144,9 @@ a library's), to a function (`delay` on a task function) or to an inherited meth
 `self` says that every call behind the edge is made
 on the object the caller itself runs on, so the class of that object decides which method
 runs: `true` through `self` or `cls`, `"super"` when one of them goes through `super()` or a
-base class that is named and given `self`; `on` names the classes of the object for which
-the call leads there. On an edge with `self` they are classes of the caller's own object,
+base class that is named and given `self`; `on` lists the classes of the object for which
+the call leads there, each as `[file index, "Class"]`: two classes of the same name in two
+files are two classes. On an edge with `self` they are classes of the caller's own object,
 listed when other classes make the call lead somewhere else, or out of the map. On any other edge they are the
 classes of the object the method was called on, listed when one of them is not the class
 that declares it. `k` and `via` together say that what ran was the attribute and not the
@@ -1241,10 +1243,24 @@ target. It also adds declarations the extractor does not see (a class under `if`
   `self.go()`, the `go` the class itself finds and the one of every class that inherits the
   code and finds another. A class with no `go` of its own (a mixin) still gets the edges of
   the classes that use it. All of them carry `self` (section 8). A property is not a target.
+- **Where the search starts is read in one place**, for these edges and for `runs` (6.4).
+  `self.go()` starts at the class of the object, `super().go()` past the class the code is
+  in, `super(Class, self).go()` past `Class`, all three in the resolution order of the
+  object; `Base.go(self)`, with `Base` one of the bases, is the `go` of `Base` whatever the
+  object. A `super(...)` whose class the source does not give (`super(type(self), self)`)
+  makes no edge, and is reported with the names that have several meanings.
 - A method called on another object says the class of that object when it is not the one
-  that declares the method (`Sub().list()` with `list` declared in `Base`: `on: ["Sub"]`).
+  that declares the method (`Sub().list()` with `list` declared in `Base`:
+  `on: [[2, "Sub"]]`, `Sub` being declared in `files[2]`).
 - A caller is `Class.method`, a function, the class (for code in its body) or `<module>`.
-  A nested function belongs to the one that contains it.
+  A nested function or a lambda belongs to the one that contains it, **and declaring it
+  does not run it**. Its decorators and defaults run where it is declared. Its body counts
+  as run when its host calls it (`inner()`, by any name it was given, or where it is
+  written), runs it through an attribute as for any function (`inner.delay()`), or gives it
+  to Python's own `sorted`, `min`, `max`, `map` or `filter`. One that is only returned, kept
+  or handed to anything else (a wrapper a decorator returns, a callback for `on_commit`)
+  leaves mentions (`k: "ref"`) of what it would call: who runs it, and whether, is not in
+  the host. A comprehension or a generator expression is read as part of its host.
 - One edge per `(caller, target)`; `isinstance` and its like are not uses. An edge reached
   both on the caller's own object and on another one says neither `self` nor `on`.
 - **A call on an attribute is a call of the attribute.** `target.__name__.upper()` leaves a

@@ -54,9 +54,10 @@ PRELOADED = frozenset((
 class Entity:
     """What an expression refers to.
 
-    `kind` is 'module', 'class', 'function', 'method', 'instance' or 'external'. `path`
-    is the file that declares it, `name` the class or function, `method` the method name
-    and `owner` the (path, class) the method was looked up on when it is inherited.
+    `kind` is 'module', 'class', 'function', 'method', 'instance', 'external' or 'super'.
+    `path` is the file that declares it, `name` the class or function, `method` the method
+    name and `owner` the (path, class) the method was looked up on when it is inherited;
+    for a `super(...)` in a method of `name`, the class the search starts past.
     `rest` lists the attributes left over after the last one that could be resolved:
     `Task.delay` on a class with no `delay` of its own is the class with rest ('delay',).
     `typed` marks an instance known by an annotation alone: the object may be of any
@@ -790,6 +791,80 @@ def own_nodes(function):
             stack.extend(reversed(list(ast.iter_child_nodes(node))))
 
 
+def past(order, after):
+    """The part of a resolution order a search goes through: all of it, or what comes
+    after a class, which is nothing when the class is not in it."""
+    if after is None:
+        return order
+    return order[order.index(after) + 1:] if after in order else []
+
+
+def own_object(flow, node, depth=0):
+    """The class whose object a name stands for in one of its methods: `self`, `cls`, or a
+    name that was given one of them. None for anything else."""
+    held = flow.reads.get(id(node), NOWHERE) if isinstance(node, ast.Name) else NOWHERE
+    found = {b.value[1] if b.kind == 'self' else
+             own_object(flow, b.value, depth + 1) if b.kind == 'value' and depth < 9 else None
+             for b in held}
+    return found.pop() if len(found) == 1 else None
+
+
+# What a queue's decorator adds to a function to have it run, there or elsewhere.
+HANDS_OVER = {'delay', 'apply_async', 'apply', 's', 'si', 'signature', 'subtask', 'map',
+              'starmap', 'chunks', 'run', 'send', 'send_with_options', 'enqueue',
+              'aenqueue', 'defer', 'defer_async', 'schedule', 'call_local', 'kiq',
+              'remote', 'spawn', 'submit'}
+# Python's own attributes that run the function they are read from,
+RUNS_IT = {'__call__', '__wrapped__', '__func__'}
+# and its own functions that call what they are given.
+CALLS_GIVEN = {'sorted', 'min', 'max', 'map', 'filter'}
+
+
+def runs_through(attr, function):
+    """Whether calling an attribute of a function runs the function."""
+    return attr in RUNS_IT or attr in HANDS_OVER and bool(getattr(function, 'decorator_list', ()))
+
+
+def inner_functions(flow, node, depth=0):
+    """The nested functions and lambdas an expression may stand for: the lambda written
+    there, or a name that was given one."""
+    if isinstance(node, ast.Lambda):
+        return [node]
+    found = []
+    for binding in flow.reads.get(id(node), ()) if isinstance(node, ast.Name) and depth < 9 else ():
+        if binding.kind == 'value':
+            found += inner_functions(flow, binding.value, depth + 1)
+        elif binding.kind == 'opaque' and isinstance(binding.node, FUNCTIONS):
+            found.append(binding.node)
+    return found
+
+
+def run_by(flow, call):
+    """The nested functions and lambdas a call runs.
+
+    The one it calls, the one an attribute of its own runs (`inner.delay()`, as for any
+    function) and those given to Python's `sorted`, `min`, `max`, `map` or `filter`. One
+    that is returned, kept or handed to anything else is named there and not run.
+    """
+    func = call.func
+    if isinstance(func, ast.Attribute):
+        return [fn for fn in inner_functions(flow, func.value) if runs_through(func.attr, fn)]
+    given = [func]
+    if isinstance(func, ast.Name) and func.id in CALLS_GIVEN and not flow.reads.get(id(func)):
+        given = call.args + [keyword.value for keyword in call.keywords]
+    return [fn for node in given for fn in inner_functions(flow, node)]
+
+
+def run_with(flow, function):
+    """A function, or a module, and the nested functions and lambdas that run when it does."""
+    found = [function]
+    for one in found:                               # grows while it is walked
+        for node in own_nodes(one):
+            if isinstance(node, ast.Call):
+                found += [fn for fn in run_by(flow, node) if fn not in found]
+    return found
+
+
 def decorated(node, *names):
     """Whether a function carries one of these decorators, bare or as an attribute."""
     return any(getattr(d, 'id', getattr(d, 'attr', '')) in names
@@ -1158,10 +1233,7 @@ class PyIndex:
 
         None as well when a nearer class gives the name another value (`save = None`).
         """
-        order = self.mro(path, name)
-        if after is not None and after in order:
-            order = order[order.index(after) + 1:]
-        for owner in order:
+        for owner in past(self.mro(path, name), after):
             info = self.class_info(*owner)
             if info and method in info.methods:
                 return owner
@@ -1179,19 +1251,76 @@ class PyIndex:
                         self._children.setdefault(owner, []).append((file, cls))
         return self._children.get((path, name), [])
 
-    def super_targets(self, path, name, method, own=False):
-        """{declaring class: [classes of the object]} for `super().method` written in a class.
+    def own_read(self, path, node, args=(), depth=0):
+        """(method name, where its search starts) when `node` is a method read on the object
+        its own method runs on; None when it is read on anything else.
+
+        The start is (base, after): the MRO searched is that of `base`, or of the class of
+        the object when `base` is None, past the class `after`, or from its first class
+        when `after` is None.
+
+            self.go(), cls.go()          (None, None)
+            super().go()                 (None, the class the code is in)
+            super(Class, self).go()      (None, Class)
+            Base.go(self)                (Base, None), `args` being those of the call
+
+        A `super(...)` whose class the source does not settle is read on nothing (`_super`).
+        """
+        flow = self.modules[path].flow
+        if isinstance(node, ast.Name) and depth < 9:
+            # go = self.go; go(): the name stands for what it was given
+            given = {self.own_read(path, b.value, (), depth + 1) if b.kind == 'value' else None
+                     for b in flow.reads.get(id(node), NOWHERE)}
+            return given.pop() if len(given) == 1 else None
+        if not isinstance(node, ast.Attribute):
+            return None
+        if isinstance(node.value, ast.Call) and id(node.value) in flow.owners:
+            held = self.resolve_expr(path, node.value)
+            return held and (node.attr, (None, held.owner))
+        if own_object(flow, node.value):
+            return node.attr, (None, None)
+        own = own_object(flow, args[0]) if args else None
+        named = self.resolve_expr(path, node.value) if own else None
+        if named is not None and named.kind == 'class' and not named.rest \
+                and (named.path, named.name) in self.mro(path, own):
+            return node.attr, ((named.path, named.name), None)
+        return None
+
+    def _super(self, path, call):
+        """What a `super(...)` in a method stands for, with the class it starts past.
+
+        That is the class the code is in, or the one named first when the second argument
+        is the method's own object. Anything else (`super(type(self), self)`) is not in
+        the source: None, and the classes it may start past are put on record.
+        """
+        flow = self.modules[path].flow
+        own, named = flow.owners[id(call)], None
+        if not call.args:
+            named = Entity('class', path, own)
+        elif len(call.args) == 2 and own_object(flow, call.args[1]) == own:
+            named = self.resolve_expr(path, call.args[0])
+        if named is not None and named.kind == 'class' and not named.rest:
+            return Entity('super', path, own, owner=(named.path, named.name))
+        self.ambiguous[path, call.lineno, source_text(call)] = [
+            f'{file}:{cls}' for file, cls in self.mro(path, own)]
+        return None
+
+    def own_targets(self, own, start, method):
+        """{declaring class: [classes of the object]} of a method read in the code of `own`
+        on the object it runs on, its search starting where `start` says (`own_read`).
 
         Which method that is depends on the object: in `class D(B, C)`, the `super()` of B
         goes to C. So every class that inherits the code is asked, the class itself first.
-        `own` asks the same of `self.method`, which starts at the class of the object.
+        The list is empty when all of them find the method in that class.
         """
-        found = {}
-        for receiver in [(path, name)] + self.descendants(path, name):
-            owner = self.find_method(*receiver, method, after=None if own else (path, name))
+        base, after = start
+        found, asked = {}, [own] + self.descendants(*own)
+        for receiver in asked:
+            owner = self.find_method(*(base or receiver), method, after)
             if owner is not None:
                 found.setdefault(owner, []).append(receiver)
-        return found
+        return {owner: [] if len(classes) == len(asked) else classes
+                for owner, classes in found.items()}
 
     def runs(self, path, name, method, outside=lambda _base, _method: None):
         """[(path, 'Class.method')] that calling `method` on an instance runs on that object.
@@ -1202,19 +1331,19 @@ class PyIndex:
         `outside(base, method)` lists what `method` calls on the object when `base`, a class
         declared outside the extraction, has it, and None when it does not.
         """
-        found, todo, seen = [], [(method, None)], set()
+        found, todo, seen = [], [(method, (None, None))], set()
         order = self.full_mro(path, name)
-        for called, after in todo:                  # grows while it is walked
-            if (called, after) in seen:
+        for called, start in todo:                  # grows while it is walked
+            if (called, start) in seen:
                 continue
-            seen.add((called, after))
-            for at in range(order.index(after) + 1 if after else 0, len(order)):
-                owner = order[at]
+            seen.add((called, start))
+            base, after = start
+            for owner in past(self.full_mro(*base) if base else order, after):
                 if owner[0] is None:                # a base the project does not declare
                     calls = outside(owner[1], called)
                     if calls is None:
                         continue
-                    todo += [(other, None) for other in calls]
+                    todo += [(other, (None, None)) for other in calls]
                     break
                 info = self.class_info(*owner)
                 if info and called in info.methods:
@@ -1226,22 +1355,25 @@ class PyIndex:
         return found
 
     def _self_calls(self, owner, node, path, name):
-        """(method, class to start after) of what a method calls on its own object."""
-        out, called = [], {id(n.func) for n in ast.walk(node) if isinstance(n, ast.Call)}
-        for part in ast.walk(node):
-            if not isinstance(part, ast.Attribute) or not isinstance(part.ctx, ast.Load):
-                continue
-            after = None
-            if isinstance(part.value, ast.Call) and getattr(part.value.func, 'id', '') == 'super':
-                after = owner
-            elif not is_self_attr(part):
-                continue
-            if id(part) not in called:
-                found = self.find_method(path, name, part.attr, after)
-                if found is None or not decorated(self.class_info(*found).methods[part.attr],
-                                                  'property', 'cached_property'):
-                    continue
-            out.append((part.attr, after))
+        """(method, where its search starts) of what a method calls on its own object."""
+        flow = self.modules[owner[0]].flow
+        parts = [part for function in run_with(flow, node) for part in own_nodes(function)]
+        out, called = [], {id(n.func) for n in parts if isinstance(n, ast.Call)}
+        for part in parts:
+            if isinstance(part, ast.Call):
+                read = self.own_read(owner[0], part.func, part.args)
+            else:
+                # read and not called there: only a property runs
+                read = self.own_read(owner[0], part) if isinstance(part, ast.Attribute) \
+                    and isinstance(part.ctx, ast.Load) and id(part) not in called else None
+                if read:
+                    attr, (base, after) = read
+                    found = self.find_method(*(base or (path, name)), attr, after)
+                    if found is None or not decorated(self.class_info(*found).methods[attr],
+                                                      'property', 'cached_property'):
+                        continue
+            if read:
+                out.append(read)
         return out
 
     def full_mro(self, path, name):
@@ -1306,10 +1438,9 @@ class PyIndex:
         if entity.kind == 'super':
             # one method, whatever the object: a mixin's `super()` may reach it in one class
             # that uses the mixin and leave the project in another
-            found = self.super_targets(entity.path, entity.name, attr)
-            sure = len(found) == 1 and len(next(iter(found.values()))) == \
-                1 + len(self.descendants(entity.path, entity.name))
-            return Entity('method', *next(iter(found)), attr) if sure else entity.with_rest(attr)
+            found = self.own_targets((entity.path, entity.name), (None, entity.owner), attr)
+            return Entity('method', *next(iter(found)), attr) if list(found.values()) == [[]] \
+                else entity.with_rest(attr)
         if entity.kind in ('class', 'instance'):
             owner = self.find_method(entity.path, entity.name, attr)
             if owner is not None:
@@ -1405,9 +1536,8 @@ class PyIndex:
                 return None
             return self._agreed(found, path, node, source_text(node))
         if isinstance(node, ast.Call):
-            owner = self.modules[path].flow.owners.get(id(node)) if path in self.modules else None
-            if owner:
-                return Entity('super', path, owner)
+            if path in self.modules and id(node) in self.modules[path].flow.owners:
+                return self._super(path, node)
             called = self.resolve_expr(path, node.func)
             if called is None or called.kind == 'external':
                 return called and Entity('external', name=f'{called.name}()')
@@ -1484,8 +1614,8 @@ class PyIndex:
         called there (passed as an argument, listed in a class attribute), and `via` lists
         what was reached through it (`delay` on a task class that inherits it from
         outside, or the inherited method when the edge goes to the class that was used).
-        `self` says the call is made on the caller's own object, and `on` names the classes
-        of the object for which the call leads there.
+        `self` says the call is made on the caller's own object, and `on` lists the classes
+        of the object for which the call leads there, each as (file, class).
         """
         module = self.modules.get(path)
         if module is None:
@@ -1666,20 +1796,17 @@ class CallCollector:
 
     # Calls whose class arguments are type tests, not uses.
     TYPE_TESTS = {'isinstance', 'issubclass', 'cast'}
-    # What a queue's decorator adds to a function to have it run, there or elsewhere.
-    HANDS_OVER = {'delay', 'apply_async', 'apply', 's', 'si', 'signature', 'subtask', 'map',
-                  'starmap', 'chunks', 'run', 'send', 'send_with_options', 'enqueue',
-                  'aenqueue', 'defer', 'defer_async', 'schedule', 'call_local', 'kiq',
-                  'remote', 'spawn', 'submit'}
-    # Python's own attributes that run the function they are read from,
-    RUNS_IT = {'__call__', '__wrapped__', '__func__'}
-    # and those that only say something about a class or an object.
+    # Python's own attributes that only say something about a class or an object.
     ABOUT_IT = {'__name__', '__qualname__', '__doc__', '__module__', '__dict__', '__class__',
                 '__annotations__', '__mro__', '__bases__', '__subclasses__', '__slots__'}
 
     def __init__(self, index, path):
         self.index, self.path = index, path
         self.edges, self.at, self.how = [], {}, {}
+        self.flow = index.modules[path].flow
+        # the nested functions and lambdas that run when the declaration being read does,
+        # and whether what is being read is not one of them: what it calls is only named
+        self.live, self.named = set(map(id, run_with(self.flow, index.modules[path].tree))), False
 
     def visit_top(self, stmt):
         self._statement(stmt, MODULE_CALLER, None, False)
@@ -1697,17 +1824,26 @@ class CallCollector:
                 self._statement(part, name, owner, inside)
             for stmt in node.body:
                 self._statement(stmt, name, (self.path, node.name) if top else owner, inside)
-        elif isinstance(node, FUNCTIONS):
-            name = caller
-            if not inside and caller == MODULE_CALLER:
+        elif isinstance(node, FUNCTIONS + (ast.Lambda,)):
+            name, body = caller, node.body
+            if isinstance(node, ast.Lambda):
+                body = [body]
+            elif not inside and caller == MODULE_CALLER:
                 name = node.name
             elif not inside and owner and caller == owner[1]:
                 name = f'{owner[1]}.{node.name}'
-            for part in node.decorator_list + node.args.defaults + \
+            # decorators and defaults run where the function is declared, its body when
+            # it is called: by itself for a declaration, with its host for a nested one
+            for part in getattr(node, 'decorator_list', []) + node.args.defaults + \
                     [d for d in node.args.kw_defaults if d]:
                 self._statement(part, name, owner, inside)
-            for stmt in node.body:
+            held = self.live, self.named
+            if name != caller:
+                self.live = set(map(id, run_with(self.flow, node)))
+            self.named = self.named or id(node) not in self.live
+            for stmt in body:
                 self._statement(stmt, name, owner, True)
+            self.live, self.named = held
         elif isinstance(node, ast.AnnAssign):
             if node.value is not None:
                 self._statement(node.value, caller, owner, inside)
@@ -1737,7 +1873,7 @@ class CallCollector:
                 entity = None
         if entity is not None:
             self._emit(caller, entity, node.lineno, self._unproven(entity), own,
-                       self._receiver(func, own, node.args))
+                       self.index.own_read(self.path, func, node.args))
         if not isinstance(func, ast.Name):
             # `A().b(x)` and `f(x).c()`: the inner call is a call of its own
             inner = func
@@ -1766,10 +1902,7 @@ class CallCollector:
         if entity.kind in ('function', 'method') and first != '()':
             if '()' not in entity.rest[1:2] and len(entity.rest) > 1:
                 return 'ref'                        # an attribute of the attribute
-            node = self.index.function_node(entity)
-            return None if first in self.RUNS_IT or (
-                first in self.HANDS_OVER and node is not None and node.decorator_list) \
-                else 'ref'
+            return None if runs_through(first, self.index.function_node(entity)) else 'ref'
         if entity.kind in ('class', 'instance') and first in self.ABOUT_IT:
             return 'ref'
         if entity.kind == 'instance' and entity.typed and entity.rest and \
@@ -1786,7 +1919,7 @@ class CallCollector:
                 # a local alias (`task = SolveTask`) was already recorded where it was made
                 if not (inside and isinstance(node, ast.Name) and self._is_alias(node)):
                     self._emit(caller, entity, node.lineno, 'ref', owner if inside else None,
-                               self._receiver(node, owner if inside else None))
+                               self.index.own_read(self.path, node))
                 return
         if isinstance(node, ast.Attribute):
             inner = node.value
@@ -1796,9 +1929,8 @@ class CallCollector:
                 self._statement(inner, caller, owner, inside)
 
     def _is_alias(self, node):
-        flow = self.index.modules[self.path].flow
-        held = flow.reads.get(id(node), NOWHERE)
-        return bool(held) and not held & flow.at_end(node.id) \
+        held = self.flow.reads.get(id(node), NOWHERE)
+        return bool(held) and not held & self.flow.at_end(node.id) \
             and all(b.kind == 'value' for b in held)
 
     def _root_class(self, node, own):
@@ -1814,65 +1946,29 @@ class CallCollector:
                 return entity, '.'.join(reversed(names))
         return None, ''
 
-    def _receiver(self, node, own=None, args=(), depth=0):
-        """'self' or 'super' when `node` is read on the object its own method runs on."""
-        flow = self.index.modules[self.path].flow
-
-        def mine(name, depth=0):
-            held = flow.reads.get(id(name), NOWHERE) if isinstance(name, ast.Name) else NOWHERE
-            return bool(held) and depth < 9 and all(
-                b.kind == 'self' or b.kind == 'value' and mine(b.value, depth + 1) for b in held)
-        if isinstance(node, ast.Name) and depth < 9:
-            # go = self.go; go(): the name stands for what it was given
-            given = {self._receiver(b.value, own, (), depth + 1) if b.kind == 'value' else ''
-                     for b in flow.reads.get(id(node), NOWHERE)}
-            return given.pop() if len(given) == 1 else ''
-        if not isinstance(node, ast.Attribute):
-            return ''
-        if isinstance(node.value, ast.Call):
-            return 'super' if id(node.value) in flow.owners else ''
-        if mine(node.value):
-            return 'self'
-        # Base.go(self) in a class that inherits from Base: the object stays, and the method
-        # is the one that was named
-        named = self.index.resolve_expr(self.path, node.value) \
-            if own and args and mine(args[0]) else None
-        return 'super' if named is not None and named.kind == 'class' and not named.rest \
-            and (named.path, named.name) in self.index.mro(*own) else ''
-
-    def _emit(self, caller, entity, line, kind, own, receiver=''):
-        if entity.kind == 'super' and entity.rest:
-            # one edge per method it may be, each saying for which objects
-            for target, receivers in self.index.super_targets(
-                    entity.path, entity.name, entity.rest[0]).items():
-                self._add(caller, target[0], f'{target[1]}.{entity.rest[0]}', line, kind, '',
-                          [name for _, name in receivers], 'super')
+    def _emit(self, caller, entity, line, kind, own, mine=None):
+        if mine and own and (entity.kind in ('method', 'super')
+                             or entity.rest and own == (entity.path, entity.name)):
+            # self.go(), super().go(): what runs is the `go` the class of the object finds,
+            # so there is one edge per method it may be, each saying for which classes
+            attr, start = mine
+            for target, classes in self.index.own_targets(own, start, attr).items():
+                if not decorated(self.index.class_info(*target).methods[attr],
+                                 'property', 'cached_property'):
+                    self._add(caller, target[0], f'{target[1]}.{attr}', line, kind, '', classes,
+                              'super' if any(start) else 'self')
             return
         if entity.kind not in ('class', 'function', 'method', 'instance'):
             return
         via = '.'.join(r for r in entity.rest if r != '()')
-        method = (None if via else entity.method) if entity.kind == 'method' else via
-        if receiver == 'self' and own and method and '.' not in method and (
-                entity.kind == 'method' or own == (entity.path, entity.name)
-                and self.index.find_method(*own, method) is None):
-            # self.go(): what runs is the `go` of the class of the object, so a class that
-            # inherits this code and has its own gets an edge too
-            found = self.index.super_targets(*own, method, own=True)
-            for target, receivers in found.items():
-                if decorated(self.index.class_info(*target).methods[method],
-                             'property', 'cached_property'):
-                    continue
-                self._add(caller, target[0], f'{target[1]}.{method}', line, kind, '', [] if
-                          len(found) == 1 and own in receivers else [n for _, n in receivers], 'self')
-            return
         if entity.kind == 'instance' and not via:
             return                                  # calling an instance: __call__ unknown
         if entity.kind == 'instance' and own == (entity.path, entity.name):
             return                                  # self.<attribute nothing declares>
         if entity.kind == 'method' and not via:
-            # the class of the object it is called on, or that it stays on the same object
-            self._add(caller, entity.path, entity.symbol, line, kind, via, [] if receiver else
-                      [(entity.owner or (entity.path, entity.name))[1]], receiver)
+            # the class of the object it is called on
+            self._add(caller, entity.path, entity.symbol, line, kind, via,
+                      [entity.owner or (entity.path, entity.name)])
         else:
             self._add(caller, entity.path, entity.symbol, line, kind, via)
         if entity.owner is not None and entity.owner != own:
@@ -1884,6 +1980,7 @@ class CallCollector:
         """One edge per (caller, target): the first line, and all it was reached for."""
         if path == self.path and symbol == caller:
             return
+        kind = 'ref' if self.named else kind
         key = (caller, path, symbol)
         if key not in self.at:
             self.at[key] = len(self.edges)
@@ -1899,9 +1996,9 @@ class CallCollector:
         """Say on each edge which object it is about, now that all its calls are known.
 
         `self` when every call is made on the caller's own object, `"super"` when one of
-        them goes through `super()`, and then `on` names the classes of that object for
-        which it leads there, unless it does for all of them. On another object, `on` names
-        its classes when one of them inherits the method.
+        them goes through `super()`, and then `on` lists the classes of that object for
+        which it leads there, unless it does for all of them. On another object, `on` lists
+        its classes when one of them inherits the method. A class is (file, name).
         """
         for key, at in self.at.items():
             extra = self.edges[at][4]
@@ -1911,5 +2008,6 @@ class CallCollector:
                 extra['self'] = 'super' if any(mine == 'super' for mine, _ in said) else True
                 if all(on for _, on in said):
                     extra['on'] = names
-            elif not any(mine for mine, _ in said) and names not in ([], key[2].split('.')[:1]):
+            elif not any(mine for mine, _ in said) and \
+                    names not in ([], [(key[1], key[2].split('.')[0])]):
                 extra['on'] = names
