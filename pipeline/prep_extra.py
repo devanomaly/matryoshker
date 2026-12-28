@@ -96,7 +96,12 @@ def build_symbols(results):
 
 
 def run_parsers(config, repo_root, class_file, path_index, index=None):
-    """Run the configured route parsers and return their entry points, with file indices."""
+    """Run the configured route parsers and return their entry points, with file indices.
+
+    What the parsers log (the drops, the routes that lead outside) is of this run alone:
+    nothing an earlier one logged is left, also when there is no parser to run.
+    """
+    reset_parser_drops()
     parsers = config['entry_points']['parsers'] if config else []
     if not parsers:
         return []
@@ -105,7 +110,6 @@ def run_parsers(config, repo_root, class_file, path_index, index=None):
     if declares_files and not repo_root:
         raise SystemExit('--repo: required because entry_points.parsers declares files')
 
-    reset_parser_drops()
     entry_points = []
     for n, entry in enumerate(parsers):
         module = get_parser(entry['name'], '--config')

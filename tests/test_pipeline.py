@@ -457,6 +457,13 @@ def test_run_parsers_known_kind_passes_through(monkeypatch, capsys):
     assert entries[0]['kind'] == 'cron'
 
 
+def test_a_run_with_no_parser_leaves_nothing_of_the_run_before(capsys):
+    entry_points_pkg.record_parser_drop('fake', 'urls.py', 'no view', '/x/')
+    entry_points_pkg.record_outside_routes([[0, '/about/', []]])
+    assert prep_extra.run_parsers(None, None, {}, {}) == []
+    assert (entry_points_pkg.parser_drops(), entry_points_pkg.outside_routes()) == (0, [])
+
+
 # ---------------------------------------------------------------------------
 # Entry-point merge — data-contract section 6.2
 # ---------------------------------------------------------------------------
