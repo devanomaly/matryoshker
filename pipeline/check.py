@@ -387,14 +387,13 @@ class Code:
             first, last = line_range(symbol)
             lines = file_lines(self.text(path))[first - 1:last]
         elif found:
-            source, name, statements = found
+            source, name, spans = found
             lines, last = [], 0
-            for node in statements:
-                first = min([node.lineno] + [d.lineno for d in
-                                             getattr(node, 'decorator_list', ())])
+            for first, end, indent, branches in spans:
                 if first > last:                    # not inside the one before
-                    lines += self._python(source, first, node.end_lineno, node.col_offset)
-                    last = node.end_lineno
+                    lines += [f'<{branch}>' for branch in branches]
+                    lines += self._python(source, first, end, indent)
+                    last = end
             if (source, name) != (path, symbol):
                 where = f'@{source}:{name}'
         elif path in self._index(path).modules:

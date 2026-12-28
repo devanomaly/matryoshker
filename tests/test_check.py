@@ -355,6 +355,10 @@ GONE = [
     ('A', A_RUN + 'A = None\n'),
     ('B.run', BASE + 'class A(Base):\n    def run(self):\n        return 1\n    run = None\n'
               '\n\nclass B(A):\n    pass\n'),
+    ('A.run', A_RUN + 'del A.run\n'),
+    ('A.run', A_RUN + 'A.run = None\n'),
+    ('B.run', BASE + 'class B(Base):\n    pass\n\n\ndel Base.run\n'),
+    ('run', 'if False:\n    def run():\n        return 1\n'),
 ]
 KEPT = [
     ('run', RUN),
@@ -380,6 +384,9 @@ KEPT = [
     ('B.run', BASE + 'class A(Base):\n    def run(self):\n        return 1\n    del run\n'
               '\n\nclass B(A):\n    pass\n'),
     ('A', A_RUN + 'A = type(A.__name__, (A,), {})\n'),
+    ('A.run', A_RUN + 'if not A:\n    del A.run\n'),
+    ('A.run', A_RUN + 'A.run = staticmethod(A.run)\n'),
+    ('A.run', BASE + 'class A(Base):\n    def run(self):\n        return 1\n\n\ndel A.run\n'),
 ]
 
 
@@ -419,7 +426,13 @@ def sealed(repo, source, citation='app/loans.py:run'):
     (RUN + 'run = staticmethod(run)\n', 'staticmethod(run)', 'classmethod(run)'),
     (RUN + 'if not run:\n    run = None\n', 'run = None', 'run = 1'),
     (RUN, 'return 1\n', 'return 1\nif not run:\n    del run\n'),
-], ids=range(6))
+    # the test that chooses between two declarations, and the one a literal rules out
+    ('import sys\nif sys.argv:\n    def run():\n        return 1\nelse:\n'
+     '    def run():\n        return 2\n', 'if sys.argv', 'if not sys.argv'),
+    ('if True:\n    def run():\n        return 1\nelse:\n    def run():\n        return 2\n',
+     'if True', 'if False'),
+    (A_RUN, 'return 1\n', 'return 1\n\n\nif not A:\n    A.run = None\n'),
+], ids=range(9))
 def test_every_declaration_behind_the_name_is_sealed(repo, source, old, new):
     sealed(repo, source, 'app/loans.py:A.run' if 'class A' in source else 'app/loans.py:run')
     edit(repo, old, new)
