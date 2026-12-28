@@ -120,6 +120,7 @@ JSON object. Schema: `schemas/config.schema.json` (draft-07). A config MAY carry
 | `test_path_marker` | string \| null | `"/tests"` | Substring that marks test files. `""` or `null` disables the check. |
 | `test_category` | string | `"tests"` | Category assigned when `test_path_marker` matches. |
 | `hop_path_prefixes` | array of strings | `[]` | Prefixes tried when a cited path does not resolve as written (section 5.3). |
+| `python_roots` | array of strings | `[]` | Folders, relative to the repository root (`"."` is the root), that are on Python's import path although nothing in the repository says so: a `PYTHONPATH` set by a Dockerfile, a `sys.path` change in a settings file. Tried in order, ahead of the standard library (8.2). |
 | `entry_points` | object `{ "parsers": [...] }` | absent | Route parsers to run (section 6.3). Absent or `parsers: []` → no parser runs. |
 
 Aliases and deprecated keys:
@@ -138,6 +139,8 @@ marked warning:
 - `categories[n]` not an object with a non-empty string `id`, or duplicate `id`;
 - `rules[n]` not a 2-element array of strings, or empty prefix;
 - `hop_path_prefixes[n]` not a non-empty string;
+- `python_roots` not an array, or `python_roots[n]` not a non-empty relative path that
+  stays inside the repository;
 - `entry_points` not an object, `entry_points.parsers` not an array, a parser entry
   without a string `name`, or a `name` that is not registered (section 6.3);
 - warning: a category id used in `rules`, `fallback_category` or `test_category` that
@@ -1087,6 +1090,36 @@ target. It also adds declarations the extractor does not see (a class under `if`
 - A file that does not parse (Python 2, a template) is reported once and falls back to the
   name matching.
 
+**Where an absolute import leads.** `import a.b` is looked up along the folders Python
+would have on its path, in this order, and the first that holds `a` as a file or as a
+package with `__init__.py` answers for the whole name:
+
+1. the folders that hold the importer, nearest first: the one it runs in (its own, or the
+   one above its outermost package), then each folder above that holds Python of its own,
+   up to the repository root;
+2. after the first of those, the folders of `python_roots` (3.1) and pytest's `pythonpath`
+   (`pytest.ini`, `tox.ini`, `setup.cfg`, `pyproject.toml`), the latter for the files under
+   the folder of the file that sets it;
+3. for a file with `if __name__ == "__main__":` inside a package, its own folder, last;
+4. what packaging metadata installs, wherever the importer is, when exactly one such
+   folder answers: the folders named by setuptools (`package-dir`, `packages.find.where`
+   in `pyproject.toml`, `setup.cfg` or `setup.py`), Poetry (`packages`, `from`) or Hatch
+   (`packages`, `sources`); with none of those keys, `src/` beside the project file when
+   there is one, else the folder of the project file. A `pyproject.toml` counts when it
+   has `[project]`, `[build-system]` or a table of one of those tools;
+5. bare folders (no `__init__.py`) of that name, after every regular package.
+
+A name of the standard library (`sys.stdlib_module_names` of the Python that builds the
+map) is Python's own: only a file or a package of steps 1 and 2 takes it, as it would by
+standing ahead of the library on the path, and nothing takes the modules Python has
+loaded before it looks at a project (`sys`, `os`, `io`, `time`, ...). **A file of the
+right name in a folder that none of this puts on the path is not the target**: the import
+has no edge, and `prep_data.py` says on stderr which imports those are, with the files of
+that name and the folders to list in `python_roots` if Python does look there
+(`imports: N imports name a module that is in the repository but not on the import path
+of the file, ...`). `tests/test_truth_python.py` starts a fresh Python on each layout and
+compares.
+
 In the viewer, the block between the sentinels `graph core` in `viewer/template.html`
 turns `calls` into both directions of every edge, builds the call trees and ranks the
 search. It is a set of pure functions with no DOM, run by `tests/test_viewer_graph.py`
@@ -1196,7 +1229,7 @@ python pipeline/prep_extra.py --es <es-output.json> --imports <im-output.json> -
 | Flag | Required | Meaning |
 |---|---|---|
 | `--es`, `--imports`, `--out` | yes | as above; `--out` is `extra.json` |
-| `--config` | no | provides `entry_points.parsers` and `hop_path_prefixes`; without it no parser runs and no prefixes are tried |
+| `--config` | no | provides `entry_points.parsers`, `hop_path_prefixes` and `python_roots`; without it no parser runs and no prefixes are tried |
 | `--ucs` | no | registry for sources 2 and 3; without it only parsers contribute |
 | `--repo` | when any parser declares `files` | target repo root the parser files are joined with, and whose Python files are read again to resolve calls (8.2); fatal `--repo: required because entry_points.parsers declares files` otherwise |
 | `--strict` | no | exit 3 if any entry-point citation or parser route was dropped |
@@ -1271,7 +1304,7 @@ extraction, no network. The same commit always gives the same answer.
 |---|---|---|
 | `--repo` | `.` | repository root. Its files are the ones git tracks (staged ones included), or every file when it is not a git repository. A symbolic link is not one of them, nor is anything behind one |
 | `--ucs` | `<repo>/docs/matryoshker/usecases.json` | registry |
-| `--config` | `config.json` beside `--ucs`, when it exists | for `hop_path_prefixes` |
+| `--config` | `config.json` beside `--ucs`, when it exists | for `hop_path_prefixes` and `python_roots` |
 | `--exclude` | none | the gitignore patterns the map is built without: a citation into them is not found. The extractor's own list and `.understandignore` are applied too |
 | `--lock` | `usecases.lock.json` beside `--ucs`, when it exists | fingerprints of verified code |
 | `--require-lock` | off | fail when there is no lock file, so that deleting it is not a way out |

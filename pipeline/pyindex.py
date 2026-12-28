@@ -19,7 +19,11 @@ reported and left to the extractor's own data.
 Reference: docs/data-contract.md, section 8.1.
 """
 import ast
+import configparser
 import os
+import posixpath
+import re
+import sys
 
 try:
     from _common import warn
@@ -36,6 +40,15 @@ FUNCTIONS = (ast.FunctionDef, ast.AsyncFunctionDef)
 # entered again; this only keeps an absurdly long chain inside the interpreter's recursion
 # limit, and `PyIndex.interrupted` counts the times it was reached.
 MAX_CHAIN = 60
+
+# The names of the standard library. An import of one of them is Python's own module
+# unless a file of the project stands ahead of the library on the import path.
+STDLIB = frozenset(getattr(sys, 'stdlib_module_names', ()))
+# Loaded, or built in, before Python looks at any file of a project: nothing takes these.
+PRELOADED = frozenset((
+    'sys', 'builtins', 'abc', 'codecs', 'encodings', 'io', 'marshal', 'time', 'zipimport',
+    'os', 'site', 'stat', 'genericpath', 'itertools', 'gc', 'errno', 'atexit',
+    'faulthandler'))
 
 
 class Entity:
@@ -671,8 +684,9 @@ def decorated(node, *names):
 class PyIndex:
     """The parsed Python modules of one extraction."""
 
-    def __init__(self, repo_root, paths, quiet=False):
+    def __init__(self, repo_root, paths, quiet=False, roots=()):
         self.modules, self.failed, self.missing = {}, [], []
+        self.quiet = quiet
         self.paths = {p for p in paths if p.endswith('.py')}
         for path in paths:
             if path not in self.paths:
@@ -698,6 +712,13 @@ class PyIndex:
             parts = path.split('/')[:-1]
             for n in range(1, len(parts) + 1):
                 self._dirs.add('/'.join(parts[:n]))
+        # folders Python looks in besides those that hold the importer: the ones the
+        # config lists (`roots`), then what the project's own metadata says
+        self._installed, self._ahead = declared_roots(repo_root, self._dirs)
+        self._given = [r for r in (folder_under('', root) for root in roots) if r is not None]
+        # imports left without a target although a file of that name exists, as
+        # {(importer, module text): [(folder it would be found from, file)]}
+        self.unrooted, self._scripts = {}, {}
         self._mro, self._children = {}, None
         self._settled, self._busy, self._cut = {}, set(), 0
         # where an answer was withheld: names with several possible meanings, as
@@ -710,7 +731,8 @@ class PyIndex:
         """Directories an absolute import may start from, the repository root first.
 
         A directory qualifies when it holds Python and is not itself inside a package:
-        `src/` in a src layout, `services/api/` in a monorepo.
+        `src/` in a src layout, `services/api/` in a monorepo. Which of them an importer
+        may use is for `find_module` to say.
         """
         roots = {''}
         for path in self.paths:
@@ -743,17 +765,83 @@ class PyIndex:
                     return None
                 folder = folder.rsplit('/', 1)[0] if '/' in folder else ''
             return self._module_at(folder, dotted)
-        own = [r for r in self._roots if not r or importer.startswith(r + '/')]
-        hits = [self._module_at(r, dotted) for r in own]
-        files = [h for h in hits if h and not h.endswith('/')]
-        if files:
-            return files[0]
-        # a root the importer is not under (tests/ importing src/): only when unambiguous
-        others = {h for h in (self._module_at(r, dotted) for r in self._roots if r not in own)
-                  if h and not h.endswith('/')}
-        if len(others) == 1:
-            return others.pop()
-        return next((h for h in hits if h), None)
+        top = dotted.split('.')[0]
+        if top in PRELOADED:
+            return None
+        # The folders that hold the importer, nearest first: the one it runs in (its own,
+        # or the one above its outermost package), then the ones a command may be run from.
+        held = [r for r in reversed(self._roots) if not r or importer.startswith(r + '/')]
+        ahead = self._given + [root for at, roots in self._ahead.items()
+                               if not at or importer.startswith(at + '/') for root in roots]
+        path = held[:1] + ahead + held[1:]
+        if top in STDLIB:
+            # only a file or a package that stands ahead of the library takes its name:
+            # not a bare folder, and not what is merely installed
+            return self._along(path, dotted, True)
+        # a file made to be run has its own folder on the path when it is; inside a package
+        # that is the last place looked in, since run any other way it is not there
+        if folder not in held and self._is_script(importer):
+            path.append(folder)
+        found = self._along(path, dotted, True)
+        if found is None:
+            # what the project's metadata installs is importable wherever the importer is,
+            # as long as one folder only answers
+            others = {h for h in (self._along([r], dotted) for r in self._installed)
+                      if h and not h.endswith('/')}
+            if len(others) == 1:
+                return others.pop()
+            found = self._along(path, dotted)
+        if found is None:
+            # A file of that name in a folder nothing puts on the path is not the target:
+            # it is said, with the folder that would have to be one.
+            homonyms = [(r, h) for r in self._roots for h in [self._module_at(r, dotted)]
+                        if h and not h.endswith('/')]
+            if homonyms:
+                self.unrooted[importer, text] = homonyms
+        return found
+
+    def _along(self, path, dotted, whole=False):
+        """The module of a dotted name along a list of folders, the way Python walks them.
+
+        The first folder that has the first name as a file or a package with `__init__`
+        answers for the rest of the name. Folders that have it as a bare directory come
+        after those, each adding its part; with `whole` they do not count.
+        """
+        top, parts = dotted.split('.')[0], []
+        for root in path:
+            head = self._module_at(root, top)
+            if head and not head.endswith('/'):
+                return self._module_at(root, dotted)
+            if head and not whole:
+                parts.append(self._module_at(root, dotted))
+        return next((h for h in parts if h and not h.endswith('/')), None) or \
+            next((h for h in parts if h), None)
+
+    def _is_script(self, path):
+        """Whether a file says it is run by itself: `if __name__ == '__main__':`."""
+        if path not in self._scripts:
+            module = self.modules.get(path)
+            tests = [stmt.test for stmt in (module.tree.body if module else ())
+                     if isinstance(stmt, ast.If)]
+            self._scripts[path] = any(
+                isinstance(test, ast.Compare) and len(test.comparators) == 1
+                and {getattr(side, 'id', getattr(side, 'value', None))
+                     for side in (test.left, test.comparators[0])} == {'__name__', '__main__'}
+                for test in tests)
+        return self._scripts[path]
+
+    def report_imports(self):
+        """Say which imports have a file of their name in the repository and no edge."""
+        if not self.unrooted:
+            return
+        spots = [f'{importer} {text} ({", ".join(sorted(file for _, file in found))})'
+                 for (importer, text), found in sorted(self.unrooted.items())]
+        folders = sorted({root for found in self.unrooted.values() for root, _ in found})
+        rest = f', +{len(spots) - 5}' if len(spots) > 5 else ''
+        warn(f'imports: {len(spots)} imports name a module that is in the repository but not '
+             f'on the import path of the file, so they have no edge: {", ".join(spots[:5])}'
+             f'{rest}; if Python does look there, list the folder in "python_roots" of the '
+             f'config: {", ".join(folders)}')
 
     # ------------------------------------------------------------ names
 
@@ -1222,6 +1310,8 @@ class PyIndex:
                     if entity is not None and entity.kind != 'external':
                         add(entity.path)
             out[path] = targets
+        if not self.quiet:
+            self.report_imports()
         return out
 
     def declarations(self, path):
@@ -1252,6 +1342,142 @@ class PyIndex:
         for stmt in module.tree.body:
             collector.visit_top(stmt)
         return collector.edges
+
+
+def folder_under(base, name):
+    """A folder named in a file that lies in `base`, from the repository root; None when
+    it is not inside the repository."""
+    if not isinstance(name, str) or name.startswith(('/', '\\')) or ':' in name:
+        return None
+    path = posixpath.normpath(posixpath.join(base, name.replace('\\', '/')))
+    return None if path == '..' or path.startswith('../') else '' if path == '.' else path
+
+
+def toml_values(text):
+    """{(table, key): value text} of a TOML file, read just far enough to find the
+    folders a project file names: tables, keys, and values that go on to the next lines."""
+    out, table, key, held, fence = {}, '', None, '', None
+    for line in text.splitlines():
+        line = re.sub(r'\s+#.*$|^#.*$', '', line).strip()
+        if key is None:
+            header = re.match(r'\[\[?\s*([^\[\]]+?)\s*\]\]?$', line)
+            pair = re.match(r'("[^"]*"|\'[^\']*\'|[\w.-]+)\s*=\s*(.*)$', line)
+            if header:
+                table = header.group(1)
+            if not pair or header:
+                continue
+            key, held = pair.group(1).strip('"\''), pair.group(2)
+            fence = held[:3] if held[:3] in ('"""', "'''") else None
+        else:
+            held += ' ' + line
+        if fence and fence not in held[3:]:
+            continue                            # a text over several lines is not read
+        if fence or held.count('[') + held.count('{') <= held.count(']') + held.count('}'):
+            out[table, key] = out.get((table, key), '') + ' ' + held
+            key = None
+    return out
+
+
+QUOTED = re.compile(r'"([^"]*)"|\'([^\']*)\'')
+# The tables of `pyproject.toml` that make a folder a project to install.
+PACKAGERS = ('tool.poetry', 'tool.setuptools', 'tool.hatch', 'tool.flit', 'tool.pdm')
+
+
+def quoted(text):
+    return [a or b for a, b in QUOTED.findall(text or '')]
+
+
+def project_folders(read):
+    """(folders a project installs from, folders pytest puts ahead), as its files name them.
+
+    `read(name)` gives the text of a file of the project's folder, '' when it is not
+    there. setuptools (`package-dir`, `packages.find.where`, in any of its three files),
+    Poetry (`packages`, `from`) and Hatch (`packages`, `sources`) are read. A project file
+    with none of those keys stands for `src/` when there is one, else for its own folder:
+    that is the None in the first list. pytest's `pythonpath` is the second.
+    """
+    named, ahead = [], []
+    toml = toml_values(read('pyproject.toml'))
+    is_project = any(table in ('project', 'build-system') or table.startswith(PACKAGERS)
+                     for table, _ in toml)
+    named += quoted(toml.get(('tool.setuptools.packages.find', 'where')))
+    named += quoted(toml.get(('tool.setuptools.package-dir', '')))
+    named += re.findall(r'(?:""|\'\')\s*=\s*["\']([^"\']*)["\']',
+                        toml.get(('tool.setuptools', 'package-dir'), ''))
+    named += re.findall(r'\bfrom\s*=\s*["\']([^"\']*)["\']',
+                        toml.get(('tool.poetry', 'packages'), ''))
+    named += quoted(toml.get(('tool.poetry.packages', 'from')))
+    named += [posixpath.dirname(package) for package in
+              quoted(toml.get(('tool.hatch.build.targets.wheel', 'packages')))]
+    for table in ('tool.hatch.build', 'tool.hatch.build.targets.wheel'):
+        named += quoted(toml.get((table, 'sources')))
+    ahead += [one for text in quoted(toml.get(('tool.pytest.ini_options', 'pythonpath')))
+              for one in text.split()]
+
+    for name, section in (('setup.cfg', 'tool:pytest'), ('pytest.ini', 'pytest'),
+                          ('tox.ini', 'pytest')):
+        ini = configparser.RawConfigParser()
+        try:
+            ini.read_string(read(name))
+        except configparser.Error:
+            continue
+        ahead += ini.get(section, 'pythonpath', fallback='').split()
+        if name == 'setup.cfg':
+            is_project = is_project or ini.has_section('metadata') or ini.has_section('options')
+            named += ini.get('options.packages.find', 'where', fallback='').split()
+            named += [line.partition('=')[2].strip() for line in
+                      ini.get('options', 'package_dir', fallback='').splitlines()
+                      if not line.partition('=')[0].strip() and '=' in line]
+
+    setup = read('setup.py')
+    try:
+        calls = [node for node in ast.walk(ast.parse(setup)) if isinstance(node, ast.Call)]
+    except (SyntaxError, ValueError):
+        calls = []
+    for node in calls:
+        if getattr(node.func, 'id', getattr(node.func, 'attr', '')) in (
+                'find_packages', 'find_namespace_packages'):
+            named += [a.value for a in node.args[:1] + [k.value for k in node.keywords
+                                                        if k.arg == 'where']
+                      if isinstance(a, ast.Constant) and isinstance(a.value, str)]
+        for keyword in node.keywords:
+            if keyword.arg == 'package_dir' and isinstance(keyword.value, ast.Dict):
+                named += [v.value for k, v in zip(keyword.value.keys, keyword.value.values)
+                          if isinstance(k, ast.Constant) and k.value == ''
+                          and isinstance(v, ast.Constant) and isinstance(v.value, str)]
+    return (named or [None]) if is_project or setup.strip() else [], ahead
+
+
+def declared_roots(repo_root, folders):
+    """(installed, {folder: put ahead}): where the project's own files say imports start.
+
+    Packaging metadata makes its packages importable from anywhere once installed, after
+    the standard library. pytest's `pythonpath` goes ahead of it, for the code under the
+    file that sets it. Only folders that hold Python of the extraction count.
+    """
+    def text_of(folder, name):
+        try:
+            with open(os.path.join(repo_root, *folder.split('/'), name), encoding='utf-8',
+                      errors='replace') as fh:
+                return fh.read()
+        except OSError:
+            return ''
+
+    installed, ahead = [], {}
+    for folder in sorted(set(folders) | {''}):
+        named, first = project_folders(lambda name: text_of(folder, name))
+        for name in named:
+            if name is None:                    # no key says: `src/` when there is one
+                src = folder_under(folder, 'src')
+                name = 'src' if src in folders else '.'
+            root = folder_under(folder, name)
+            if (root == '' or root in folders) and root not in installed:
+                installed.append(root)
+        first = [r for r in (folder_under(folder, name) for name in first)
+                 if r == '' or r in folders]
+        if first:
+            ahead[folder] = first
+    return installed, ahead
 
 
 def is_none(node):

@@ -281,7 +281,8 @@ def main():
     results = {norm_path(r['path']): r for r in es['results']}
     path_index = {p: i for i, p in enumerate(results)}
 
-    index = PyIndex(args.repo, list(results), quiet=True) if args.repo else None
+    index = PyIndex(args.repo, list(results), quiet=True,
+                    roots=config['python_roots'] if config else ()) if args.repo else None
     if index is not None:
         for result in results.values():
             add_missing_declarations(result, index)

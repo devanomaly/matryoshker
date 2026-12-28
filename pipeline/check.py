@@ -171,8 +171,8 @@ def text_lines(source):
 class Code:
     """What the repository declares, read on demand."""
 
-    def __init__(self, repo, files):
-        self.repo, self.files = repo, files
+    def __init__(self, repo, files, roots=()):
+        self.repo, self.files, self.roots = repo, files, roots
         self._some, self._all, self._text, self._lines = {}, None, {}, {}
 
     def text(self, path):
@@ -210,7 +210,7 @@ class Code:
         if name in info.methods:
             return path, symbol, info.methods[name]
         if self._all is None:
-            self._all = PyIndex(self.repo, self.files, quiet=True)
+            self._all = PyIndex(self.repo, self.files, quiet=True, roots=self.roots)
         found = self._all.find_method(path, owner, name)
         return found and (found[0], f'{found[1]}.{name}',
                           self._all.class_info(*found).methods[name])
@@ -402,7 +402,7 @@ def main(argv=None):
     files = repo_files(args.repo, args.exclude)
     find_file = make_file_finder({p: i for i, p in enumerate(files)},
                                  config['hop_path_prefixes'] if config else ())
-    code = Code(args.repo, files)
+    code = Code(args.repo, files, config['python_roots'] if config else ())
 
     lock = None
     if not args.seal and (args.lock or args.require_lock or os.path.isfile(lock_path)):

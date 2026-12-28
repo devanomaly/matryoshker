@@ -13,6 +13,7 @@ import sys
 
 import pytest
 
+from pipeline import pyindex
 from pipeline.pyindex import PyIndex
 
 TOOLS = '''
@@ -741,3 +742,183 @@ def test_what_was_left_without_an_edge_is_said(capsys):
     assert 'calls: 7 names may mean several declarations' in said
     assert 'app.py:1 run (a.py:run or b.py:run)' in said and said.count('app.py:') == 5
     assert '+2' in said and '2 names go through too many modules' in said
+
+
+# ------------------------------------------------------------ where an import leads
+
+DRIVER = '''
+import os, sys
+kind, target, name, first, ahead, installed = sys.argv[1:7]
+sys.path[0:1] = [first] + [p for p in ahead.split(os.pathsep) if p]
+sys.path += [p for p in installed.split(os.pathsep) if p]
+try:
+    if kind == "module":
+        __import__(target)
+    else:
+        with open(target) as fh:
+            exec(compile(fh.read(), target, "exec"), {"__name__": "__main__"})
+except ModuleNotFoundError:
+    print("")
+else:
+    print(getattr(sys.modules[name], "__file__", None) or "")
+'''
+
+
+def python_finds(root, importer, name, ahead=(), installed=(), module=None):
+    """The project file a fresh Python loads for `name` when it runs `importer`, or None.
+
+    `importer` runs as a script, its folder first on the path; with `module`, a (folder,
+    dotted name), it is imported under that name from that folder. `ahead` are folders
+    put in front of the standard library (PYTHONPATH, pytest's `pythonpath`) and
+    `installed` the ones that come after it, as site-packages does.
+    """
+    import subprocess
+    first = root / module[0] if module else (root / importer).parent
+    env = {k: v for k, v in os.environ.items() if not k.startswith('PYTHON')}
+    out = subprocess.run(
+        [sys.executable, '-c', DRIVER, 'module' if module else 'script',
+         module[1] if module else str(root / importer), name, str(first),
+         os.pathsep.join(str(root / p) for p in ahead),
+         os.pathsep.join(str(root / p) for p in installed)],
+        capture_output=True, text=True, env=env, cwd=str(root), check=True).stdout.strip()
+    real = os.path.realpath(str(root)) + os.sep
+    found = os.path.realpath(out) if out else ''
+    return found[len(real):].replace(os.sep, '/') if found.startswith(real) else None
+
+
+PYPROJECT = '[project]\nname = "sample"\n'
+LAYOUTS = {
+    'a file of that name among the tests is not the standard library': dict(
+        files={'tests/json.py': 'def loads(s): return "mock"\n',
+               'app.py': 'from json import loads\ndef go():\n    return loads("42")\n'},
+        importer='app.py', name='json', leads=None),
+    'beside the script it is': dict(
+        files={'tests/json.py': '', 'tests/run.py': 'import json\n'},
+        importer='tests/run.py', name='json', leads='tests/json.py'),
+    'in the folder a package is run from it is too': dict(
+        files={'calendar.py': '', 'shop/__init__.py': '', 'shop/views.py': 'import calendar\n'},
+        importer='shop/views.py', name='calendar', module=('', 'shop.views'),
+        leads='calendar.py'),
+    'a module of a package does not take the name from its siblings': dict(
+        files={'shop/__init__.py': '', 'shop/email.py': '', 'shop/views.py': 'import email\n'},
+        importer='shop/views.py', name='email', module=('', 'shop.views'), leads=None),
+    'nor does a folder the importer is not in': dict(
+        files={'shop/email.py': '', 'app.py': 'import email\n'},
+        importer='app.py', name='email', leads=None),
+    'a folder of that name without __init__ does not either': dict(
+        files={'json/tool.py': '', 'app.py': 'import json\n'},
+        importer='app.py', name='json', leads=None),
+    'the nearest folder that holds the importer comes first': dict(
+        files={'helpers.py': '', 'tests/helpers.py': '', 'tests/test_a.py': 'import helpers\n'},
+        importer='tests/test_a.py', name='helpers', leads='tests/helpers.py'),
+    'a script inside a package finds what is beside it': dict(
+        files={'tool/__init__.py': '', 'tool/config.py': '', 'extras/config.py': '',
+               'tool/check.py': 'import config\nif __name__ == "__main__":\n    pass\n'},
+        importer='tool/check.py', name='config', leads='tool/config.py'),
+    'unless the folder above its package has the name': dict(
+        files={'tool/__init__.py': '', 'tool/config.py': '', 'config.py': '',
+               'tool/check.py': 'import config\nif __name__ == "__main__":\n    pass\n'},
+        importer='tool/check.py', name='config', module=('', 'tool.check'),
+        leads='config.py'),
+    'a module of a package that is no script does not look beside it': dict(
+        files={'shop/__init__.py': '', 'shop/queue_kit.py': 'import queue_kit\n',
+               'shop/tasks.py': 'from queue_kit import task\n'},
+        importer='shop/tasks.py', name='queue_kit', module=('', 'shop.tasks'), leads=None),
+    'a bare folder of that name does not hide a package further on': dict(
+        files={'tests/email/utils.py': '', 'tests/run.py': 'import email.utils\n'},
+        importer='tests/run.py', name='email.utils', leads=None),
+    'nor one of the project': dict(
+        files={'pyproject.toml': PYPROJECT, 'src/kit/__init__.py': '', 'src/kit/core.py': '',
+               'tests/kit/core.py': '', 'tests/kit/extra.py': '',
+               'tests/run.py': 'import kit.core\n'},
+        importer='tests/run.py', name='kit.core', installed=['src'],
+        leads='src/kit/core.py'),
+    'a package of the project that has the name of a library module': dict(
+        files={'calendar/__init__.py': '', 'calendar/models.py': '',
+               'tests/test_dates.py': 'import calendar.models\n'},
+        importer='tests/test_dates.py', name='calendar.models', ahead=['.'],
+        leads='calendar/models.py'),
+    'a src layout the project file stands for': dict(
+        files={'pyproject.toml': PYPROJECT, 'src/lib_a/__init__.py': '',
+               'src/lib_a/core.py': '', 'tests/test_core.py': 'import lib_a.core\n'},
+        importer='tests/test_core.py', name='lib_a.core', installed=['src'],
+        leads='src/lib_a/core.py'),
+    'a src layout nothing stands for': dict(
+        files={'src/lib_a/__init__.py': '', 'src/lib_a/core.py': '',
+               'tests/test_core.py': 'import lib_a.core\n'},
+        importer='tests/test_core.py', name='lib_a.core', leads=None,
+        homonyms=[('src', 'src/lib_a/core.py')]),
+    'the same, with the folder in the config': dict(
+        files={'src/lib_a/__init__.py': '', 'src/lib_a/core.py': '',
+               'tests/test_core.py': 'import lib_a.core\n'},
+        importer='tests/test_core.py', name='lib_a.core', roots=['src'], ahead=['src'],
+        leads='src/lib_a/core.py'),
+    'a folder in the config stands ahead of the standard library': dict(
+        files={'vendor/json.py': '', 'app.py': 'import json\n'},
+        importer='app.py', name='json', roots=['./vendor/'], ahead=['vendor'],
+        leads='vendor/json.py'),
+    'an installed package does not': dict(
+        files={'pyproject.toml': PYPROJECT, 'src/json.py': '', 'src/lib_a.py': '',
+               'tests/test_core.py': 'import json, lib_a\n'},
+        importer='tests/test_core.py', name='json', installed=['src'], leads=None,
+        imports=['src/lib_a.py']),
+    'the pythonpath of pytest': dict(
+        files={'pytest.ini': '[pytest]\npythonpath = lib other\n', 'lib/helper.py': '',
+               'lib/json.py': '', 'tests/test_h.py': 'import helper, json\n'},
+        importer='tests/test_h.py', name='helper', ahead=['lib'], leads='lib/helper.py',
+        imports=['lib/helper.py', 'lib/json.py']),
+    'the pythonpath of pytest goes ahead of the standard library': dict(
+        files={'pyproject.toml': '[tool.pytest.ini_options]\npythonpath = [\n  "lib",\n]\n',
+               'lib/json.py': '', 'tests/test_h.py': 'import json\n'},
+        importer='tests/test_h.py', name='json', ahead=['lib'], leads='lib/json.py'),
+    'a library of a monorepo, from a service': dict(
+        files={'libs/common/setup.py': 'from setuptools import setup\nsetup(name="common")\n',
+               'libs/common/common_lib/__init__.py': '', 'services/api/app/__init__.py': '',
+               'services/api/app/main.py': 'import common_lib\nfrom app import models\n',
+               'services/api/app/models.py': '', 'services/web/app/__init__.py': '',
+               'services/web/app/models.py': ''},
+        importer='services/api/app/main.py', name='common_lib',
+        module=('services/api', 'app.main'), installed=['libs/common'],
+        leads='libs/common/common_lib/__init__.py',
+        imports=['libs/common/common_lib/__init__.py', 'services/api/app/__init__.py',
+                 'services/api/app/models.py']),
+    'each service of a monorepo has its own package of that name': dict(
+        files={'services/api/app/__init__.py': '', 'services/api/app/models.py': '',
+               'services/web/app/__init__.py': '', 'services/web/app/models.py': '',
+               'services/web/app/main.py': 'from app import models\n'},
+        importer='services/web/app/main.py', name='app.models',
+        module=('services/web', 'app.main'), leads='services/web/app/models.py',
+        imports=['services/web/app/__init__.py', 'services/web/app/models.py']),
+    'the tests of a service import the service': dict(
+        files={'services/api/app/__init__.py': '', 'services/api/app/models.py': '',
+               'services/api/tests/test_models.py': 'from app import models\n'},
+        importer='services/api/tests/test_models.py', name='app.models',
+        ahead=['services/api'], leads='services/api/app/models.py',
+        imports=['services/api/app/__init__.py', 'services/api/app/models.py']),
+}
+
+
+@pytest.mark.parametrize('name', LAYOUTS)
+def test_an_import_leads_where_python_finds_the_module(name, tmp_path):
+    case = LAYOUTS[name]
+    write(tmp_path, case['files'])
+    assert python_finds(tmp_path, case.get('script', case['importer']), case['name'],
+                        case.get('ahead', ()),
+                        case.get('installed', ()), case.get('module')) == case['leads']
+    index = PyIndex(str(tmp_path), [p for p in case['files'] if p.endswith('.py')],
+                    quiet=True, roots=case.get('roots', ()))
+    assert index.find_module(case['name'], case['importer']) == case['leads']
+    assert index.imports()[case['importer']] == case.get(
+        'imports', [case['leads']] if case['leads'] else [])
+    assert index.unrooted == ({(case['importer'], case['name']): case['homonyms']}
+                              if 'homonyms' in case else {})
+    if case['leads'] is None:
+        assert index.calls(case['importer']) == []
+
+
+@pytest.mark.parametrize('name', sorted(pyindex.PRELOADED))
+def test_no_file_takes_the_name_of_a_module_python_already_has(name, tmp_path):
+    files = {name + '.py': '', 'app.py': f'import {name}\n'}
+    write(tmp_path, files)
+    assert python_finds(tmp_path, 'app.py', name) is None
+    assert PyIndex(str(tmp_path), list(files), quiet=True).find_module(name, 'app.py') is None
