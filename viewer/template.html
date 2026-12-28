@@ -180,11 +180,16 @@
            padding:0 12px 8px; font-size:.72rem; color:var(--ink-2); background:var(--paper); border-bottom:1px solid var(--line);}
   #treebar label{display:inline-flex; gap:6px; align-items:center;}
   #treebar select{max-width:210px; padding:3px 6px; font:inherit; color:var(--ink); background:var(--panel); border:1px solid var(--line); border-radius:8px;}
-  #treebar .plain, #tfind button{padding:4px 11px; background:var(--panel); border:1px solid var(--line); border-radius:8px;}
-  #tcount{color:var(--ink-3);}
-  #tscale{position:absolute; left:14px; bottom:54px; padding:6px 10px; font-size:.68rem; color:var(--ink-2); pointer-events:none;
-          background:var(--panel); border:1px solid var(--line); border-radius:8px;}
-  #tscale b{display:block;}
+  #helpopen{font-size:.75rem; color:var(--ink-2);}
+  .plain, #tfind button{padding:4px 11px; background:var(--panel); border:1px solid var(--line); border-radius:8px;}
+  #treebar .plain[aria-expanded="true"]{background:var(--accent-soft); color:var(--accent-ink); border-color:var(--accent);}
+  /* what is not needed all the time stays out of the drawing's way */
+  #topts{position:absolute; top:100%; right:12px; margin-top:8px; width:300px; max-width:calc(100% - 24px); padding:10px 12px;
+         display:flex; flex-direction:column; align-items:flex-start; gap:9px; overflow-y:auto;
+         background:var(--panel); border:1px solid var(--line); border-radius:10px; box-shadow:var(--shadow);}
+  #topts > *{flex:none;}
+  #tcount{color:var(--ink-2);}
+  #tscale{display:flex; flex-wrap:wrap; gap:3px 14px;}
   #tscale span{display:flex; align-items:center; gap:7px;}
   #tscale i{width:26px; background:var(--ink-3);}
   #tscale i.gap{height:0; background:none; border-top:2px dashed var(--ink-3);}
@@ -196,8 +201,10 @@
   #tfindn{white-space:nowrap; color:var(--ink-3);}
   #tfind button{padding:3px 8px;}
   #tfindnote{color:var(--ink-2);}
-  #treebar[hidden], #treebar [hidden], #tscale[hidden], #tfind[hidden], #tfind [hidden]{display:none;}
-  #hint{right:58px;}
+  #treebar[hidden], #treebar [hidden], #tfind[hidden], #tfind [hidden]{display:none;}
+  /* the line at the bottom is read over the drawing */
+  #hint{right:58px; pointer-events:none;}
+  #hint.over{right:auto; max-width:calc(100% - 72px); padding:3px 8px; background:var(--paper); border-radius:6px;}
   .tbox, .tchip, .tlink{cursor:pointer;}
   .tbox.off, .tlink.off{opacity:.25;}
   .tbox.sel .flownode{stroke-width:3.5;}
@@ -245,6 +252,9 @@
   #detail .sym{font-family:"IBM Plex Mono",monospace; font-size:.72rem;}
   #detail li.sym{overflow-wrap:anywhere;}
   #detail .muted{color:var(--ink-3);}
+  #detail dl{margin:4px 0;}
+  #detail dt{margin-top:8px; font-weight:600;}
+  #detail dd{margin:1px 0 0; color:var(--ink-2);}
   #detail a.filelink,#detail a.symlink{color:var(--accent-ink); cursor:pointer; text-decoration:underline; text-decoration-color:var(--line);}
   .opensym{margin:10px 6px 0 0; padding:5px 12px; border:1px solid var(--accent); border-radius:8px;
            color:var(--accent-ink); font-size:.75rem;}
@@ -264,6 +274,7 @@
   <input id="search" type="search" data-t-ph="search.placeholder" autocomplete="off" spellcheck="false">
   <label class="tgl" id="mutedtgl" hidden><input type="checkbox" id="tgtests"> <span id="mutedlabel"></span></label>
   <label class="tgl" id="starstgl"><input type="checkbox" id="tgstars"> <span data-t="toggle.stars"></span></label>
+  <button class="plain" id="helpopen" data-t="help.open"></button>
   <div class="legend" id="legend"></div>
 </header>
 
@@ -300,8 +311,12 @@
       <span class="seg" id="tdir"><button data-tdir="out" data-t="tree.out"></button><button data-tdir="in" data-t="tree.in"></button></span>
       <span class="seg"><button data-tside="down" data-t="tree.down"></button><button data-tside="side" data-t="tree.side"></button></span>
       <button class="plain" id="tfindopen" title="Ctrl+F" data-t="tree.find"></button>
-      <label id="tloosewrap"><input type="checkbox" id="tloose"> <span id="tloosetext"></span></label>
-      <span id="tcount"></span>
+      <button class="plain" id="toptsopen" aria-controls="topts" aria-expanded="false" data-t="tree.options"></button>
+      <div id="topts" hidden>
+        <label id="tloosewrap"><input type="checkbox" id="tloose"> <span id="tloosetext"></span></label>
+        <span id="tcount"></span>
+        <div id="tscale"></div>
+      </div>
       <div id="tfind" role="search" hidden>
         <div class="row"><input id="tfindq" data-t-ph="tree.find.placeholder" data-t-aria="tree.find.placeholder" autocomplete="off" spellcheck="false">
           <span id="tfindn" aria-live="polite"></span>
@@ -310,7 +325,6 @@
         <button id="tfindmap" data-t="tree.find.map" hidden></button>
       </div>
     </div>
-    <div id="tscale" hidden></div>
     <svg id="map" role="application" data-t-aria="map.aria">
       <defs>
         <marker id="arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
@@ -759,6 +773,8 @@ const UI_STRINGS = {
     'tree.ref': 'mentions',
     'tree.unit.imports': 'imports',
     'tree.unit.calls': 'calls',
+    'tree.options': 'options',
+    'tree.count': '{p}% of the links left out',
     'tree.find': 'find',
     'tree.find.placeholder': 'find in this tree',
     'tree.find.at': '{n} of {total}',
@@ -768,6 +784,31 @@ const UI_STRINGS = {
     'tree.find.prev': 'previous',
     'tree.find.next': 'next',
     'tree.find.close': 'close find',
+    'help.open': 'help',
+    'help.title': 'Help',
+    'help.intro': 'Folders, files, calls and entry points are read from the code by a program, always the same way. Use-cases and rules are written by a person or an agent, and each use-case says who checked it.',
+    'help.levels': 'Levels, from the outside in',
+    'help.context': 'Folders, and the imports between them.',
+    'help.packages': 'Files, and the imports between them.',
+    'help.symbols': 'The classes and functions of one file, and what they call. Open a file to get here.',
+    'help.flow': 'What runs, step by step, from an entry point or in a use-case. Choose one on the left.',
+    'help.concepts': 'Concepts',
+    'help.entry_points': 'Where the outside world calls the code: a route, a command, a scheduled job.',
+    'help.usecases': 'What someone wants from the system, and the code it goes through. Each step cites a place in the code.',
+    'help.rules': 'The business rules a use-case depends on.',
+    'help.stars': 'The files most use-cases go through; on a tie, the most imported and called. They say where a change reaches further, not which code is good.',
+    'help.seam': 'The use-case leaves the process on the way: disk, network, another program or a person.',
+    'help.status': 'Who checked a use-case',
+    'help.human': 'A person read the steps again and agreed.',
+    'help.agent': 'An agent checked it against the code. No person did yet.',
+    'help.inferred': 'Written without reading everything again.',
+    'help.hypothesis': 'Not checked against the code yet.',
+    'help.outdated': 'The code no longer does this.',
+    'help.links': 'Lines',
+    'help.links_drawn': 'A line is there only when the code shows the link. What is decided while the program runs does not appear.',
+    'help.links_tree': 'A tree draws each box once, so some links are left out. The line at the bottom says how many, and the options draw them, dashed; red ones go back up.',
+    'help.mouse_tree': 'On the tree',
+    'help.mouse_map': 'On the map',
     'detail.folder': 'Folder',
     'detail.files': 'Files ({n})',
     'link.title': 'Connection',
@@ -926,6 +967,8 @@ const UI_STRINGS = {
     'tree.ref': 'cita',
     'tree.unit.imports': 'imports',
     'tree.unit.calls': 'chamadas',
+    'tree.options': 'opções',
+    'tree.count': '{p}% das ligações ficam de fora',
     'tree.find': 'achar',
     'tree.find.placeholder': 'achar nesta árvore',
     'tree.find.at': '{n} de {total}',
@@ -935,6 +978,31 @@ const UI_STRINGS = {
     'tree.find.prev': 'anterior',
     'tree.find.next': 'próximo',
     'tree.find.close': 'fechar busca',
+    'help.open': 'ajuda',
+    'help.title': 'Ajuda',
+    'help.intro': 'Pastas, arquivos, chamadas e pontos de entrada são lidos do código por um programa, sempre do mesmo jeito. Use-cases e regras são escritos por uma pessoa ou um agente, e cada use-case diz quem conferiu.',
+    'help.levels': 'Níveis, de fora para dentro',
+    'help.context': 'As pastas e os imports entre elas.',
+    'help.packages': 'Os arquivos e os imports entre eles.',
+    'help.symbols': 'As classes e funções de um arquivo, e o que elas chamam. Abra um arquivo para chegar aqui.',
+    'help.flow': 'O que roda, passo a passo, a partir de um ponto de entrada ou num use-case. Escolha um à esquerda.',
+    'help.concepts': 'Conceitos',
+    'help.entry_points': 'Onde o mundo de fora chama o código: uma rota, um comando, uma tarefa agendada.',
+    'help.usecases': 'O que alguém quer do sistema e o código por onde isso passa. Cada passo cita um lugar no código.',
+    'help.rules': 'As regras de negócio de que um use-case depende.',
+    'help.stars': 'Os arquivos por onde mais use-cases passam; no empate, os mais importados e chamados. Dizem onde uma mudança vai mais longe, não qual código é bom.',
+    'help.seam': 'O use-case sai do processo no caminho: disco, rede, outro programa ou uma pessoa.',
+    'help.status': 'Quem conferiu um use-case',
+    'help.human': 'Uma pessoa releu os passos e concordou.',
+    'help.agent': 'Um agente conferiu com o código. Nenhuma pessoa ainda.',
+    'help.inferred': 'Escrito sem reler tudo.',
+    'help.hypothesis': 'Ainda não conferido com o código.',
+    'help.outdated': 'O código já não faz isso.',
+    'help.links': 'Linhas',
+    'help.links_drawn': 'Uma linha só existe quando o código mostra a ligação. O que se decide com o programa rodando não aparece.',
+    'help.links_tree': 'A árvore desenha cada caixa uma vez, então algumas ligações ficam de fora. A linha no rodapé diz quantas, e as opções as desenham, tracejadas; as vermelhas voltam para cima.',
+    'help.mouse_tree': 'Na árvore',
+    'help.mouse_map': 'No mapa',
     'detail.folder': 'Pasta',
     'detail.files': 'Arquivos ({n})',
     'link.title': 'Conexão',
@@ -2067,7 +2135,7 @@ let treeQuery = null, treeTurn = 0;                     // find: null when close
 let treeOpen = new Map(), treeWide = new Set(), treePins = new Set(); // by key (shownTree)
 let treeSig = '', treeNow = null;                       // what is on screen
 const treebar = document.getElementById('treebar'), tfind = document.getElementById('tfind');
-const tfindq = document.getElementById('tfindq');
+const tfindq = document.getElementById('tfindq'), topts = document.getElementById('topts');
 
 const isTree = () => asTree && !(scene === 'flow' && flowPick === null);
 let symCache = {};
@@ -2197,9 +2265,17 @@ function paintLayout(){
   const on = isTree();
   document.getElementById('lmap').setAttribute('aria-pressed', String(!asTree));
   document.getElementById('ltree').setAttribute('aria-pressed', String(asTree));
-  document.getElementById('hint').textContent = t(!on ? 'hint' : scene === 'flow' && flowPick === 'uc' ? 'tree.hint_usecase' : 'tree.hint');
+  const hint = document.getElementById('hint');
+  hint.classList.toggle('over', on);
+  if (!on) hint.textContent = t('hint');          // in a tree it says what is left out: paintTreebar()
   treebar.hidden = !on;
-  if (!on){ tfind.hidden = true; document.getElementById('tscale').hidden = true; }
+  if (!on){ tfind.hidden = true; showOptions(false); }
+}
+function showOptions(on){
+  topts.hidden = !on;
+  document.getElementById('toptsopen').setAttribute('aria-expanded', String(on));
+  // as tall as the drawing lets it be: the rest scrolls
+  if (on) topts.style.maxHeight = Math.max(120, svg.clientHeight - treebar.offsetHeight - 20) + 'px';
 }
 function paintTreebar(src, tree, loose, left, nodes){
   const roots = document.getElementById('troot'), listed = !src.usecase && scene !== 'flow';
@@ -2224,15 +2300,16 @@ function paintTreebar(src, tree, loose, left, nodes){
   document.getElementById('tloosewrap').hidden = !loose.length;
   document.getElementById('tloose').checked = treeLoose;
   document.getElementById('tloosetext').textContent = t('tree.left_out', {n});
-  document.getElementById('tcount').textContent = tree.ids.length === 1 ? t('tree.alone') : !loose.length ? t('tree.complete')
-    : t('tree.whole', {boxes: tree.ids.length, p: Math.max(1, Math.round(100 * loose.length / all))});
+  const p = Math.max(1, Math.round(100 * loose.length / all)), nothing = tree.ids.length === 1 ? t('tree.alone') : !loose.length ? t('tree.complete') : '';
   // Context and Packages stand for the whole repository: say what this root does not lead to
   const missing = src.groups ? src.total - tree.ids.length : 0;
-  if (missing) document.getElementById('tcount').textContent += ' · ' + t('tree.unreached', {n: missing});
+  const say = text => text + (missing ? ' · ' + t('tree.unreached', {n: missing}) : '');
+  document.getElementById('hint').textContent = say(nothing || t('tree.count', {p}));
+  document.getElementById('tcount').textContent = say(nothing || t('tree.whole', {boxes: tree.ids.length, p}));
   const scale = document.getElementById('tscale');
   const drawn = treeNow.lines.filter(l => l.loose);
   scale.hidden = !src.unit && !drawn.length;
-  scale.innerHTML = (!src.unit ? '' : `<b>${esc(t('tree.unit.' + src.unit))}</b>` + [1, 10, 100].map(x =>
+  scale.innerHTML = (!src.unit ? '' : `<span>${esc(t('tree.unit.' + src.unit))}</span>` + [1, 10, 100].map(x =>
     `<span><i style="height:${lineWidth(x).toFixed(1)}px"></i>${x}</span>`).join('')) +
     (drawn.some(l => !l.cycle) ? `<span><i class="gap"></i>${esc(t('tree.line.out'))}</span>` : '') +
     (drawn.some(l => l.cycle) ? `<span><i class="gap back"></i>${esc(t('tree.line.back'))}</span>` : '');
@@ -2246,7 +2323,7 @@ function paintTreebar(src, tree, loose, left, nodes){
 }
 // The bar starts under the crumbs, on however many lines they take.
 function seatTreebar(){ treebar.style.paddingTop = document.getElementById('crumbs').offsetHeight + 18 + 'px'; }
-// The space between the tree bar and the hint. Trees are never blown up past 1.2.
+// The space between the tree bar and the line at the bottom. Trees are never blown up past 1.2.
 function fitWhole(){
   let bb;
   try { bb = world.getBBox(); } catch(e){ return null; }
@@ -2379,11 +2456,13 @@ treebar.addEventListener('click', e => {
 });
 document.getElementById('tloose').addEventListener('change', e => { treeLoose = e.target.checked; renderTree(); });
 document.getElementById('tfindopen').onclick = () => openFind();
+document.getElementById('toptsopen').onclick = () => { const on = topts.hidden; if (on && treeQuery !== null) closeFind(); showOptions(on); };
+svg.addEventListener('pointerdown', () => showOptions(false));
 // Find looks inside the tree on screen, closed branches included. On the map, and when the
 // tree has no match, the search of the header looks everywhere.
 function openFind(){
   if (treeQuery === null) treeQuery = '';
-  renderTree(); tfindq.focus(); tfindq.select();
+  showOptions(false); renderTree(); tfindq.focus(); tfindq.select();
 }
 function closeFind(){ treeQuery = null; treeTurn = 0; tfindq.value = ''; renderTree(); }
 function goFound(step){
@@ -2430,11 +2509,12 @@ document.getElementById('bflow').onclick = ()=> go('flow');
 document.getElementById('bep').addEventListener('click', ()=>{ activeEp = -1; render(); });
 document.getElementById('btree').addEventListener('click', ()=>{ treeRoot = null; render(); });
 document.getElementById('bhid').addEventListener('click', ()=>{ hiddenCks.clear(); saveHidden(); render(); });
-// Esc goes up one level: search results > find and picked box of a tree > selected symbol > symbols/flow scene >
+// Esc goes up one level: search results > options, find and picked box of a tree > selected symbol > symbols/flow scene >
 // entry point or call tree root > selected file > active use-case > context
 document.addEventListener('keydown', e=>{
   if (e.key !== 'Escape') return;
   if (results.style.display === 'block'){ results.style.display='none'; input.value=''; searchHits=new Set(); paintState(); }
+  else if (isTree() && !topts.hidden) showOptions(false);
   else if (isTree() && treeQuery !== null) closeFind();
   else if (isTree() && treePick){ treePick = null; renderTree(); }
   else if (scene === 'file' && selSym){ selSym = null; paintFileEdges(); fileDetail(); }
@@ -2594,6 +2674,22 @@ svg.addEventListener('pointerleave', ()=> tip.style.opacity = 0);
 // Redraws what the panel shows when a toggle changes what is visible; null when the panel
 // shows something no toggle touches.
 let refreshDetail = null;
+// What the words of the map mean. The only panel that is not about something selected.
+function helpDetail(){
+  const terms = rows => `<dl>${rows.map(([name, key]) => `<dt>${name}</dt><dd>${esc(t('help.' + key))}</dd>`).join('')}</dl>`;
+  const words = pairs => terms(pairs.map(([name, key]) => [esc(t(name)), key]));
+  const tips = key => `<ul>${t(key).split(' · ').map(x => `<li>${esc(x)}</li>`).join('')}</ul>`;
+  const part = (key, body) => `<h3>${esc(t('help.' + key))}</h3>${body}`;
+  dtitle.textContent = t('help.title');
+  refreshDetail = null;
+  dbody.innerHTML = `<p>${esc(t('help.intro'))}</p>` +
+    part('levels', words([['crumb.context', 'context'], ['crumb.packages', 'packages'], ['detail.symbols', 'symbols'], ['crumb.flow', 'flow']])) +
+    part('concepts', words([['panel.entry_points', 'entry_points'], ['panel.usecases', 'usecases'], ['detail.rules', 'rules'], ['panel.stars', 'stars'], ['badge.seam', 'seam']])) +
+    part('status', terms(ST_CYCLE.map(st => [`<span class="st ${st}">${st}</span>`, st.split('-')[0]]))) +
+    part('links', ['links_drawn', 'links_tree'].map(key => `<p>${esc(t('help.' + key))}</p>`).join('')) +
+    part('mouse_tree', tips('tree.hint')) + part('mouse_map', tips('hint'));
+}
+document.getElementById('helpopen').onclick = helpDetail;
 function fileLink(i){ return `<a class="filelink" data-go="${i}">${esc(baseName(F[i].p))}</a>`; }
 function selectFile(i, reroot = true){
   if (reroot){ selected = i; paintState(); }   // a box of a tree opens its panel and stays where it is

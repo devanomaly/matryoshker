@@ -309,7 +309,8 @@ STATE_PROBE_JS = r"""
       muted: !!document.getElementById('tgtests').checked,
       stars: !!document.getElementById('tgstars').checked,
       // absent before the tree layout existed: the map was the only drawing
-      tree: !!document.querySelector('#ltree[aria-pressed="true"]')
+      tree: !!document.querySelector('#ltree[aria-pressed="true"]'),
+      options: !!document.querySelector('#topts:not([hidden])')
     }
   };
 }

@@ -191,7 +191,8 @@ def set_panel(page, state, header, body, want_open=True):
 
 
 # state -> the scene it draws as a tree; every other state draws the map
-TREE_SCENES = {'context_tree': 'context', 'packages_tree': 'packages', 'symbols_tree': 'symbols',
+TREE_SCENES = {'context_tree': 'context', 'context_tree_options': 'context', 'context_tree_help': 'context',
+               'packages_tree': 'packages', 'symbols_tree': 'symbols',
                'flow_usecase_tree': 'flow', 'flow_entry_point_tree': 'flow'}
 
 
@@ -250,6 +251,10 @@ def drive(page, name, sel):
         page.fill('#search', sel['query'])
     elif name == 'context_tree':
         pass  # the boot scene
+    elif name == 'context_tree_options':
+        page.click('#toptsopen')
+    elif name == 'context_tree_help':
+        page.click('#helpopen')
     elif name == 'packages_tree':
         page.click('#bpac')
     elif name == 'symbols_tree':
@@ -336,6 +341,9 @@ def check_state(name, st):
     elif name in TREE_SCENES:
         in_scene(TREE_SCENES[name])
         want(g['flow_nodes'] > 1, 'the tree has no branch')
+        want(st['toggles']['options'] == (name == 'context_tree_options'), 'the options panel is on the wrong side')
+        if name == 'context_tree_help':
+            want(len(p['detail']['headings']) >= 5, 'the help is not in the detail panel')
     want(st['toggles']['tree'] == (name in TREE_SCENES), 'the tree/map switch is on the wrong side')
     return bad
 
@@ -344,6 +352,8 @@ def precondition(name, pre):
     """Returns a reason string when the state cannot be reached, else None."""
     if name in TREE_SCENES and not pre['tree']:
         return 'no tree layout'
+    if name in ('context_tree_options', 'context_tree_help') and not pre['help']:
+        return 'no options panel nor help'
     if name in ('flow_entry_point', 'flow_entry_point_tree', 'flow_empty', 'context_entry_point_lens',
                 'entry_points_panel_open') and pre['entry_points'] < 1:
         return 'no entry points'
@@ -499,9 +509,10 @@ def cmd_run(args):
             ctx, page, _e, _q = open_page()
             probe = page.evaluate(RUN_PROBE_JS)
             has_tree = page.locator('#ltree').count() > 0
+            has_help = page.locator('#helpopen').count() > 0
             ctx.close()
             pre = probe.pop('_pre')
-            pre['tree'] = has_tree
+            pre['tree'], pre['help'] = has_tree, has_help
             sel = probe['selection']
             if args.focus_file:
                 idx = resolve_focus_file(builds, r, args.focus_file)

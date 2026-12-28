@@ -50,15 +50,16 @@ Every control below exists in the demo under exactly this name.
 The demo opens in *Context* as a **tree**: one box per folder, a line for the imports from
 one to the other, thicker when there are more of them. Click a box or a line to see what is
 behind it, `+n` to open a branch, double-click a box to start the tree there, and press
-Ctrl+F to find one. A tree draws a single line into each box, so the bar above it says how
-many links it left out, and *show links left out* draws them. *Packages*, *Symbols* and
+Ctrl+F to find one. A tree draws a single line into each box, so the line at the bottom
+says how many links it left out; *options* draws them. *Help*, in the header, says what each
+word and each line means. *Packages*, *Symbols* and
 *Flow* are drawn as trees too. The switch at the top right, **tree | map**, changes the
 drawing and keeps the scene.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/demo-tree-dark.png">
   <img src="docs/images/demo-tree-light.png" width="1440"
-       alt="The Context scene of the demo as a tree. On the left lending/handlers, with lines of different widths to lending/services, lending, lending/domain, catalog/services and lending/tasks; lending goes on to catalog. The bar above says: fully open, 7 boxes, 63% of the links left out, 2 boxes cannot be reached from here.">
+       alt="The Context scene of the demo as a tree. On the left lending/handlers, with lines of different widths to lending/services, lending, lending/domain, catalog/services and lending/tasks; lending goes on to catalog. The line at the bottom says: 63% of the links left out, 2 boxes cannot be reached from here.">
 </picture>
 
 The steps below use the map: click **map**, then *Packages*.

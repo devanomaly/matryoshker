@@ -19,8 +19,10 @@ All notable changes to this project are documented in this file.
 - **Every scene can be drawn as a tree**: folders, files, symbols, call trees and use-cases.
   Lines are as thick as the imports or calls they stand for, a click on a box or a line
   explains it, a double click starts the tree there, and Ctrl+F finds a box even in a
-  closed branch. A tree draws one line into each box, so the bar always says how many links
-  it leaves out and can draw them. Data contract, section 13.8.
+  closed branch. A tree draws one line into each box, so the page always says how many links
+  it leaves out, and *options* can draw them. Data contract, section 13.8.
+- **Help**, in the header: what the levels, the concepts, the statuses and the lines mean, and
+  what the mouse and the keyboard do.
 - **The Symbols scene shows who calls the file**, not only what it calls.
 - A legend for the solid and dashed edges of the stack view, and an explanation on hover.
 

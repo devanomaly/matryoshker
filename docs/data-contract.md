@@ -1505,6 +1505,8 @@ substituted by the viewer. Keys and texts:
 | `tree.ref` | `mentions` | `cita` |
 | `tree.unit.imports` | `imports` | `imports` |
 | `tree.unit.calls` | `calls` | `chamadas` |
+| `tree.options` | `options` | `opções` |
+| `tree.count` | `{p}% of the links left out` | `{p}% das ligações ficam de fora` |
 | `tree.find` | `find` | `achar` |
 | `tree.find.placeholder` | `find in this tree` | `achar nesta árvore` |
 | `tree.find.at` | `{n} of {total}` | `{n} de {total}` |
@@ -1514,6 +1516,31 @@ substituted by the viewer. Keys and texts:
 | `tree.find.prev` | `previous` | `anterior` |
 | `tree.find.next` | `next` | `próximo` |
 | `tree.find.close` | `close find` | `fechar busca` |
+| `help.open` | `help` | `ajuda` |
+| `help.title` | `Help` | `Ajuda` |
+| `help.intro` | `Folders, files, calls and entry points are read from the code by a program, always the same way. Use-cases and rules are written by a person or an agent, and each use-case says who checked it.` | `Pastas, arquivos, chamadas e pontos de entrada são lidos do código por um programa, sempre do mesmo jeito. Use-cases e regras são escritos por uma pessoa ou um agente, e cada use-case diz quem conferiu.` |
+| `help.levels` | `Levels, from the outside in` | `Níveis, de fora para dentro` |
+| `help.context` | `Folders, and the imports between them.` | `As pastas e os imports entre elas.` |
+| `help.packages` | `Files, and the imports between them.` | `Os arquivos e os imports entre eles.` |
+| `help.symbols` | `The classes and functions of one file, and what they call. Open a file to get here.` | `As classes e funções de um arquivo, e o que elas chamam. Abra um arquivo para chegar aqui.` |
+| `help.flow` | `What runs, step by step, from an entry point or in a use-case. Choose one on the left.` | `O que roda, passo a passo, a partir de um ponto de entrada ou num use-case. Escolha um à esquerda.` |
+| `help.concepts` | `Concepts` | `Conceitos` |
+| `help.entry_points` | `Where the outside world calls the code: a route, a command, a scheduled job.` | `Onde o mundo de fora chama o código: uma rota, um comando, uma tarefa agendada.` |
+| `help.usecases` | `What someone wants from the system, and the code it goes through. Each step cites a place in the code.` | `O que alguém quer do sistema e o código por onde isso passa. Cada passo cita um lugar no código.` |
+| `help.rules` | `The business rules a use-case depends on.` | `As regras de negócio de que um use-case depende.` |
+| `help.stars` | `The files most use-cases go through; on a tie, the most imported and called. They say where a change reaches further, not which code is good.` | `Os arquivos por onde mais use-cases passam; no empate, os mais importados e chamados. Dizem onde uma mudança vai mais longe, não qual código é bom.` |
+| `help.seam` | `The use-case leaves the process on the way: disk, network, another program or a person.` | `O use-case sai do processo no caminho: disco, rede, outro programa ou uma pessoa.` |
+| `help.status` | `Who checked a use-case` | `Quem conferiu um use-case` |
+| `help.human` | `A person read the steps again and agreed.` | `Uma pessoa releu os passos e concordou.` |
+| `help.agent` | `An agent checked it against the code. No person did yet.` | `Um agente conferiu com o código. Nenhuma pessoa ainda.` |
+| `help.inferred` | `Written without reading everything again.` | `Escrito sem reler tudo.` |
+| `help.hypothesis` | `Not checked against the code yet.` | `Ainda não conferido com o código.` |
+| `help.outdated` | `The code no longer does this.` | `O código já não faz isso.` |
+| `help.links` | `Lines` | `Linhas` |
+| `help.links_drawn` | `A line is there only when the code shows the link. What is decided while the program runs does not appear.` | `Uma linha só existe quando o código mostra a ligação. O que se decide com o programa rodando não aparece.` |
+| `help.links_tree` | `A tree draws each box once, so some links are left out. The line at the bottom says how many, and the options draw them, dashed; red ones go back up.` | `A árvore desenha cada caixa uma vez, então algumas ligações ficam de fora. A linha no rodapé diz quantas, e as opções as desenham, tracejadas; as vermelhas voltam para cima.` |
+| `help.mouse_tree` | `On the tree` | `Na árvore` |
+| `help.mouse_map` | `On the map` | `No mapa` |
 | `detail.folder` | `Folder` | `Pasta` |
 | `detail.files` | `Files ({n})` | `Arquivos ({n})` |
 | `link.title` | `Connection` | `Conexão` |
@@ -1760,17 +1787,22 @@ and keeps the scene and the selection. The choice is not persisted.
 | Flow | a symbol, a hop or a frame | a call; the next step; the edge of a frame | the entry point, the tree root, or the use-case |
 
 - **The tree is a view of a graph.** Breadth first from the root, each box once, at its
-  shortest distance. A tree draws one line into each box, so the bar MUST say what share of
-  the links the whole tree leaves out, and how many are left out between the boxes on
-  screen (`tree.left_out`); its checkbox draws them, dashed, and in `--crit` when a link
-  goes back up. Clicking a box draws its own. In Context and Packages the bar also counts
-  the folders or files the root does not lead to (`tree.unreached`).
+  shortest distance. A tree draws one line into each box, so the line at the bottom MUST
+  say, at all times, what share of the links the whole tree leaves out (`tree.count`). In
+  Context and Packages it also counts the folders or files the root does not lead to
+  (`tree.unreached`). A checkbox in the options says how many are left out between the boxes
+  on screen (`tree.left_out`) and draws them, dashed, and in `--crit` when a link goes back
+  up. Clicking a box draws its own.
+- **The bar keeps to what is used all the time**: where the tree starts, which way it reads
+  and grows, find, and `tree.options`. The options open over the drawing and hold the rest:
+  the links left out and the key of the lines. Esc, a press
+  on the drawing or opening find closes them. The choices last until the page is reloaded.
 - In Context, Packages and Symbols the tree reads either way: what the root uses, or what
   uses it. All of them grow down or sideways.
 - At most 8 children per box, the rest behind `tree.more`; it opens as many levels as fit
   in 14 boxes. `+n` opens a branch and `−` closes it.
 - Line width grows by the same step each time the number of imports or calls doubles, up to
-  a limit. A key next to the tree shows the widths of 1, 10 and 100.
+  a limit. The key in the options shows the widths of 1, 10 and 100.
 - In Symbols and Flow, a class that was called goes on to its constructor, and a class handed
   to something that will run it (a dispatched task) to its own methods. Any other mention
   (`ref`) is a leaf: nothing in it runs because of that. When something further away calls
@@ -1788,10 +1820,17 @@ and keeps the scene and the selection. The choice is not persisted.
   open the way to it. On the map it goes to the search of the header. Pressed again inside
   the field, it is the browser's own.
 - Choosing a use-case or an entry point in a tree opens its Flow, since a tree has no overlay.
-- Esc first closes find, then drops the picked box, then follows the order of 13.4.
+- Esc first closes the options or find, then drops the picked box, then follows the order of 13.4.
 - The layout is as deterministic as the rest (13.6). The block between
   `// --- tree layout: ` and `// --- end tree layout ---` has no DOM; `tests/test_viewer_tree.py`
   runs it under node.
+
+### 13.9 Help
+
+`help.open`, in the header, opens a panel in the place of the details that says what the
+levels, the concepts, the statuses (4.2) and the lines mean, and what the mouse and the
+keyboard do on the tree and on the map. It is the same in every scene, and does not clear
+what is selected.
 
 ---
 
