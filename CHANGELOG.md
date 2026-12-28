@@ -20,7 +20,8 @@ All notable changes to this project are documented in this file.
   Lines are as thick as the imports or calls they stand for, a click on a box or a line
   explains it, a double click starts the tree there, and Ctrl+F finds a box even in a
   closed branch. A tree draws one line into each box, so the page always says how many links
-  it leaves out, and *options* can draw them. Data contract, section 13.8.
+  it leaves out, and a click on a box draws its own. Data contract, section 13.8.
+- **A button puts the boxes back** after they were dragged or opened, in a tree or on the map.
 - **Help**, in the header: what the levels, the concepts, the statuses and the lines mean, and
   what the mouse and the keyboard do.
 - **The Symbols scene shows who calls the file**, not only what it calls.

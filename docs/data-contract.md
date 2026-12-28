@@ -1412,6 +1412,7 @@ substituted by the viewer. Keys and texts:
 | `zoom.in` | `zoom in` | `aproximar` |
 | `zoom.out` | `zoom out` | `afastar` |
 | `zoom.fit` | `fit to screen` | `ajustar à tela` |
+| `zoom.undo` | `put the boxes back` | `voltar as caixas ao lugar` |
 | `hint` | `drag the background = pan · drag a node = arrange (Context/Symbols; Packages with an active UC) · double-click drills down · Esc goes up` | `arraste o fundo = pan · arraste um nó = organizar (Contexto/Símbolos; Pacotes com UC ativo) · duplo-clique desce · Esc sobe` |
 | `tip.file` | `{path} · {n} loc` | `{path} · {n} loc` |
 | `ctx.files` | `{n} files` | `{n} arquivos` |
@@ -1481,20 +1482,16 @@ substituted by the viewer. Keys and texts:
 | `layout.map` | `map` | `mapa` |
 | `layout.tree` | `tree` | `árvore` |
 | `layout.aria` | `How to draw this scene` | `Como desenhar esta cena` |
-| `tree.hint` | `click a box or a line = details · double-click a box = start there · drag a box = arrange (Shift: only that one) · Ctrl+F = find` | `clique numa caixa ou linha = detalhes · duplo-clique numa caixa = começar nela · arraste uma caixa = arrumar (Shift: só ela) · Ctrl+F = achar` |
-| `tree.hint_usecase` | `click a box or a line = details · double-click a box = its symbols · drag a box = arrange (Shift: only that one) · Ctrl+F = find` | `clique numa caixa ou linha = detalhes · duplo-clique numa caixa = seus símbolos · arraste uma caixa = arrumar (Shift: só ela) · Ctrl+F = achar` |
+| `tree.hint` | `click a box or a line = details · double-click a box = start there · drag a box = arrange (Shift: only that one) · ↺ = put the boxes back · Ctrl+F = find` | `clique numa caixa ou linha = detalhes · duplo-clique numa caixa = começar nela · arraste uma caixa = arrumar (Shift: só ela) · ↺ = voltar as caixas ao lugar · Ctrl+F = achar` |
+| `tree.hint_usecase` | `click a box or a line = details · double-click a box = its symbols · drag a box = arrange (Shift: only that one) · ↺ = put the boxes back · Ctrl+F = find` | `clique numa caixa ou linha = detalhes · duplo-clique numa caixa = seus símbolos · arraste uma caixa = arrumar (Shift: só ela) · ↺ = voltar as caixas ao lugar · Ctrl+F = achar` |
 | `tree.root` | `start at` | `começar em` |
 | `tree.out` | `what it uses` | `o que usa` |
 | `tree.in` | `what uses it` | `quem usa` |
 | `tree.down` | `down` | `para baixo` |
 | `tree.side` | `sideways` | `para o lado` |
-| `tree.left_out` | `show links left out ({n})` | `mostrar ligações que ficaram de fora ({n})` |
-| `tree.whole` | `fully open: {boxes} boxes, {p}% of the links left out` | `aberta por inteiro: {boxes} caixas, {p}% das ligações ficam de fora` |
 | `tree.complete` | `this tree draws every link` | `esta árvore desenha todas as ligações` |
 | `tree.unreached` | `{n} boxes cannot be reached from here` | `{n} caixas não são alcançadas a partir daqui` |
 | `tree.alone` | `nothing to show in this direction` | `nada a mostrar nesta direção` |
-| `tree.line.out` | `left out of the tree` | `fora da árvore` |
-| `tree.line.back` | `goes back up the tree` | `volta para cima na árvore` |
 | `tree.open` | `open {n}` | `abrir {n}` |
 | `tree.close` | `close` | `recolher` |
 | `tree.more` | `+{n} more` | `mais {n}` |
@@ -1503,9 +1500,6 @@ substituted by the viewer. Keys and texts:
 | `tree.has` | `contains` | `contém` |
 | `tree.runs` | `runs` | `executa` |
 | `tree.ref` | `mentions` | `cita` |
-| `tree.unit.imports` | `imports` | `imports` |
-| `tree.unit.calls` | `calls` | `chamadas` |
-| `tree.options` | `options` | `opções` |
 | `tree.count` | `{p}% of the links left out` | `{p}% das ligações ficam de fora` |
 | `tree.find` | `find` | `achar` |
 | `tree.find.placeholder` | `find in this tree` | `achar nesta árvore` |
@@ -1538,7 +1532,7 @@ substituted by the viewer. Keys and texts:
 | `help.outdated` | `The code no longer does this.` | `O código já não faz isso.` |
 | `help.links` | `Lines` | `Linhas` |
 | `help.links_drawn` | `A line is there only when the code shows the link. What is decided while the program runs does not appear.` | `Uma linha só existe quando o código mostra a ligação. O que se decide com o programa rodando não aparece.` |
-| `help.links_tree` | `A tree draws each box once, so some links are left out. The line at the bottom says how many, and the options draw them, dashed; red ones go back up.` | `A árvore desenha cada caixa uma vez, então algumas ligações ficam de fora. A linha no rodapé diz quantas, e as opções as desenham, tracejadas; as vermelhas voltam para cima.` |
+| `help.links_tree` | `A tree draws each box once, so some links are left out. The line at the bottom says how many. Click a box to see its own, dashed; red ones go back up. A thicker line stands for more imports or calls.` | `A árvore desenha cada caixa uma vez, então algumas ligações ficam de fora. A linha no rodapé diz quantas. Clique numa caixa para ver as dela, tracejadas; as vermelhas voltam para cima. Linha mais grossa representa mais imports ou chamadas.` |
 | `help.mouse_tree` | `On the tree` | `Na árvore` |
 | `help.mouse_map` | `On the map` | `No mapa` |
 | `detail.folder` | `Folder` | `Pasta` |
@@ -1790,19 +1784,18 @@ and keeps the scene and the selection. The choice is not persisted.
   shortest distance. A tree draws one line into each box, so the line at the bottom MUST
   say, at all times, what share of the links the whole tree leaves out (`tree.count`). In
   Context and Packages it also counts the folders or files the root does not lead to
-  (`tree.unreached`). A checkbox in the options says how many are left out between the boxes
-  on screen (`tree.left_out`) and draws them, dashed, and in `--crit` when a link goes back
-  up. Clicking a box draws its own.
-- **The bar keeps to what is used all the time**: where the tree starts, which way it reads
-  and grows, find, and `tree.options`. The options open over the drawing and hold the rest:
-  the links left out and the key of the lines. Esc, a press
-  on the drawing or opening find closes them. The choices last until the page is reloaded.
+  (`tree.unreached`). Clicking a box draws the ones between it and the boxes on screen,
+  dashed, and in `--crit` when a link goes back up.
+- **The bar** holds where the tree starts, which way it reads and grows, and find.
+- **Undo** (`zoom.undo`, above the zoom buttons) shows as soon as something of the drawing
+  was moved or opened by hand, and draws it as it was at first. On the map it clears the
+  saved arrangement of the scene on screen, and of no other.
 - In Context, Packages and Symbols the tree reads either way: what the root uses, or what
   uses it. All of them grow down or sideways.
 - At most 8 children per box, the rest behind `tree.more`; it opens as many levels as fit
   in 14 boxes. `+n` opens a branch and `−` closes it.
 - Line width grows by the same step each time the number of imports or calls doubles, up to
-  a limit. The key in the options shows the widths of 1, 10 and 100.
+  a limit.
 - In Symbols and Flow, a class that was called goes on to its constructor, and a class handed
   to something that will run it (a dispatched task) to its own methods. Any other mention
   (`ref`) is a leaf: nothing in it runs because of that. When something further away calls
@@ -1820,7 +1813,7 @@ and keeps the scene and the selection. The choice is not persisted.
   open the way to it. On the map it goes to the search of the header. Pressed again inside
   the field, it is the browser's own.
 - Choosing a use-case or an entry point in a tree opens its Flow, since a tree has no overlay.
-- Esc first closes the options or find, then drops the picked box, then follows the order of 13.4.
+- Esc first closes find, then drops the picked box, then follows the order of 13.4.
 - The layout is as deterministic as the rest (13.6). The block between
   `// --- tree layout: ` and `// --- end tree layout ---` has no DOM; `tests/test_viewer_tree.py`
   runs it under node.

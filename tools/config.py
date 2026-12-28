@@ -36,7 +36,6 @@ STATES = [
     'search_results',
     # the same scenes drawn as trees; every state above is drawn as the map
     'context_tree',              # also what the page opens with
-    'context_tree_options',      # with the options panel open
     'context_tree_help',         # with the help in the detail panel
     'packages_tree',
     'symbols_tree',

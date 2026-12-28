@@ -178,22 +178,12 @@
   #layout{position:absolute; top:10px; right:12px; z-index:4; font-family:"IBM Plex Mono",monospace; font-size:.72rem;}
   #treebar{position:absolute; top:0; left:0; right:0; z-index:3; display:flex; flex-wrap:wrap; gap:6px 12px; align-items:center;
            padding:0 12px 8px; font-size:.72rem; color:var(--ink-2); background:var(--paper); border-bottom:1px solid var(--line);}
+  /* a window with little width is often short as well: one row, not two */
+  @media (max-width:1280px){ #treebar{column-gap:8px;} #treebar #troot{max-width:130px;} }
   #treebar label{display:inline-flex; gap:6px; align-items:center;}
   #treebar select{max-width:210px; padding:3px 6px; font:inherit; color:var(--ink); background:var(--panel); border:1px solid var(--line); border-radius:8px;}
   #helpopen{font-size:.75rem; color:var(--ink-2);}
   .plain, #tfind button{padding:4px 11px; background:var(--panel); border:1px solid var(--line); border-radius:8px;}
-  #treebar .plain[aria-expanded="true"]{background:var(--accent-soft); color:var(--accent-ink); border-color:var(--accent);}
-  /* what is not needed all the time stays out of the drawing's way */
-  #topts{position:absolute; top:100%; right:12px; margin-top:8px; width:300px; max-width:calc(100% - 24px); padding:10px 12px;
-         display:flex; flex-direction:column; align-items:flex-start; gap:9px; overflow-y:auto;
-         background:var(--panel); border:1px solid var(--line); border-radius:10px; box-shadow:var(--shadow);}
-  #topts > *{flex:none;}
-  #tcount{color:var(--ink-2);}
-  #tscale{display:flex; flex-wrap:wrap; gap:3px 14px;}
-  #tscale span{display:flex; align-items:center; gap:7px;}
-  #tscale i{width:26px; background:var(--ink-3);}
-  #tscale i.gap{height:0; background:none; border-top:2px dashed var(--ink-3);}
-  #tscale i.back{border-color:var(--crit);}
   #tfind{position:absolute; top:100%; right:12px; margin-top:8px; width:300px; padding:8px; font-size:.75rem;
          background:var(--panel); border:1px solid var(--line); border-radius:10px; box-shadow:var(--shadow);}
   #tfind .row{display:flex; gap:5px; align-items:center;}
@@ -224,6 +214,7 @@
 
   /* ---------- map: controls (zoom, hint, tooltip) ---------- */
   #zoomctl{position:absolute; bottom:14px; right:14px; display:flex; flex-direction:column; gap:6px;}
+  #zoomctl button[hidden]{display:none;}
   #zoomctl button{width:32px; height:32px; background:var(--panel); border:1px solid var(--line); border-radius:8px;
                   font-size:1rem; box-shadow:var(--shadow);}
   #hint{position:absolute; bottom:14px; left:14px; font-size:.68rem; color:var(--ink-3);
@@ -311,12 +302,6 @@
       <span class="seg" id="tdir"><button data-tdir="out" data-t="tree.out"></button><button data-tdir="in" data-t="tree.in"></button></span>
       <span class="seg"><button data-tside="down" data-t="tree.down"></button><button data-tside="side" data-t="tree.side"></button></span>
       <button class="plain" id="tfindopen" title="Ctrl+F" data-t="tree.find"></button>
-      <button class="plain" id="toptsopen" aria-controls="topts" aria-expanded="false" data-t="tree.options"></button>
-      <div id="topts" hidden>
-        <label id="tloosewrap"><input type="checkbox" id="tloose"> <span id="tloosetext"></span></label>
-        <span id="tcount"></span>
-        <div id="tscale"></div>
-      </div>
       <div id="tfind" role="search" hidden>
         <div class="row"><input id="tfindq" data-t-ph="tree.find.placeholder" data-t-aria="tree.find.placeholder" autocomplete="off" spellcheck="false">
           <span id="tfindn" aria-live="polite"></span>
@@ -341,6 +326,7 @@
     </svg>
     <div id="results"></div>
     <div id="zoomctl">
+      <button id="zundo" data-t-aria="zoom.undo" data-t-title="zoom.undo" hidden>&#8634;</button>
       <button id="zin" data-t-aria="zoom.in">+</button>
       <button id="zout" data-t-aria="zoom.out">&#8722;</button>
       <button id="zfit" data-t-aria="zoom.fit" data-t-title="zoom.fit">&#10530;</button>
@@ -680,6 +666,7 @@ const UI_STRINGS = {
     'zoom.in': 'zoom in',
     'zoom.out': 'zoom out',
     'zoom.fit': 'fit to screen',
+    'zoom.undo': 'put the boxes back',
     'hint': 'drag the background = pan · drag a node = arrange (Context/Symbols; Packages with an active UC) · double-click drills down · Esc goes up',
     'tip.file': '{path} · {n} loc',
     'ctx.files': '{n} files',
@@ -749,20 +736,16 @@ const UI_STRINGS = {
     'layout.map': 'map',
     'layout.tree': 'tree',
     'layout.aria': 'How to draw this scene',
-    'tree.hint': 'click a box or a line = details · double-click a box = start there · drag a box = arrange (Shift: only that one) · Ctrl+F = find',
-    'tree.hint_usecase': 'click a box or a line = details · double-click a box = its symbols · drag a box = arrange (Shift: only that one) · Ctrl+F = find',
+    'tree.hint': 'click a box or a line = details · double-click a box = start there · drag a box = arrange (Shift: only that one) · ↺ = put the boxes back · Ctrl+F = find',
+    'tree.hint_usecase': 'click a box or a line = details · double-click a box = its symbols · drag a box = arrange (Shift: only that one) · ↺ = put the boxes back · Ctrl+F = find',
     'tree.root': 'start at',
     'tree.out': 'what it uses',
     'tree.in': 'what uses it',
     'tree.down': 'down',
     'tree.side': 'sideways',
-    'tree.left_out': 'show links left out ({n})',
-    'tree.whole': 'fully open: {boxes} boxes, {p}% of the links left out',
     'tree.complete': 'this tree draws every link',
     'tree.unreached': '{n} boxes cannot be reached from here',
     'tree.alone': 'nothing to show in this direction',
-    'tree.line.out': 'left out of the tree',
-    'tree.line.back': 'goes back up the tree',
     'tree.open': 'open {n}',
     'tree.close': 'close',
     'tree.more': '+{n} more',
@@ -771,9 +754,6 @@ const UI_STRINGS = {
     'tree.has': 'contains',
     'tree.runs': 'runs',
     'tree.ref': 'mentions',
-    'tree.unit.imports': 'imports',
-    'tree.unit.calls': 'calls',
-    'tree.options': 'options',
     'tree.count': '{p}% of the links left out',
     'tree.find': 'find',
     'tree.find.placeholder': 'find in this tree',
@@ -806,7 +786,7 @@ const UI_STRINGS = {
     'help.outdated': 'The code no longer does this.',
     'help.links': 'Lines',
     'help.links_drawn': 'A line is there only when the code shows the link. What is decided while the program runs does not appear.',
-    'help.links_tree': 'A tree draws each box once, so some links are left out. The line at the bottom says how many, and the options draw them, dashed; red ones go back up.',
+    'help.links_tree': 'A tree draws each box once, so some links are left out. The line at the bottom says how many. Click a box to see its own, dashed; red ones go back up. A thicker line stands for more imports or calls.',
     'help.mouse_tree': 'On the tree',
     'help.mouse_map': 'On the map',
     'detail.folder': 'Folder',
@@ -874,6 +854,7 @@ const UI_STRINGS = {
     'zoom.in': 'aproximar',
     'zoom.out': 'afastar',
     'zoom.fit': 'ajustar à tela',
+    'zoom.undo': 'voltar as caixas ao lugar',
     'hint': 'arraste o fundo = pan · arraste um nó = organizar (Contexto/Símbolos; Pacotes com UC ativo) · duplo-clique desce · Esc sobe',
     'tip.file': '{path} · {n} loc',
     'ctx.files': '{n} arquivos',
@@ -943,20 +924,16 @@ const UI_STRINGS = {
     'layout.map': 'mapa',
     'layout.tree': 'árvore',
     'layout.aria': 'Como desenhar esta cena',
-    'tree.hint': 'clique numa caixa ou linha = detalhes · duplo-clique numa caixa = começar nela · arraste uma caixa = arrumar (Shift: só ela) · Ctrl+F = achar',
-    'tree.hint_usecase': 'clique numa caixa ou linha = detalhes · duplo-clique numa caixa = seus símbolos · arraste uma caixa = arrumar (Shift: só ela) · Ctrl+F = achar',
+    'tree.hint': 'clique numa caixa ou linha = detalhes · duplo-clique numa caixa = começar nela · arraste uma caixa = arrumar (Shift: só ela) · ↺ = voltar as caixas ao lugar · Ctrl+F = achar',
+    'tree.hint_usecase': 'clique numa caixa ou linha = detalhes · duplo-clique numa caixa = seus símbolos · arraste uma caixa = arrumar (Shift: só ela) · ↺ = voltar as caixas ao lugar · Ctrl+F = achar',
     'tree.root': 'começar em',
     'tree.out': 'o que usa',
     'tree.in': 'quem usa',
     'tree.down': 'para baixo',
     'tree.side': 'para o lado',
-    'tree.left_out': 'mostrar ligações que ficaram de fora ({n})',
-    'tree.whole': 'aberta por inteiro: {boxes} caixas, {p}% das ligações ficam de fora',
     'tree.complete': 'esta árvore desenha todas as ligações',
     'tree.unreached': '{n} caixas não são alcançadas a partir daqui',
     'tree.alone': 'nada a mostrar nesta direção',
-    'tree.line.out': 'fora da árvore',
-    'tree.line.back': 'volta para cima na árvore',
     'tree.open': 'abrir {n}',
     'tree.close': 'recolher',
     'tree.more': 'mais {n}',
@@ -965,9 +942,6 @@ const UI_STRINGS = {
     'tree.has': 'contém',
     'tree.runs': 'executa',
     'tree.ref': 'cita',
-    'tree.unit.imports': 'imports',
-    'tree.unit.calls': 'chamadas',
-    'tree.options': 'opções',
     'tree.count': '{p}% das ligações ficam de fora',
     'tree.find': 'achar',
     'tree.find.placeholder': 'achar nesta árvore',
@@ -1000,7 +974,7 @@ const UI_STRINGS = {
     'help.outdated': 'O código já não faz isso.',
     'help.links': 'Linhas',
     'help.links_drawn': 'Uma linha só existe quando o código mostra a ligação. O que se decide com o programa rodando não aparece.',
-    'help.links_tree': 'A árvore desenha cada caixa uma vez, então algumas ligações ficam de fora. A linha no rodapé diz quantas, e as opções as desenham, tracejadas; as vermelhas voltam para cima.',
+    'help.links_tree': 'A árvore desenha cada caixa uma vez, então algumas ligações ficam de fora. A linha no rodapé diz quantas. Clique numa caixa para ver as dela, tracejadas; as vermelhas voltam para cima. Linha mais grossa representa mais imports ou chamadas.',
     'help.mouse_tree': 'Na árvore',
     'help.mouse_map': 'No mapa',
     'detail.folder': 'Pasta',
@@ -1587,6 +1561,7 @@ function render(){
   else if (scene === 'ctx') renderCtx();
   else if (scene === 'flow') renderFlow();
   else renderFile();
+  paintUndo();
 }
 function entryReach(){
   // BFS of depth 2 over imports, starting at the file of the active entry point
@@ -2129,13 +2104,12 @@ let asTree = true;
 let treeDir = 'out';                                    // 'out': what the root uses; 'in': what uses it
 const treeSide = {ctx: true, pac: true, file: true, flow: false}; // grows to the right (true) or down
 let treeFolder = null;                                  // Context: the folder at the root
-let treeLoose = false;                                  // draw the links the tree leaves out
 let treePick = null;                                    // {id} of a box, or {from, to} of a link
 let treeQuery = null, treeTurn = 0;                     // find: null when closed
 let treeOpen = new Map(), treeWide = new Set(), treePins = new Set(); // by key (shownTree)
 let treeSig = '', treeNow = null;                       // what is on screen
 const treebar = document.getElementById('treebar'), tfind = document.getElementById('tfind');
-const tfindq = document.getElementById('tfindq'), topts = document.getElementById('topts');
+const tfindq = document.getElementById('tfindq');
 
 const isTree = () => asTree && !(scene === 'flow' && flowPick === null);
 let symCache = {};
@@ -2169,11 +2143,11 @@ function treeSource(){
       const root = groups.has(treeFolder) ? treeFolder : selected >= 0 && groups.has(clusterKey(F[selected].p)) ? clusterKey(F[selected].p) : busiest !== null ? busiest : groups.keys().next().value;
       const main = c => { const n = new Map(); groups.get(c).forEach(i => n.set(F[i].g, (n.get(F[i].g) || 0) + 1));
         return [...n].sort((a, b) => b[1] - a[1])[0][0]; };
-      return {links: g.links, root, unit: 'imports', groups, total: groups.size,
+      return {links: g.links, root, groups, total: groups.size,
               box: c => ({title: c, sub: t('ctx.files', {n: groups.get(c).length}), g: main(c), star: starMark(groups.get(c)), tip: c})};
     }
     const root = selected >= 0 && visible(selected) ? selected : busiest !== null ? busiest : F.findIndex((_, i) => visible(i));
-    return {links: g.links, root, unit: 'calls', groups, total: F.filter((_, i) => visible(i)).length,
+    return {links: g.links, root, groups, total: F.filter((_, i) => visible(i)).length,
             box: i => ({title: baseName(F[i].p), sub: clusterKey(F[i].p), g: F[i].g, tip: F[i].p, star: starMark([i])})};
   }
   if (scene === 'flow' && flowPick === 'uc'){
@@ -2187,7 +2161,7 @@ function treeSource(){
   }
   const start = scene === 'file' ? {i: fileFocus, symbol: selSym} : flowPick === 'ep' ? epStart(ENTRY_POINTS[activeEp]) : treeRoot;
   const dir = scene === 'file' ? treeDir : 'out', g = symbolGraph(F, symbols(), dir, start);
-  return {links: g.links, root: g.root, unit: 'calls', symbols: true, start, box: symbolBox};
+  return {links: g.links, root: g.root, symbols: true, start, box: symbolBox};
 }
 const LINK_NOTE = {has: 'tree.has', runs: 'tree.runs', ref: 'tree.ref', queue: 'flow.stack.edge.queue',
                    on_commit: 'flow.stack.edge.on_commit', worker: 'flow.stack.edge.worker', inbound: 'flow.stack.edge.inbound'};
@@ -2221,7 +2195,7 @@ function renderTree(){
   // a row of "contains" is said once; how the work is handed over is said on every line
   const said = (n, j) => j > 0 && ['has', 'runs', 'ref'].includes(n.kids[j].link.k) && n.kids[j].link.k === n.kids[j - 1].link.k;
   const lines = nodes.flatMap(n => n.kids.map((k, j) => ({from: n.id, to: k.id, link: k.link, quiet: said(n, j), a: at.get(n.key), b: at.get(k.key)})))
-    .concat(left.filter(h => treeLoose || touches(h.from, h.to))
+    .concat(left.filter(h => touches(h.from, h.to))
       .map(h => ({from: h.from, to: h.to, link: h.link, loose: true, cycle: h.cycle, a: at.get(byId.get(h.from).key), b: at.get(byId.get(h.to).key)})));
   const lit = treePick && new Set(lines.filter(l => touches(l.from, l.to)).flatMap(l => [l.from, l.to]).concat(treePick.id !== undefined ? treePick.id : []));
   const hits = treeQuery ? findInTree(tree.ids, box, treeQuery) : [], current = hits[treeTurn];
@@ -2256,7 +2230,8 @@ function renderTree(){
       `<circle class="reach" r="16"/><rect x="${-w / 2}" y="-9" width="${w}" height="18" rx="9"/><text class="flowt2" y="3.5" text-anchor="middle">${esc(label)}</text></g>`;
   });
   world.innerHTML = s;
-  paintTreebar(src, tree, loose, left, nodes);
+  paintTreebar(src, tree, loose);
+  paintUndo();
   if (!fitted) treeNow.fitted = fitLayout();
 }
 
@@ -2269,15 +2244,9 @@ function paintLayout(){
   hint.classList.toggle('over', on);
   if (!on) hint.textContent = t('hint');          // in a tree it says what is left out: paintTreebar()
   treebar.hidden = !on;
-  if (!on){ tfind.hidden = true; showOptions(false); }
+  if (!on)tfind.hidden = true;
 }
-function showOptions(on){
-  topts.hidden = !on;
-  document.getElementById('toptsopen').setAttribute('aria-expanded', String(on));
-  // as tall as the drawing lets it be: the rest scrolls
-  if (on) topts.style.maxHeight = Math.max(120, svg.clientHeight - treebar.offsetHeight - 20) + 'px';
-}
-function paintTreebar(src, tree, loose, left, nodes){
+function paintTreebar(src, tree, loose){
   const roots = document.getElementById('troot'), listed = !src.usecase && scene !== 'flow';
   document.getElementById('trootwrap').hidden = !listed;
   document.getElementById('tdir').hidden = !listed;
@@ -2296,23 +2265,12 @@ function paintTreebar(src, tree, loose, left, nodes){
   treebar.querySelectorAll('[data-tside]').forEach(b => b.setAttribute('aria-pressed', String((b.dataset.tside === 'side') === treeSide[scene])));
   // what a tree cannot say, next to it: how many links are not on screen
   seatTreebar();
-  const all = tree.ids.length - 1 + loose.length, n = left.length;
-  document.getElementById('tloosewrap').hidden = !loose.length;
-  document.getElementById('tloose').checked = treeLoose;
-  document.getElementById('tloosetext').textContent = t('tree.left_out', {n});
+  const all = tree.ids.length - 1 + loose.length;
   const p = Math.max(1, Math.round(100 * loose.length / all)), nothing = tree.ids.length === 1 ? t('tree.alone') : !loose.length ? t('tree.complete') : '';
   // Context and Packages stand for the whole repository: say what this root does not lead to
   const missing = src.groups ? src.total - tree.ids.length : 0;
   const say = text => text + (missing ? ' · ' + t('tree.unreached', {n: missing}) : '');
   document.getElementById('hint').textContent = say(nothing || t('tree.count', {p}));
-  document.getElementById('tcount').textContent = say(nothing || t('tree.whole', {boxes: tree.ids.length, p}));
-  const scale = document.getElementById('tscale');
-  const drawn = treeNow.lines.filter(l => l.loose);
-  scale.hidden = !src.unit && !drawn.length;
-  scale.innerHTML = (!src.unit ? '' : `<span>${esc(t('tree.unit.' + src.unit))}</span>` + [1, 10, 100].map(x =>
-    `<span><i style="height:${lineWidth(x).toFixed(1)}px"></i>${x}</span>`).join('')) +
-    (drawn.some(l => !l.cycle) ? `<span><i class="gap"></i>${esc(t('tree.line.out'))}</span>` : '') +
-    (drawn.some(l => l.cycle) ? `<span><i class="gap back"></i>${esc(t('tree.line.back'))}</span>` : '');
   tfind.hidden = treeQuery === null;
   if (treeQuery !== null){
     const {hits, byId} = treeNow, asked = treeQuery.trim(), closed = hits.filter(id => !byId.has(id)).length;
@@ -2454,15 +2412,12 @@ treebar.addEventListener('click', e => {
   if (d){ treeDir = d.dataset.tdir; render(); }
   if (side){ treeSide[scene] = side.dataset.tside === 'side'; offs.tree.clear(); offs.solo.clear(); renderTree(); fitLayout(); }
 });
-document.getElementById('tloose').addEventListener('change', e => { treeLoose = e.target.checked; renderTree(); });
 document.getElementById('tfindopen').onclick = () => openFind();
-document.getElementById('toptsopen').onclick = () => { const on = topts.hidden; if (on && treeQuery !== null) closeFind(); showOptions(on); };
-svg.addEventListener('pointerdown', () => showOptions(false));
 // Find looks inside the tree on screen, closed branches included. On the map, and when the
 // tree has no match, the search of the header looks everywhere.
 function openFind(){
   if (treeQuery === null) treeQuery = '';
-  showOptions(false); renderTree(); tfindq.focus(); tfindq.select();
+  renderTree(); tfindq.focus(); tfindq.select();
 }
 function closeFind(){ treeQuery = null; treeTurn = 0; tfindq.value = ''; renderTree(); }
 function goFound(step){
@@ -2509,12 +2464,11 @@ document.getElementById('bflow').onclick = ()=> go('flow');
 document.getElementById('bep').addEventListener('click', ()=>{ activeEp = -1; render(); });
 document.getElementById('btree').addEventListener('click', ()=>{ treeRoot = null; render(); });
 document.getElementById('bhid').addEventListener('click', ()=>{ hiddenCks.clear(); saveHidden(); render(); });
-// Esc goes up one level: search results > options, find and picked box of a tree > selected symbol > symbols/flow scene >
+// Esc goes up one level: search results > find and picked box of a tree > selected symbol > symbols/flow scene >
 // entry point or call tree root > selected file > active use-case > context
 document.addEventListener('keydown', e=>{
   if (e.key !== 'Escape') return;
   if (results.style.display === 'block'){ results.style.display='none'; input.value=''; searchHits=new Set(); paintState(); }
-  else if (isTree() && !topts.hidden) showOptions(false);
   else if (isTree() && treeQuery !== null) closeFind();
   else if (isTree() && treePick){ treePick = null; renderTree(); }
   else if (scene === 'file' && selSym){ selSym = null; paintFileEdges(); fileDetail(); }
@@ -2591,6 +2545,17 @@ svg.addEventListener('wheel', e=>{
 document.getElementById('zin').onclick = ()=>{ k=Math.min(8,k*1.35); apply(); };
 document.getElementById('zout').onclick = ()=>{ k=Math.max(0.12,k/1.35); apply(); };
 document.getElementById('zfit').onclick = () => isTree() ? fitWhole() : fit();
+// What was moved or opened by hand in the drawing on screen. Each scene of the map keeps
+// its own arrangement, per use-case in Packages and per file in Symbols.
+const movedHere = () => scene === 'flow' ? [] : [...offs[scene].keys()].filter(key => scene === 'ctx' || key.startsWith((scene === 'pac' ? activeUC : fileFocus) + ':'));
+function paintUndo(){
+  document.getElementById('zundo').hidden = isTree() ? !(offs.tree.size + offs.solo.size + treeOpen.size + treeWide.size + treePins.size) : !movedHere().length;
+}
+document.getElementById('zundo').onclick = () => {
+  if (isTree()){ treeSig = ''; treeQuery = null; tfindq.value = ''; }     // drawn as if it were another tree
+  else { movedHere().forEach(key => offs[scene].delete(key)); saveOffs(); }
+  render(); fitScene();
+};
 
 let pan = null, downEl = null, lastHit = null, drag = null, rafPending = false; // transient state of the current gesture
 function sceneRerender(){
@@ -2647,6 +2612,9 @@ svg.addEventListener('pointerup', e=>{
   const start = drag ? {x:drag.sx, y:drag.sy} : pan;
   const moved = start && (Math.abs(e.clientX-start.x)+Math.abs(e.clientY-start.y) > 5);
   if (drag && moved) saveOffs();
+  else if (drag){                                      // a click that shook is not a move
+    if (drag.bdx || drag.bdy) offs[drag.map].set(drag.key, {dx: drag.bdx, dy: drag.bdy}); else offs[drag.map].delete(drag.key);
+  }
   pan = null; drag = null;
   const el = downEl; downEl = null;
   if (moved || !el) return;
