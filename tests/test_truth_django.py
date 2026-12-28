@@ -23,6 +23,7 @@ pytest.importorskip('rest_framework')
 from conftest import skip_without_node_binary  # noqa: E402
 from pipeline.entry_points import (django_drf, outside_routes, parser_drops,  # noqa: E402
                                    reset_parser_drops)
+from pipeline.pyindex import PyIndex  # noqa: E402
 from test_django_urls import parse  # noqa: E402
 
 OUTSIDE = 'outside'           # what the map says of a route no file of the project answers
@@ -743,6 +744,58 @@ def where_declared(index, path, symbol):
     info = index.class_info(path, owner)
     node = info.methods.get(method) if info else None
     return [path, symbol, node and min([node.lineno] + [d.lineno for d in node.decorator_list])]
+
+
+COMMITS = '''
+from django.db import transaction
+from django.db import transaction as saved
+from django.db.transaction import on_commit
+from hooks import transaction as other
+def one(): pass
+def two(): pass
+def three(): pass
+def never(): pass
+def go():
+    def _inner():
+        two()
+    with saved.atomic():
+        transaction.on_commit(lambda: one())
+        saved.on_commit(func=_inner)
+        on_commit(lambda: three(), robust=True)
+        other.on_commit(lambda: never())
+'''
+
+COMMIT = '''
+import json, os, sys
+sys.path.insert(0, os.getcwd())
+sys.dont_write_bytecode = True
+from django.conf import settings
+settings.configure(DATABASES={"default": {"ENGINE": "django.db.backends.sqlite3",
+                                          "NAME": ":memory:"}})
+import django
+django.setup()
+import app
+ran = []
+def watch(frame, event, _arg):
+    if event == "call" and frame.f_code.co_filename == app.__file__:
+        ran.append(frame.f_code.co_name)
+sys.setprofile(watch)
+app.go()
+sys.setprofile(None)
+print(json.dumps(ran))
+'''
+
+
+def test_a_function_given_to_on_commit_runs_when_the_transaction_ends(tmp_path):
+    """Django's own `on_commit` calls what it is given; another object of that name may not."""
+    files = {'app.py': COMMITS, 'hooks.py': 'class transaction:\n    on_commit = id\n'}
+    write(tmp_path, files)
+    edges = PyIndex(str(tmp_path), list(files)).calls('app.py')
+    said = {(symbol, extra.get('k') != 'ref') for source, path, symbol, _, extra in edges
+            if source == 'go' and path == 'app.py'}
+    ran = set(ask(tmp_path, COMMIT, [])) - {'go', '_inner', '<lambda>'}
+    assert {name for name, runs in said if runs} == ran == {'one', 'two', 'three'}
+    assert ('never', False) in said
 
 
 def test_a_route_runs_the_methods_a_request_executes(tmp_path):

@@ -53,7 +53,8 @@ All notable changes to this project are documented in this file.
   only where Python would look (new config key `python_roots`).
 - **Python edges follow the object and the start of the program.** `super(Class, self)` and
   a named base start where Python does; `on` tells classes of the same name apart by file; a
-  nested function its host does not call leaves mentions; an import that depends on where
+  nested function its host does not call leaves mentions, except one given to Django's
+  `transaction.on_commit`; an import that depends on where
   the program starts, or on pytest's `pythonpath` outside the tests, has no edge and is reported.
 - **A citation means the path it says.** `old/views.py:run` used to fall back to any other
   `views.py` when the file was gone; now it is dropped, and the reason names the other file.

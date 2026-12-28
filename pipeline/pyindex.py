@@ -87,16 +87,15 @@ class Entity:
 class ClassInfo:
     """A class as its body leaves it.
 
-    `methods` holds the methods the class has once its body has run, and `live` every
-    statement behind each of them (`behind`). A name the body deletes is in neither
-    `methods` nor `attrs`, so the class it inherits from answers for it; a method the body
-    replaces with another value is in `attrs` alone.
+    `methods` holds the methods the class has once its body has run. A name the body deletes
+    is in neither `methods` nor `attrs`, so the class it inherits from answers for it; a
+    method the body replaces with another value is in `attrs` alone.
     """
 
     def __init__(self, name, node, flow=None):
         self.name, self.node = name, node
         self.bases = node.bases
-        self.methods, self.attrs, self.live = {}, {}, {}
+        self.methods, self.attrs = {}, {}
         for stmt in flat_body(node.body):
             if isinstance(stmt, FUNCTIONS):
                 self.methods[stmt.name] = stmt
@@ -106,10 +105,10 @@ class ClassInfo:
                         self.attrs.setdefault(target.id, []).append(value)
         end = flow.ends.get(id(node)) if flow is not None else None
         for method in list(self.methods) if end is not None else ():
-            declared, statements = behind(flow, method, end.get(method, ()))
-            declared = [d for d in declared if isinstance(d, FUNCTIONS)]
+            declared = [d for d in behind(flow, method, end.get(method, ()))[0]
+                        if isinstance(d, FUNCTIONS)]
             if declared:
-                self.methods[method], self.live[method] = declared[-1], statements
+                self.methods[method] = declared[-1]
             else:
                 del self.methods[method]
                 self.attrs.setdefault(method, [])
@@ -890,6 +889,8 @@ HANDS_OVER = {'delay', 'apply_async', 'apply', 's', 'si', 'signature', 'subtask'
 RUNS_IT = {'__call__', '__wrapped__', '__func__'}
 # and its own functions that call what they are given.
 CALLS_GIVEN = {'sorted', 'min', 'max', 'map', 'filter'}
+# Django's own way to say "run this once what I wrote is saved", as {(module, name)}.
+ON_COMMIT = {('django.db', 'transaction'), ('django.db.transaction', 'on_commit')}
 
 
 def runs_through(attr, function):
@@ -911,14 +912,26 @@ def inner_functions(flow, node, depth=0):
     return found
 
 
+def after_commit(flow, func):
+    """Whether a call is one of Django's `transaction.on_commit`."""
+    if isinstance(func, ast.Attribute) and func.attr == 'on_commit':
+        func = func.value
+    held = flow.reads.get(id(func), ()) if isinstance(func, ast.Name) else ()
+    return bool(held) and all(b.kind == 'import' and b.value in ON_COMMIT for b in held)
+
+
 def run_by(flow, call):
     """The nested functions and lambdas a call runs.
 
     The one it calls, the one an attribute of its own runs (`inner.delay()`, as for any
-    function) and those given to Python's `sorted`, `min`, `max`, `map` or `filter`. One
-    that is returned, kept or handed to anything else is named there and not run.
+    function) and those given to Python's `sorted`, `min`, `max`, `map` or `filter`, or to
+    Django's `transaction.on_commit`. One that is returned, kept or handed to anything else
+    is named there and not run.
     """
     func = call.func
+    if after_commit(flow, func):
+        given = call.args[:1] + [k.value for k in call.keywords if k.arg == 'func']
+        return [fn for node in given for fn in inner_functions(flow, node)]
     if isinstance(func, ast.Attribute):
         return [fn for fn in inner_functions(flow, func.value) if runs_through(func.attr, fn)]
     given = [func]

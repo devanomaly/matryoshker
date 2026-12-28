@@ -1287,10 +1287,11 @@ target. It also adds declarations the extractor does not see (a class under `if`
   does not run it**. Its decorators and defaults run where it is declared. Its body counts
   as run when its host calls it (`inner()`, by any name it was given, or where it is
   written), runs it through an attribute as for any function (`inner.delay()`), or gives it
-  to Python's own `sorted`, `min`, `max`, `map` or `filter`. One that is only returned, kept
-  or handed to anything else (a wrapper a decorator returns, a callback for `on_commit`)
-  leaves mentions (`k: "ref"`) of what it would call: who runs it, and whether, is not in
-  the host. A comprehension or a generator expression is read as part of its host.
+  to Python's own `sorted`, `min`, `max`, `map` or `filter`, or to Django's
+  `transaction.on_commit`, which calls it when the transaction is saved. One that is only
+  returned, kept or handed to anything else (a wrapper a decorator returns, a callback for
+  a function of the project) leaves mentions (`k: "ref"`) of what it would call: who runs
+  it, and whether, is not in the host. A comprehension or a generator expression is read as part of its host.
 - One edge per `(caller, target)`; `isinstance` and its like are not uses. An edge reached
   both on the caller's own object and on another one says neither `self` nor `on`.
 - **A call on an attribute is a call of the attribute.** `target.__name__.upper()` leaves a

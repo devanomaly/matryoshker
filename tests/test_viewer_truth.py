@@ -187,24 +187,6 @@ def compare(boxes, callers, classes, calls, universe=None, runs=()):
                     + (f' for {cls}' if cls else '') + ', and no run made that call')
 
 
-def receiver_pairs(calls, files):
-    """The classes an edge holds for (`on`), each as [file index, name] (data-contract 8).
-
-    A pipeline that writes the bare name is read here and nowhere else: the name becomes
-    the pair of the first file that declares a class of that name. Edges that carry pairs
-    pass through untouched, and this function and its two calls can then go.
-    """
-    home = {}
-    for at, one in enumerate(files):
-        for declared_class in one['c']:
-            home.setdefault(declared_class[0], at)
-    for edges in calls.values():
-        for edge in edges.get('n', []) + edges.get('x', []):
-            if isinstance(edge[-1], dict) and 'on' in edge[-1]:
-                edge[-1]['on'] = [[home[c], c] if isinstance(c, str) else c for c in edge[-1]['on']]
-    return calls
-
-
 # What the page computes for one root, in terms a test can compare: the boxes of the tree,
 # each with the file of the box above and the class every symbol runs on, and, for every
 # symbol, who its panel says calls it and for which classes. Mentions are not calls.
@@ -451,7 +433,6 @@ def test_a_tree_draws_what_python_runs_for_the_class_of_the_object(name, tmp_pat
                       'f': [[f['name'], 1, 2] for f in functions]})
         inside, across = prep_extra.indexed_calls(index, path, order)
         edges[order[path]] = {'n': inside, 'x': across}
-    edges = receiver_pairs(edges, files)
     said = viewer_node.node(tmp_path, f'''const FILES = {json.dumps(files)}, CALLS = {json.dumps(edges)}, DEPTH = 9, KIDS = 99;
 {viewer_node.block('graph core')}{READ}
 process.stdout.write(JSON.stringify({{callers, boxes: read(entryStarts(INDEX, {{i: {order["app.py"]}, symbol: {json.dumps(root)}}}))}}));''')
@@ -591,9 +572,7 @@ def site(tmp_path_factory):
     assert built.returncode == 0, built.stderr
     page = (out / 'map.html').read_text(encoding='utf-8')
     data = json.loads(DATA.search(page).group(2))
-    receiver_pairs(data['calls'], data['files'])
-    return {'page': DATA.sub(lambda m: m.group(1) + json.dumps(data).replace('<', '\\u003c') + m.group(3), page),
-            'ran': ran, 'classes': classes, 'folder': out,
+    return {'page': page, 'ran': ran, 'classes': classes, 'folder': out,
             'all': [call for one in ran for call in one['calls']],
             'runs': {entry['symbol']: {(data['files'][at]['p'], symbol) for at, symbol in entry.get('runs', ())}
                      for entry in data['entry_points']}}
