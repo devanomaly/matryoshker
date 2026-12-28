@@ -4,23 +4,10 @@ viewer/template.html draws any scene as a tree with pure functions kept between 
 sentinels. This module extracts that block, with the three it builds on, and runs them
 under bare `node`. Reference: docs/data-contract.md, section 13.8.
 """
-import json
-import os
-import re
-import shutil
-import subprocess
-
 import pytest
+import viewer_node
 
-REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-TEMPLATE = os.path.join(REPO_ROOT, 'viewer', 'template.html')
-
-pytestmark = pytest.mark.skipif(shutil.which('node') is None, reason='node is not on PATH')
-
-BLOCKS = [('// --- graph core: ', '// --- end graph core ---'),
-          ('// --- pure layout geometry: ', '// --- end pure layout geometry ---'),
-          ('// --- tree layout: ', '// --- end tree layout ---'),
-          ('// --- fan-out grouping ', '// --- end fan-out grouping ---')]
+BLOCKS = ('graph core', 'pure layout geometry', 'tree layout', 'fan-out grouping')
 
 # a -> b, c, d; b -> d; d -> a (back up) and e: a tree of 5 that leaves two links out
 SETUP = '''
@@ -36,23 +23,8 @@ const targets = (graph, id) => graph.links(id).map(l => l.to);
 
 @pytest.fixture(scope='module')
 def run(tmp_path_factory):
-    with open(TEMPLATE, encoding='utf-8') as fh:
-        html = fh.read()
-    code = []
-    for start, end in BLOCKS:
-        block = re.search(re.escape(start) + '.*?' + re.escape(end), html, re.S)
-        assert block, f'the viewer lost the sentinels of "{start}"'
-        code.append(block.group(0))
-    folder = tmp_path_factory.mktemp('tree')
-
-    def call(expression):
-        script = folder / 'run.js'
-        script.write_text('\n'.join(code) + SETUP +
-                          f'process.stdout.write(JSON.stringify({expression}));\n', encoding='utf-8')
-        out = subprocess.run(['node', str(script)], capture_output=True, text=True, encoding='utf-8')
-        assert out.returncode == 0, out.stderr
-        return json.loads(out.stdout)
-    return call
+    folder, code = tmp_path_factory.mktemp('tree'), '\n'.join(map(viewer_node.block, BLOCKS)) + SETUP
+    return lambda expression: viewer_node.node(folder, f'{code}process.stdout.write(JSON.stringify({expression}));')
 
 
 def test_every_link_is_drawn_or_counted(run):
@@ -155,8 +127,8 @@ def test_who_uses_a_symbol_is_the_same_links_read_backwards(run):
 
 
 def test_an_inherited_route_starts_at_what_it_runs(run):
-    _, links = run(SYMBOLS % "{i: 3, symbol: 'Desk.create', via: 'Job.run', vi: 1, runs: [[1, 'Job.run'], [3, 'Desk.close']]}")
-    assert links[0] == ['3|Desk.create', ['1|Job.run', '3|Desk.close']]
+    _, links = run(SYMBOLS % "{i: 3, symbol: 'Desk.create', cls: [3, 'Desk'], via: 'Job.run', vi: 1, runs: [[1, 'Job.run'], [3, 'Desk.close']]}")
+    assert links[0] == ['3|Desk.create', ['1|Job.run on 3:Desk', '3|Desk.close']]
 
 
 def test_a_box_that_was_only_mentioned_is_a_leaf_until_something_calls_it(run):
@@ -176,7 +148,7 @@ KINDS = """(start => { const files = [file('web/views.py', [], ['close', 'open']
   const index = indexCalls(files, {
     0: {n: [], x: [['close', 1, 'Loan', 3], ['close', 1, 'audit', 4, {k: 'ref'}], ['open', 1, 'Loan.settle', 9]]},
     1: {n: [['Loan', 'tariff', 2], ['Loan.__init__', 'fine', 5], ['Loan.settle', 'tariff', 8], ['audit', 'fine', 30],
-            ['Loan.settle', 'Base.settle', 9, {self: 'super', on: ['Loan']}], ['Loan.settle', 'Other.settle', 9, {self: 'super', on: ['Child']}]], x: []}});
+            ['Loan.settle', 'Base.settle', 9, {self: 'super', on: [[1, 'Loan']]}], ['Loan.settle', 'Other.settle', 9, {self: 'super', on: [[1, 'Child']]}]], x: []}});
   const graph = symbolGraph(files, symbolLinks(index, () => true), start.dir || 'out', start);
   const tree = spanTree(graph, graph.root);
   return tree.ids.map(id => [id, (tree.kids.get(id) || []).map(l => l.to)]); })(%s)"""
@@ -200,10 +172,10 @@ def test_who_uses_a_constructor_are_the_callers_of_its_class(run):
 
 
 def test_super_follows_the_class_the_tree_is_about(run):
-    assert dict(run(KINDS % "{i: 1, symbol: 'Loan.settle'}"))['1|Loan.settle'] == ['1|tariff', '1|Base.settle on Loan', '1|Other.settle']
-    assert dict(run(KINDS % "{i: 1, symbol: 'Loan.settle', cls: 'Child'}"))['1|Loan.settle on Child'] == ['1|tariff', '1|Other.settle on Child']
-    known = "{i: 1, symbol: 'Loan.settle', cls: 'Loan'}"
-    assert dict(run(KINDS % known))['1|Loan.settle'] == ['1|tariff', '1|Base.settle on Loan']
+    assert dict(run(KINDS % "{i: 1, symbol: 'Loan.settle'}"))['1|Loan.settle'] == ['1|tariff', '1|Base.settle on 1:Loan', '1|Other.settle']
+    assert dict(run(KINDS % "{i: 1, symbol: 'Loan.settle', cls: [1, 'Child']}"))['1|Loan.settle on 1:Child'] == ['1|tariff', '1|Other.settle on 1:Child']
+    known = "{i: 1, symbol: 'Loan.settle', cls: [1, 'Loan']}"
+    assert dict(run(KINDS % known))['1|Loan.settle'] == ['1|tariff', '1|Base.settle on 1:Loan']
     # the tree of the whole file is about no object in particular
     whole = run(KINDS.replace('(tree.kids.get(id) || [])', 'graph.links(id)') % "{i: 1, symbol: null}")
     assert dict(whole)['1|Loan.settle'] == ['1|tariff', '1|Base.settle', '1|Other.settle']

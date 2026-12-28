@@ -20,43 +20,43 @@ per-use-case summary. A hop whose symbol is not declared in the file it points a
 kept but reported too. A use-case may also carry `frames`, the call stack behind its
 hops: frames resolve like hops, every hop must be cited by one, and the edge between
 a frame and its parent is checked against the import graph. The exit code stays 0
-unless --strict is given.
+unless --strict is given: then a dropped hop or frame, a cited symbol that is proved
+missing and a hop no frame cites fail the build, unless the use-case is `outdated`.
 
 Reference: docs/data-contract.md, sections 7 and 10.3.
 """
 import argparse
 import json
-import re
 
 try:
     from _common import kb, norm_path, read_json, warn, warn_python_version, write_text
     from config import load_config
-    from pyindex import PyIndex, declaration, method_owners
-    from usecases import (ROLE_MAX_LEN, STATUSES, Reason, canonical_status, load_usecases,
-                          make_file_finder, parse_hop, report_citations, report_total,
-                          resolve_use_case)
+    from pyindex import PyIndex
+    from usecases import (LINE_REF, ROLE_MAX_LEN, STATUSES, Reason, canonical_status,
+                          load_usecases, make_file_finder, missing_symbol, report_citations,
+                          report_total, resolve_use_case, told)
 except ImportError:  # run as a module: python -m pipeline.prep_data
     from pipeline._common import (kb, norm_path, read_json, warn, warn_python_version,
                                   write_text)
     from pipeline.config import load_config
-    from pipeline.pyindex import PyIndex, declaration, method_owners
-    from pipeline.usecases import (ROLE_MAX_LEN, STATUSES, Reason, canonical_status,
-                                   load_usecases, make_file_finder, parse_hop,
-                                   report_citations, report_total, resolve_use_case)
+    from pipeline.pyindex import PyIndex
+    from pipeline.usecases import (LINE_REF, ROLE_MAX_LEN, STATUSES, Reason,
+                                   canonical_status, load_usecases, make_file_finder,
+                                   missing_symbol, report_citations, report_total,
+                                   resolve_use_case, told)
 
 # Contract version written into meta; see docs/data-contract.md.
 CONTRACT = 2
 
-# A hop symbol that is a line reference (":120", ":120-145") instead of a name.
-LINE_REF = re.compile(r'^\d+(?:-\d+)?$')
-
-# Exit code used when --strict is given and a citation or a frame was dropped, or a
-# hop has no frame.
+# Exit code used when --strict is given and a citation or a frame was dropped, a cited
+# symbol is proved missing, or a hop has no frame.
 STRICT_EXIT = 3
 
-# The totals --strict looks at. What a use-case marked `outdated` adds to them is also
-# counted under totals['excused'], and does not fail the build: the status already says it.
-STRICT_KEYS = ('dropped', 'frames_dropped', 'unframed_hops')
+# The totals --strict looks at, each with how it is said. What a use-case marked `outdated`
+# adds to them is also counted under totals['excused'], and does not fail the build: the
+# status already says it.
+STRICT_KEYS = {'dropped': 'citations dropped', 'frames_dropped': 'frames dropped',
+               'missing': 'cited symbols missing', 'unframed_hops': 'hops without a frame'}
 
 
 def parse_args():
@@ -75,7 +75,8 @@ def parse_args():
     ap.add_argument('--out', required=True, metavar='FILE',
                     help='path of the data.json to write')
     ap.add_argument('--strict', action='store_true',
-                    help=f'exit {STRICT_EXIT} when a hop or a frame was dropped, or a hop has no frame')
+                    help=f'exit {STRICT_EXIT} when a hop or a frame was dropped, a cited symbol is '
+                         'missing, or a hop has no frame')
     return ap.parse_args()
 
 
@@ -165,25 +166,18 @@ def build_imports(im, path_index, index=None):
 
 
 def unverified_symbol(symbol, record, index=None):
-    """Explain why a hop symbol is not declared in the file, or None when it is.
+    """Explain why a cited symbol is not declared in the file, or None when it is.
 
-    A Python file the index parsed is answered by it, the way check.py answers: what the
-    name means once the module has run, an inherited method included. That answer is a
-    proof, so it comes as a Reason, with a code for the map. Any other file is answered
-    from the extractor's lists: 'A.b' asks for a class A with a method b; 'X' accepts a
-    class, a function or a method of any class. Line references and empty symbols are not
-    checked.
+    A Python file the index parsed is answered by it, the way check.py answers
+    (usecases.missing_symbol): a proof, so it comes as a Reason, with a code for the map.
+    Any other file is answered from the extractor's lists, which prove nothing: 'A.b' asks
+    for a class A with a method b; 'X' accepts a class, a function or a method of any
+    class. Line references and empty symbols are not checked.
     """
     if not symbol or LINE_REF.match(symbol):
         return None
     if index is not None and record['p'] in index.modules:
-        if declaration(index, record['p'], symbol):
-            return None
-        owners = method_owners(index.modules[record['p']], symbol)
-        if len(owners) > 1:
-            return Reason('ambiguous_symbol', f'{symbol} is a method of '
-                          f'{" and ".join(owners)} in {record["p"]}: write the class too')
-        return Reason('no_symbol', f'{symbol} not declared in {record["p"]}')
+        return missing_symbol(index, record['p'], symbol)
     classes = {c[0]: (c[3] or []) for c in record['c']}
     functions = {f[0] for f in record['f']}
     if '.' in symbol:
@@ -197,15 +191,6 @@ def unverified_symbol(symbol, record, index=None):
             return None
     return f'{symbol} not declared in {record["p"]}'
 
-
-def broken_citations(kind, dropped, notes=()):
-    """What the map keeps of the citations that did not hold (data-contract 7.4).
-
-    Only what was proved: a citation that names no file of the map, and a symbol a parsed
-    Python file does not have. Each is {k: kind, c: the citation as written, why: code}.
-    """
-    return [{'k': kind, 'c': raw, 'why': why.code} for raw, why in [*dropped, *notes]
-            if isinstance(why, Reason)]
 
 # --- stack frames (data-contract 7.4) -------------------------------------------
 # A use-case may carry `frames`: the same citations as its hops, but each with a
@@ -303,8 +288,8 @@ def frame_proof(frame, parent, files, edge_set):
     return 'fail', f"{parent_path} does not import {child_path} in the import graph"
 
 
-def hops_without_frame(hops, hop_raw, frames, files):
-    """Every hop of a use-case that no frame cites, as (raw hop, explanation).
+def hops_without_frame(hops, frames, files):
+    """Every (hop, raw hop) of a use-case that no frame cites, as (raw hop, explanation).
 
     Every hop is a frame; not every frame is a hop. A hop matches a frame when both
     cite the same file and the same symbol. The hop may be the coarser of the two: a
@@ -316,7 +301,7 @@ def hops_without_frame(hops, hop_raw, frames, files):
     pairs |= {(i, s.rsplit('.', 1)[0]) for i, s in pairs if '.' in s}
     anywhere = {f['i'] for f in frames}
     missing = []
-    for hop, raw in zip(hops, hop_raw):
+    for hop, raw in hops:
         if (hop['i'], hop['s']) in pairs or (not hop['s'] and hop['i'] in anywhere):
             continue
         cited = files[hop['i']]['p'] + (':' + hop['s'] if hop['s'] else '')
@@ -324,17 +309,17 @@ def hops_without_frame(hops, hop_raw, frames, files):
     return missing
 
 
-def build_frames(uc, resolved, files, find_file, imports, totals, index=None, broken=None):
-    """Resolve the `frames` of one use-case, or None when it declares none.
+def build_frames(uc, resolved, files, imports, totals):
+    """The `frames` of one use-case, or None when it declares none.
 
-    Frames whose citation does not resolve are dropped; a frame whose parent is not
+    `resolved` is what its citations resolve to (usecases.resolve_use_case). Frames whose
+    citation names no file are dropped; a frame whose parent is not
     among the kept frames is dropped with it, cascading; a frame whose parent chain
     never reaches a root (a cycle) is dropped; a duplicate id keeps the first frame
     and warns. Every drop and every hop that no frame cites is reported in the stderr
-    block of data-contract 5.5 and counted for --strict; an undeclared symbol and a
-    rule of 4.4 that was bent (an `other` edge with no note, a line reference, an
-    `entry` edge under a parent) are reported and never fatal. The frame citations that
-    did not hold are added to `broken`, when a list is given.
+    block of data-contract 5.5 and counted for --strict; a rule of 4.4 that was bent (an
+    `other` edge with no note, a line reference, an `entry` edge under a parent) is
+    reported and never fatal.
     """
     raw_frames = uc.get('frames') or []
     if not raw_frames:
@@ -342,11 +327,13 @@ def build_frames(uc, resolved, files, find_file, imports, totals, index=None, br
 
     name = uc['name']
     frames, citation_of, dropped, notes, bent = [], {}, [], [], {}
+    cited = iter([one for one in resolved if one['k'] == 'frame'])
     for raw in raw_frames:
         if not isinstance(raw, dict):
             dropped.append((str(raw), 'frame must be an object'))
             continue
-        citation = str(raw.get('hop') or '')
+        one = next(cited)
+        citation, hop, reason = one['c'], one['found'], one['why']
         frame_id = str(raw.get('id') or '')
         if not frame_id:
             dropped.append((citation, 'frame without an "id"'))
@@ -354,7 +341,6 @@ def build_frames(uc, resolved, files, find_file, imports, totals, index=None, br
         if frame_id in citation_of:
             warn(f'warning: UC {name}: duplicate frame id "{frame_id}", keeping the first')
             continue
-        hop, reason = parse_hop(citation, find_file)
         if hop is None:
             dropped.append((citation, reason))
             continue
@@ -370,9 +356,8 @@ def build_frames(uc, resolved, files, find_file, imports, totals, index=None, br
             bent[frame_id].append('edge "entry" on a frame that has a parent')
         if LINE_REF.match(hop['s']):
             bent[frame_id].append(f'line reference "{hop["s"]}" in a frame citation')
-        note = unverified_symbol(hop['s'], files[hop['i']], index)
-        if note:
-            notes.append((citation, note))
+        if reason:
+            notes.append((citation, reason))
         citation_of[frame_id] = citation
         frames.append({'id': frame_id, 'parent': parent_id,
                        'e': edge, 'i': hop['i'], 's': hop['s'],
@@ -416,11 +401,10 @@ def build_frames(uc, resolved, files, find_file, imports, totals, index=None, br
         frame['ok'] = frame['proof'] != 'fail'
     frames = [{key: frame[key] for key in FRAME_KEYS} for frame in frames]
 
-    unframed = hops_without_frame(resolved['hops'], resolved['hop_raw'], frames, files)
+    unframed = hops_without_frame([(one['found'], one['c']) for one in resolved
+                                   if one['k'] == 'hop' and one['found']], frames, files)
     report_citations(name, 'frames', len(frames), len(frames) + len(dropped), dropped, notes,
                      [('hop without frame', why, raw) for raw, why in unframed])
-    if broken is not None:
-        broken += broken_citations('frame', dropped, notes)
 
     totals['frames'] = totals.get('frames', 0) + len(frames)
     totals['frames_dropped'] = totals.get('frames_dropped', 0) + len(dropped)
@@ -432,46 +416,42 @@ def build_frames(uc, resolved, files, find_file, imports, totals, index=None, br
 
 
 def build_ucs(raw_ucs, files, find_file, totals, imports=(), index=None):
-    """Resolve every use-case into the viewer's shape, reporting what did not check out."""
+    """Resolve every use-case into the viewer's shape, reporting what did not check out.
+
+    What a citation resolves to is for usecases.resolve_use_case to say. One that names no
+    file is dropped; one whose symbol is missing stays, and is reported. `broken` lists
+    both when that is proved (data-contract 7.4), and --strict counts what it lists of the
+    hops and the frames: prep_extra.py answers for the entry points.
+    """
     ucs = []
     for uc in raw_ucs:
         before = {key: totals.get(key, 0) for key in STRICT_KEYS}
-        resolved = resolve_use_case(uc, find_file)
-        hops, dropped = resolved['hops'], resolved['hops_dropped']
-
-        notes = []
-        for hop, raw in zip(hops, resolved['hop_raw']):
-            note = unverified_symbol(hop['s'], files[hop['i']], index)
-            if note:
-                notes.append((raw, note))
+        resolved = resolve_use_case(
+            uc, find_file, lambda i, symbol: unverified_symbol(symbol, files[i], index))
+        cited = [one for one in resolved if one['k'] == 'hop']
+        hops = [one['found'] for one in cited if one['found']]
+        dropped = [(one['c'], one['why']) for one in cited if not one['found']]
 
         totals['hops'] += len(hops)
         totals['dropped'] += len(dropped)
         if dropped:
             totals['use_cases'] += 1
-        report_citations(resolved['name'], 'hops', len(hops), len(hops) + len(dropped),
-                         dropped, notes)
-        broken = broken_citations('hop', dropped, notes)
-
-        # prep_extra.py reports the entry points that were dropped; a symbol one of them
-        # names and the file does not have is only known here
-        entries, notes = resolved['entry_points'], []
-        for entry, raw in zip(entries, resolved['entry_point_raw']):
-            note = unverified_symbol(entry['symbol'] or '', files[entry['i']], index)
-            if isinstance(note, Reason):
-                notes.append((raw, note))
-        report_citations(resolved['name'], 'entry points', len(entries),
-                         len(entries) + len(resolved['entry_points_dropped']), (), notes)
-        broken += broken_citations('entry', resolved['entry_points_dropped'], notes)
+        report_citations(uc['name'], 'hops', len(hops), len(cited), dropped,
+                         [(one['c'], one['why']) for one in cited
+                          if one['found'] and one['why']])
 
         record = {'name': uc['name'], 'actor': uc['actor'], 'goal': uc['goal'],
                   'seam': uc['seam_crossing'], 'rules': uc['rules'],
-                  'status': uc['status'], 'hops': hops}
-        frames = build_frames(uc, resolved, files, find_file, imports, totals, index, broken)
+                  'status': uc['status'], 'hops': hops, 'sum': told(uc)}
+        frames = build_frames(uc, resolved, files, imports, totals)
         if frames:
             record['frames'] = frames
+        broken = [one for one in resolved if isinstance(one['why'], Reason)]
         if broken:
-            record['broken'] = broken
+            record['broken'] = [{'k': one['k'], 'c': one['c'], 'why': one['why'].code}
+                                for one in broken]
+        totals['missing'] = totals.get('missing', 0) + len(
+            [one for one in broken if one['found'] and one['k'] != 'entry'])
         ucs.append(record)
         if uc['status'] == 'outdated':
             excused = totals.setdefault('excused', {})
@@ -510,15 +490,9 @@ def main():
 
     if args.strict:
         excused = totals.get('excused', {})
-        dropped, frames_dropped, unframed = (totals[key] - excused.get(key, 0)
-                                             for key in STRICT_KEYS)
-        problems = []
-        if dropped:
-            problems.append(f'{dropped} citations dropped')
-        if frames_dropped:
-            problems.append(f'{frames_dropped} frames dropped')
-        if unframed:
-            problems.append(f'{unframed} hops without a frame')
+        counts = {key: totals.get(key, 0) - excused.get(key, 0) for key in STRICT_KEYS}
+        problems = [f'{counts[key]} {what}' for key, what in STRICT_KEYS.items()
+                    if counts[key]]
         if problems:
             warn('strict: ' + ', '.join(problems))
             raise SystemExit(STRICT_EXIT)

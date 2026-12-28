@@ -10,8 +10,12 @@ request: once with the functions of the page run under node, and once in headles
 typing in the search box and reading the screen. The last one needs Playwright, which the
 suite does not: it is skipped without it.
 
-In both, a tree may not draw a function that did not run, has to draw every function that
-was called from another file, and every call that happened has to be in `Called by`.
+In both, whole relations are compared, not names: a tree draws a function on an object of
+some class under the file that called it, and that has to be a call that happened, with
+that class, from that file; every function called from another file has to be drawn; and
+every call that happened has to be in `Called by` for the class it happened on. Where the
+scenario runs every call the map can show (the Django project), `Called by` may list
+nothing else.
 
 Reference: docs/data-contract.md, sections 8, 13.4 and 13.7.
 """
@@ -24,13 +28,16 @@ import sys
 
 import pytest
 
-from conftest import REPO_ROOT, VIEWER_TEMPLATE, skip_without_node, skip_without_node_binary
+import viewer_node
+from conftest import REPO_ROOT, skip_without_node, skip_without_node_binary
 from pipeline import prep_extra
 from pipeline.pyindex import PyIndex
 
-# Records [caller, callee] for every call of a function of the project, each as
-# [file, first line]; the caller is null when the call came from outside the project. A
-# lambda or a comprehension counts as the function that holds it.
+# Records [caller, callee, class] for every call of a function of the project, the first
+# two as [file, first line]; the caller is null when the call came from outside the project.
+# The class, as [file, name], is the one of the object the callee runs on (`self`, or `cls`
+# itself), null for a function. A lambda or a comprehension counts as the function that
+# holds it.
 WATCH = '''
 import json, os, sys
 sys.path.insert(0, os.getcwd())
@@ -40,6 +47,14 @@ def where(frame):
     code = frame.f_code
     if code.co_filename.startswith(here):
         return [os.path.relpath(code.co_filename, here).replace(os.sep, "/"), code.co_firstlineno]
+def receiver(frame):
+    code = frame.f_code
+    first = code.co_varnames[0] if code.co_argcount else None
+    if first in ("self", "cls"):
+        kind = frame.f_locals[first] if first == "cls" else type(frame.f_locals[first])
+        path = getattr(sys.modules.get(kind.__module__), "__file__", None) or ""
+        if path.startswith(here):
+            return [os.path.relpath(path, here).replace(os.sep, "/"), kind.__name__]
 def watching(calls):
     def watch(frame, event, _arg):
         if event != "call" or frame.f_code.co_name.startswith("<") or not where(frame):
@@ -47,7 +62,7 @@ def watching(calls):
         host = frame.f_back
         while host is not None and host.f_code.co_name.startswith("<") and where(host):
             host = host.f_back
-        calls.append([host and where(host), where(frame)])
+        calls.append([host and where(host), where(frame), receiver(frame)])
     return watch
 '''
 
@@ -113,63 +128,131 @@ def declared(files):
 
 
 def named(calls, at):
-    """The recorded calls as [(caller, callee)], each (file, symbol); caller None from outside."""
-    return [(at[tuple(caller)] if caller else None, at[tuple(callee)]) for caller, callee in calls]
+    """The recorded calls as [(caller, callee, class)], the first two (file, symbol) and the
+    caller None from outside; the class (file, name), None for a function."""
+    return [(at[tuple(caller)] if caller else None, at[tuple(callee)], on and tuple(on))
+            for caller, callee, on in calls]
 
 
-def compare(boxes, callers, classes, calls):
-    """A tree and the `Called by` lists against the calls that happened.
+def same_class(said, on):
+    """A class the page names against the one of the object: a tree in the browser shows
+    the name alone."""
+    return said == on or (isinstance(said, str) and on is not None and said == on[1])
 
-    `boxes` are (file, symbols, is a mention) of the tree; `callers` gives, for a symbol,
-    the (file, symbol) pairs its panel lists.
+
+def compare(boxes, callers, classes, calls, universe=None, runs=()):
+    """A tree and the `Called by` lists against the calls that happened, relation by relation.
+
+    `boxes` are (file, [(symbol, class)], is a mention, file of the box above) of the tree,
+    the last one None at the root and absent where the screen does not show it; `callers`
+    gives, for a symbol, the (file, symbol, [classes]) rows its panel lists, mentions left
+    out. `runs` are the (file, symbol) an inherited entry point says it runs: its tree
+    starts at them, whoever called them. `universe`, when the scenario is closed, is every
+    call any run of it made: what the panel of a symbol that ran lists has to be among them.
     """
-    ran = {callee for _, callee in calls}
-    drawn = {(path, sym) for path, syms, mention in boxes if not mention for sym in syms} - classes
-    assert drawn <= ran, f'drawn, and it never ran: {sorted(drawn - ran)}'
-    across = {callee for caller, callee in calls if caller is None or caller[0] != callee[0]}
-    assert across <= drawn, f'ran, called from another file, and is not drawn: {sorted(across - drawn)}'
-    for caller, callee in calls:
+    def ran(symbol, cls, came_from):
+        return any(callee == symbol and same_class(cls, on) and came_from(caller)
+                   for caller, callee, on in calls)
+    drawn = {((path, sym), cls) for path, on, mention, *_ in boxes if not mention
+             for sym, cls in on if (path, sym) not in classes}
+    wrong = sorted((sym, cls) for sym, cls in drawn if not ran(
+        sym, cls, lambda caller: sym in runs or caller is None or caller[0] != sym[0]))
+    assert not wrong, f'drawn, and it never ran so, called from another file: {wrong}'
+    across = {(callee, on) for caller, callee, on in calls if caller is None or caller[0] != callee[0]}
+    missing = sorted(a for a in across if not any(d[0] == a[0] and same_class(d[1], a[1]) for d in drawn))
+    assert not missing, f'ran, called from another file, and is not drawn so: {missing}'
+    for path, on, mention, *above in boxes:
+        for sym, cls in on if above and above[0] is not None else ():
+            # a call drawn under a box came from the file of that box; a mention did not
+            called = ran((path, sym), cls, lambda caller: caller is not None and caller[0] == above[0])
+            if (path, sym) not in classes and (path, sym) not in runs:
+                assert called != bool(mention), (
+                    f'{sym} of {path} on {cls} is drawn under {above[0]} as '
+                    f'{"a mention" if mention else "a call"}, and what ran says otherwise')
+    for caller, callee, on in calls:
         if caller is not None:
             # a constructor is called through its class
             listed = callers(callee) + (callers((callee[0], callee[1].split('.')[0]))
                                         if callee[1].endswith('.__init__') else [])
-            assert caller in listed, f'{callee} ran from {caller}, which `Called by` does not list'
-
-
-def core_of(page):
-    blocks = [re.search(f'// --- {name}.*?// --- end {name} ---', page, re.S)
-              for name in ('graph core', 'pure layout geometry', 'tree layout')]
-    assert all(blocks), 'a block of the viewer lost its sentinels'
-    return '\n'.join(block.group(0) for block in blocks)
-
-
-def node(folder, script):
-    path = folder / 'run.js'
-    path.write_text(script, encoding='utf-8')
-    out = subprocess.run(['node', str(path)], capture_output=True, text=True, encoding='utf-8')
-    assert out.returncode == 0, out.stderr
-    return json.loads(out.stdout)
+            assert any((path, sym) == caller and (not said or any(same_class(c, on) for c in said))
+                       for path, sym, said in listed), (
+                f'{callee} ran on {on} from {caller}, which `Called by` does not list: {listed}')
+    for callee in {callee for _, callee, _ in calls} if universe is not None else ():
+        happened = [(caller, on) for caller, to, on in universe if to == callee]
+        for path, sym, said in callers(callee):
+            for cls in said or [None]:
+                assert any(caller == (path, sym) and (cls is None or same_class(cls, on))
+                           for caller, on in happened), (
+                    f'`Called by` of {callee} lists {sym} of {path}'
+                    + (f' for {cls}' if cls else '') + ', and no run made that call')
 
 
 # What the page computes for one root, in terms a test can compare: the boxes of the call
-# tree of the map (`read`), those of the tree layout, one symbol each (`readTree`), and, for every symbol, who its panel says calls it. Mentions are not calls.
+# tree of the map (`read`), each with the file of the box above and the class every symbol
+# runs on; the links of the tree layout (`readTree`), symbol by symbol; and, for every
+# symbol, who its panel says calls it and for which classes. Mentions are not calls.
 READ = '''
 const INDEX = indexCalls(FILES, CALLS);
+const named = cls => cls && [FILES[cls[0]].p, cls[1]];
 const read = root => {
-  const boxes = [], walk = n => { boxes.push([FILES[n.fi].p, n.syms.concat(n.body || []), n.ref]); n.kids.forEach(walk); };
-  walk(buildCallTree(INDEX, root, DEPTH, KIDS));
+  const boxes = [], walk = (n, above) => {
+    boxes.push([FILES[n.fi].p, n.on.map(([sym, cls]) => [sym, named(cls)]), n.ref, above]);
+    n.kids.forEach(kid => walk(kid, FILES[n.fi].p));
+  };
+  walk(buildCallTree(INDEX, root, DEPTH, KIDS), null);
   return boxes;
 };
 const readTree = start => {
   const graph = symbolGraph(FILES, symbolLinks(INDEX, () => true), 'out', start), tree = spanTree(graph, graph.root);
+  const say = id => { const {i, s, on} = symOf(id); return [FILES[i].p, s, named(on || classOf(INDEX, i, s))]; };
   // an inherited method has no code in the class that was mounted: its box is only the start
-  return tree.ids.filter(id => !(start.via && id === graph.root))
-    .map(id => [FILES[symOf(id).i].p, [symOf(id).s], tree.leaves.has(id)]);
+  return {boxes: tree.ids.filter(id => !tree.leaves.has(id) && !(start.via && id === graph.root)).map(say),
+          links: tree.ids.filter(id => !tree.leaves.has(id)).flatMap(id => graph.links(id)
+            .filter(l => !l.leaf && !['has', 'runs', 'ref'].includes(l.k)).map(l => [say(id), say(l.to)]))};
 };
 const callers = {};
 FILES.forEach((f, i) => f.c.flatMap(c => [c[0], ...c[3].map(m => c[0] + '.' + m)]).concat(f.f.map(x => x[0]))
-  .forEach(s => { callers[f.p + ' ' + s] = relations(INDEX, i, s).callers.filter(c => c.k !== 'ref').map(c => [FILES[c.i].p, c.s]); }));
+  .forEach(s => { callers[f.p + ' ' + s] = relations(INDEX, i, s).callers.filter(c => c.k !== 'ref')
+    .map(c => [FILES[c.i].p, c.s, c.on.map(named)]); }));
 '''
+
+
+def core_of(page=None):
+    """The blocks READ needs: the tree layout builds on the two others."""
+    return ''.join(viewer_node.block(name, page) for name in ('graph core', 'pure layout geometry', 'tree layout'))
+
+
+def as_tuples(said):
+    """The boxes and the rows of READ with every [file, name] as a tuple."""
+    boxes = [(path, [(sym, cls and tuple(cls)) for sym, cls in on], mention, above)
+             for path, on, mention, above in said['boxes']]
+    return boxes, lambda symbol: [(path, sym, [tuple(c) for c in on])
+                                  for path, sym, on in said['callers'][' '.join(symbol)]]
+
+
+def tree_of(said):
+    """The boxes and the links of `readTree`, every one (file, symbol, class or None)."""
+    def one(box):
+        return box[0], box[1], box[2] and tuple(box[2])
+    return [one(b) for b in said['tree']['boxes']], [(one(a), one(b)) for a, b in said['tree']['links']]
+
+
+def compare_tree(boxes, links, classes, calls):
+    """The tree layout against the calls that happened: a box is one symbol on one class of
+    object, and a link between two is a call from the first to the second."""
+    opened = {box[:2] for box in boxes}
+    wrong = [link for link in links if link[1][:2] not in classes and link[0][:2] not in classes
+             and not any((caller, callee, on) == (link[0][:2], *(link[1][:2], link[1][2]))
+                         for caller, callee, on in calls)]
+    assert not wrong, f'the tree says these calls happened, and they did not: {wrong}'
+    for caller, callee, on in calls:
+        assert callee in opened, f'{callee} ran, and the tree has no box for it'
+        # a constructor is called through its class
+        names = {callee} | ({(callee[0], callee[1].split('.')[0])} if callee[1].endswith('.__init__') else set())
+        assert caller is None or any(a[:2] == caller and b[:2] in names and (b[2] == on or b[:2] != callee)
+                                     for a, b in links), f'{caller} called {callee} on {on}, and no link says so'
+    ran = {callee for _, callee, _ in calls}
+    assert opened - classes <= ran, f'boxes of what did not run: {opened - classes - ran}'
 
 
 # ---------------------------------------------------------------- Python projects
@@ -385,7 +468,7 @@ def test_a_tree_draws_what_python_runs_for_the_class_of_the_object(name, tmp_pat
     write(tmp_path, case)
     at, classes = declared(case)
     calls = named(python(tmp_path, RUN_APP), at)
-    assert {callee[1] for _, callee in calls} & {'bad', 'good'}, 'the case proves nothing'
+    assert {callee[1] for _, callee, _ in calls} & {'bad', 'good'}, 'the case proves nothing'
     index = PyIndex(str(tmp_path), list(case))
     order = {path: n for n, path in enumerate(case)}
     files, edges = [], {}
@@ -395,27 +478,26 @@ def test_a_tree_draws_what_python_runs_for_the_class_of_the_object(name, tmp_pat
                       'f': [[f['name'], 1, 2] for f in functions]})
         inside, across = prep_extra.indexed_calls(index, path, order)
         edges[order[path]] = {'n': inside, 'x': across}
-    with open(VIEWER_TEMPLATE, encoding='utf-8') as fh:
-        core = core_of(fh.read())
-    said = node(tmp_path, f'''const FILES = {json.dumps(files)}, CALLS = {json.dumps(edges)}, DEPTH = 9, KIDS = 99;
-{core}{READ}
+    said = viewer_node.node(tmp_path, f'''const FILES = {json.dumps(files)}, CALLS = {json.dumps(edges)}, DEPTH = 9, KIDS = 99;
+{core_of()}{READ}
 const entry = {{i: {order["app.py"]}, symbol: {json.dumps(root)}}};
-process.stdout.write(JSON.stringify({{callers, drawings: [read(entryStarts(INDEX, entry)), readTree(entry)]}}));''')
+process.stdout.write(JSON.stringify({{callers, boxes: read(entryStarts(INDEX, entry)), tree: readTree(entry)}}));''')
     # only what the root reaches: `go` itself is outside a tree opened at a method
     reached, grew = {('app.py', root)}, True
     while grew:
-        more = {callee for caller, callee in calls if caller in reached} - reached
+        more = {callee for caller, callee, _ in calls if caller in reached} - reached
         reached, grew = reached | more, bool(more)
-    under = [(caller if caller in reached else None, callee) for caller, callee in calls
+    under = [(caller if caller in reached else None, callee, on) for caller, callee, on in calls
              if callee in reached]
-    for boxes in said['drawings']:
-        if silent:
-            drawn = {(p, s) for p, syms, _ in boxes for s in syms} - classes
-            assert drawn <= {callee for _, callee in under}
-            continue
-        compare([tuple(box) for box in boxes],
-                lambda symbol: [tuple(c) for c in said['callers'][' '.join(symbol)]], classes,
-                [pair for pair in under if pair[0] is not None or pair[1] == ('app.py', root)])
+    boxes, callers = as_tuples(said)
+    if silent:
+        drawn = {(path, sym) for path, on, *_ in boxes for sym, _ in on} - classes
+        assert drawn <= {callee for _, callee, _ in under}
+        assert {(path, sym) for path, sym, _ in tree_of(said)[0]} - classes <= {c for _, c, _ in under}
+        return
+    compare(boxes, callers, classes,
+            [call for call in under if call[0] is not None or call[1] == ('app.py', root)])
+    compare_tree(*tree_of(said), classes, under)
 
 
 # ---------------------------------------------------------------- a Django project, end to end
@@ -432,6 +514,7 @@ import mount
 
 router = SimpleRouter()
 router.register("d", mount.D, basename="d")
+router.register("b", basex.B, basename="b")
 router.register("sub", mount.Sub, basename="sub")
 router.register("base", basex.Base, basename="base")
 router.register("peer", mount.Peer, basename="peer")
@@ -504,9 +587,14 @@ def plain():
 CONFIG = {'repo': 'site', 'commit': '0000000', 'date': '2026-01-01', 'lang': 'en',
           'categories': [{'id': 'code', 'label': 'Code'}], 'rules': [], 'fallback_category': 'code',
           'test_category': 'code', 'entry_points': {'parsers': [{'name': 'django-drf', 'files': []}]}}
-# request, the method Django hands it to, and the functions of tools.py it ends in
+# request, the method Django hands it to, and the functions of tools.py it ends in. Between
+# them they make every call the project has, so its `Called by` lists are closed.
 REQUESTS = [('GET', '/d/', 'D.list', {'good'}), ('GET', '/sub/', 'Sub.list', {'good'}),
-            ('GET', '/base/', 'Base.list', {'bad'}), ('GET', '/peer/', 'Peer.list', {'bad', 'plain'})]
+            ('GET', '/base/', 'Base.list', {'bad'}), ('GET', '/peer/', 'Peer.list', {'bad', 'plain'}),
+            ('GET', '/b/', 'B.list', {'bad'})]
+
+
+DATA = re.compile(r'(<script type="application/json" id="data">)(.*?)(</script>)', re.S)
 
 
 @pytest.fixture(scope='module')
@@ -522,7 +610,7 @@ def site(tmp_path_factory):
     for (_, _, answers, ends), one in zip(REQUESTS, ran):
         one['calls'] = named(one['calls'], at)
         assert (one['status'], one['answers']) == (200, answers)
-        assert {s for _, (path, s) in one['calls'] if path == 'tools.py'} == ends
+        assert {s for _, (path, s), _ in one['calls'] if path == 'tools.py'} == ends
     (out / 'config.json').write_text(json.dumps(CONFIG), encoding='utf-8')
     built = subprocess.run(
         [sys.executable, os.path.join(REPO_ROOT, 'pipeline', 'build.py'), '--repo', str(root),
@@ -530,8 +618,12 @@ def site(tmp_path_factory):
          '--extract-out', str(out / 'extract'), '--strict'],
         capture_output=True, text=True, encoding='utf-8')
     assert built.returncode == 0, built.stderr
-    return {'page': (out / 'map.html').read_text(encoding='utf-8'), 'ran': ran,
-            'classes': classes, 'folder': out}
+    page = (out / 'map.html').read_text(encoding='utf-8')
+    data = json.loads(DATA.search(page).group(2))
+    return {'page': page, 'ran': ran, 'classes': classes, 'folder': out,
+            'all': [call for one in ran for call in one['calls']],
+            'runs': {entry['symbol']: {(data['files'][at]['p'], symbol) for at, symbol in entry.get('runs', ())}
+                     for entry in data['entry_points']}}
 
 
 @pytest.mark.parametrize('request_at', range(len(REQUESTS)))
@@ -539,20 +631,19 @@ def test_the_page_opens_what_answered_and_draws_what_ran(site, request_at):
     """The functions of the built page, under node, on the data embedded in that page."""
     verb, address, answers, _ = REQUESTS[request_at]
     page = site['page']
-    data = re.search(r'<script type="application/json" id="data">(.*?)</script>', page, re.S)
     depth, kids = re.search(r'const TREE_DEPTH = (\d+), TREE_KIDS = (\d+)', page).groups()
-    said = node(site['folder'], f'''const DATA = {data.group(1)}, FILES = DATA.files, CALLS = DATA.calls;
+    said = viewer_node.node(site['folder'], f'''const DATA = {DATA.search(page).group(2)}, FILES = DATA.files, CALLS = DATA.calls;
 const DEPTH = {depth}, KIDS = {kids};
 {core_of(page)}{READ}
 const hit = rankSearch(searchEntries(FILES, DATA.entry_points, DATA.ucs, i => false, DATA.outside_routes), {json.dumps(f"{verb} {address}")})[0];
 const entry = DATA.entry_points[hit.j];
 process.stdout.write(JSON.stringify({{kind: hit.k, symbol: entry.symbol, callers,
-  drawings: [read(entryStarts(INDEX, entry)), readTree({{...entry, cls: entry.symbol.split('.')[0]}})]}}));''')
+  boxes: read(entryStarts(INDEX, entry)),
+  tree: readTree({{...entry, cls: [entry.i, entry.symbol.split('.')[0]]}})}}));''')
     assert (said['kind'], said['symbol']) == ('ep', answers)
-    for boxes in said['drawings']:
-        compare([tuple(box) for box in boxes],
-                lambda symbol: [tuple(c) for c in said['callers'][' '.join(symbol)]],
-                site['classes'], site['ran'][request_at]['calls'])
+    compare(*as_tuples(said), site['classes'], site['ran'][request_at]['calls'], site['all'],
+            site['runs'][answers])
+    compare_tree(*tree_of(said), site['classes'], site['ran'][request_at]['calls'])
 
 
 # Typing in the search box and reading the screen. `Called by` is read off the panel of each
@@ -570,7 +661,10 @@ BROWSE = '''async ([query, symbols]) => {
                boxes: [...document.querySelectorAll('#map g[data-i] title')].map(t => t.textContent.split('\\n'))};
   // the same entry point as a tree: a box says its file, its symbol and the class of the object
   document.getElementById('ltree').click();
-  out.tree = [...document.querySelectorAll('#map .tbox title')].map(t => t.textContent.split(' · ')[0].split(' : '));
+  out.tree = [...document.querySelectorAll('#map .tbox title')].map(t => {
+    const [where, object] = t.textContent.split(' · object: '), [path, name] = where.split(' : ');
+    return [path, name, object || (name.includes('.') ? name.split('.')[0] : null)];
+  });
   out.closed = [...document.querySelectorAll('#map .tchip title')].filter(t => t.textContent !== 'close').length;
   document.getElementById('lmap').click();
   for (const [path, symbol] of symbols){
@@ -615,33 +709,50 @@ def opened(browser, html, errors):
     return page
 
 
+def on_screen(seen, classes):
+    """What BROWSE read, as `compare` takes it. A box says its file, then its symbols: a
+    method says the class of its object after its name when that is not its own class,
+    and a mention ends with a line in brackets. A row of `Called by` says the same way
+    which classes it holds for. Only the name of a class is on screen."""
+    said = re.compile(r'when the object is a ([\w, ]+)')
+
+    def own(path, sym):
+        return sym.split('.')[0] if '.' in sym or (path, sym) in classes else None
+    boxes = [(lines[0], [(text.split(' · ')[0], (said.search(text) or [0, own(lines[0], text)])[1])
+                         for text in lines[1:] if not text.startswith('(')],
+              lines[-1].startswith('(')) for lines in seen['boxes']]
+
+    def callers(symbol):
+        listed = seen['callers'][' '.join(symbol)]
+        assert listed is not None, f'the search does not find {symbol}'
+        return [(path, name, said.search(text).group(1).split(', ') if said.search(text) else [])
+                for path, name, text in listed if 'mentioned' not in text]
+    return boxes, callers
+
+
 @pytest.mark.parametrize('request_at', range(len(REQUESTS)))
 def test_the_browser_opens_what_answered_and_draws_what_ran(site, browser, request_at):
     verb, address, answers, _ = REQUESTS[request_at]
     calls = site['ran'][request_at]['calls']
     errors = []
     page = opened(browser, site['page'], errors)
-    wanted = sorted({callee for caller, callee in calls if caller is not None}
-                    | {(path, s.split('.')[0]) for _, (path, s) in calls if s.endswith('.__init__')})
+    wanted = sorted({callee for _, callee, _ in calls}
+                    | {(path, s.split('.')[0]) for _, (path, s), _ in calls if s.endswith('.__init__')})
     seen = page.evaluate(BROWSE, [f'{verb} {address}', wanted])
     page.close()
     assert errors == []
     assert (seen['symbol'], seen['shown']) == (answers, 'none')
-    # a box says its file, then its symbols; a method on an object of another class says so
-    # after the name, and a mention ends with a line in brackets
-    boxes = [(lines[0], [s.split(' · ')[0] for s in lines[1:] if not s.startswith('(')],
-              lines[-1].startswith('(')) for lines in seen['boxes']]
+    boxes, callers = on_screen(seen, site['classes'])
     assert boxes, 'no call tree on screen'
-
-    def callers(symbol):
-        listed = seen['callers'][' '.join(symbol)]
-        assert listed is not None, f'the search does not find {symbol}'
-        return [(path, name) for path, name, text in listed if 'mentioned' not in text]
-    compare(boxes, callers, site['classes'], calls)
-    # an inherited method has no code in the class that was mounted: its box is only the start
-    assert seen['tree'][0] == ['mount.py' if answers != 'Base.list' else 'basex.py', answers] and not seen['closed']
-    start = 1 if (seen['tree'][0][0], answers) not in {callee for _, callee in calls} else 0
-    compare([(path, [symbol], False) for path, symbol in seen['tree'][start:]], callers, site['classes'], calls)
+    compare(boxes, callers, site['classes'], calls, site['all'], site['runs'][answers])
+    # the tree has one box for each symbol and class of object: exactly the ones that ran. An
+    # inherited method has no code in the class that was mounted: its box is only the start
+    start, tree = seen['tree'][0], {tuple(box) for box in seen['tree']}
+    assert start[1] == answers and (start[0], answers.split('.')[0]) in site['classes'] and not seen['closed']
+    ran = {(*callee, on and on[1]) for _, callee, on in calls}
+    if (start[0], answers) not in {callee for _, callee, _ in calls}:
+        tree.discard(tuple(start))
+    assert {box for box in tree if box[:2] not in site['classes']} == ran
 
 
 # Routes as a parser writes them when the text of an address does not say what it takes
@@ -650,7 +761,9 @@ RULES = [('GET /obj/<pk>/', 'bad', [[90, '/obj/<pk>/', ['GET'], r'obj/(\d+)/']])
          ('GET /obj/<slug:name>/', 'good', [[91, '/obj/<slug:name>/', ['GET']]]),
          ('GET /same/', 'plain', [[93, '/same/', ['GET']]]),
          ('GET /odd/<x>/', 'bad', [[94, '/odd/<x>/', ['GET'], '']]),
-         ('GET /odd/<slug:x>/', 'good', [[95, '/odd/<slug:x>/', ['GET']]])]
+         ('GET /odd/<slug:x>/', 'good', [[95, '/odd/<slug:x>/', ['GET']]]),
+         ('GET /Case/', 'bad', [[96, '/Case/', ['GET']]]), ('GET /case/', 'good', [[97, '/case/', ['GET']]]),
+         ('GET /bar/', 'bad', [[98, '/bar/', ['GET']]]), ('GET /bar', 'good', [[99, '/bar', ['GET']]])]
 TYPE = '''([text, keys]) => {
   const input = document.getElementById('search'), results = document.getElementById('results');
   document.getElementById('dbody').innerHTML = '';
@@ -659,17 +772,23 @@ TYPE = '''([text, keys]) => {
   const rows = [...results.querySelectorAll('button[data-z]')].map(b => [b.className, b.textContent]);
   for (const key of keys) input.dispatchEvent(new KeyboardEvent('keydown', {key, bubbles: true}));
   return {rows, open: results.style.display === 'block',
-          symbol: (document.querySelector('#dbody .sym') || {}).textContent || null};
+          symbol: (document.querySelector('#dbody .sym') || {}).textContent || null,
+          why: (document.querySelector('#dbody .brokenrow') || {}).textContent || null,
+          boxes: document.querySelectorAll('#world g[data-i], #world .tbox').length,
+          drawn: [...document.querySelectorAll('#world text')].map(t => t.textContent)};
 }'''
 
 
 def test_the_browser_says_where_an_address_goes_before_it_opens_anything(site, browser):
-    data = re.search(r'(<script type="application/json" id="data">)(.*?)(</script>)', site['page'], re.S)
+    data = DATA.search(site['page'])
     embedded = json.loads(data.group(2))
     tools = [f['p'] for f in embedded['files']].index('tools.py')
     embedded['entry_points'] += [{'label': label, 'kind': 'http', 'i': tools, 'symbol': symbol,
                                   'route': routes[0][1], 'ucs': [], 'routes': routes}
                                  for label, symbol, routes in RULES]
+    # a citation of a name the file does not have, as the pipeline marks it
+    embedded['entry_points'].append({'label': 'Wipes the disk', 'kind': 'other', 'i': tools,
+                                     'symbol': 'gone', 'route': None, 'ucs': [], 'broken': 'no_symbol'})
     embedded['outside_routes'] = [[92, '/same/', []]]
     html = site['page'].replace(data.group(2), json.dumps(embedded).replace('<', '\\u003c'))
     errors = []
@@ -679,7 +798,20 @@ def test_the_browser_says_where_an_address_goes_before_it_opens_anything(site, b
         return page.evaluate(TYPE, [text, list(keys)])
     assert typed('/obj/42/', 'Enter')['symbol'] == 'bad'
     assert typed('/obj/foo/', 'Enter')['symbol'] == 'good'
-    assert [text for _, text in typed('/obj/foo/')['rows']] == ['entry pointGET /obj/<slug:name>/tools.py']
+    # what answers is first; the other only looks like the address
+    assert [text for _, text in typed('/obj/foo/')['rows']] == [
+        'entry pointGET /obj/<slug:name>/tools.py', 'entry pointGET /obj/<pk>/tools.py']
+    # the case and the slash at the end are part of an address
+    assert [typed(address, 'Enter')['symbol'] for address in ('GET /case/', 'GET /Case/', '/bar/', '/bar')] == [
+        'good', 'bad', 'bad', 'good']
+    # nothing takes the address as it was typed: the list says so, and Enter alone opens nothing
+    near = typed('GET /CASE/', 'Enter')
+    assert near['rows'][0] == ['note on', '!nothing on this map is known to answer exactly GET /CASE/: '
+                                          'what follows only looks like it']
+    assert [text for _, text in near['rows'][1:]] == [
+        'entry pointGET /Case/tools.py', 'entry pointGET /case/tools.py']
+    assert (near['open'], near['symbol']) == (True, None)
+    assert typed('GET /CASE/', 'ArrowDown', 'Enter')['symbol'] == 'bad'
     # code outside the map answers first: the list says so, and Enter alone opens nothing
     outside = typed('/same/', 'Enter')
     assert outside['rows'][0] == ['note on', '!/same/ is answered by code outside this map']
@@ -691,5 +823,12 @@ def test_the_browser_says_where_an_address_goes_before_it_opens_anything(site, b
     assert [text for _, text in unsure['rows'][1:]] == [
         'entry pointGET /odd/<x>/tools.py', 'entry pointGET /odd/<slug:x>/tools.py']
     assert (unsure['open'], unsure['symbol']) == (True, None)
+    # an entry point that cites a name its file does not have says so, and has no tree:
+    # the calls of the rest of the file are not its calls
+    broken = typed('gone', 'Enter')
+    assert (broken['symbol'], broken['why'], broken['boxes']) == (
+        'gone', 'the file does not declare this name', 0)
+    assert broken['drawn'][1:] == ['the file does not declare this name']
+    assert typed('/obj/42/', 'Enter')['boxes'] == 1
     page.close()
     assert errors == []

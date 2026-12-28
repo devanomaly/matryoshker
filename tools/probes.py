@@ -132,6 +132,12 @@ RUN_PROBE_JS = r"""
     const c = ucBy.get(i) || 0;
     if (c > bRev) { bRev = c; rev = i; }
   }
+  // Files the stars panel may list (data-contract 13.6): in a category that is not muted,
+  // and pointed at by a use-case, an import or a call from another file.
+  const pointed = new Set(ucBy.keys());
+  for (const e of DATA.imports || []) pointed.add(e[1]);
+  for (const k of Object.keys(CALLS)) for (const e of (CALLS[k].x || [])) pointed.add(e[1]);
+  const star_candidates = vis.filter(i => pointed.has(i)).length;
   let uc = -1, bHops = -1;
   UCS.forEach((u, j) => {
     const n = (u.hops || []).length;
@@ -173,6 +179,7 @@ RUN_PROBE_JS = r"""
     i18n: {strings: strings},
     _pre: {
       entry_points: EPS.length,
+      star_candidates: star_candidates,
       uc_hops: bHops,
       focus_symbols: focusFile ? (focusFile.c || []).length + (focusFile.f || []).length : 0,
       query_len: query.length

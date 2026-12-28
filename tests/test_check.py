@@ -10,7 +10,7 @@ import sys
 
 import pytest
 
-from pipeline import check
+from pipeline import check, prep_data, prep_extra
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -68,8 +68,8 @@ def test_a_registry_that_matches_the_code_passes(repo, capsys):
 
 @pytest.mark.parametrize('citation, why', [
     ('app/gone.py:Loans.open', 'file not found'),
-    ('app/loans.py:Loans.close', 'Loans.close is not declared'),
-    ('app/loans.py:Desk', 'Desk is not declared'),
+    ('app/loans.py:Loans.close', 'Loans.close not declared'),
+    ('app/loans.py:Desk', 'Desk not declared'),
     ('app/page.vue:closeDesk', 'closeDesk does not appear'),
 ])
 @pytest.mark.parametrize('status', ['human-verified', 'agent-verified', 'inferred', 'hypothesis'])
@@ -355,6 +355,10 @@ GONE = [
     ('A', A_RUN + 'A = None\n'),
     ('B.run', BASE + 'class A(Base):\n    def run(self):\n        return 1\n    run = None\n'
               '\n\nclass B(A):\n    pass\n'),
+    ('A.run', A_RUN + 'del A.run\n'),
+    ('A.run', A_RUN + 'A.run = None\n'),
+    ('B.run', BASE + 'class B(Base):\n    pass\n\n\ndel Base.run\n'),
+    ('run', 'if False:\n    def run():\n        return 1\n'),
 ]
 KEPT = [
     ('run', RUN),
@@ -380,6 +384,9 @@ KEPT = [
     ('B.run', BASE + 'class A(Base):\n    def run(self):\n        return 1\n    del run\n'
               '\n\nclass B(A):\n    pass\n'),
     ('A', A_RUN + 'A = type(A.__name__, (A,), {})\n'),
+    ('A.run', A_RUN + 'if not A:\n    del A.run\n'),
+    ('A.run', A_RUN + 'A.run = staticmethod(A.run)\n'),
+    ('A.run', BASE + 'class A(Base):\n    def run(self):\n        return 1\n\n\ndel A.run\n'),
 ]
 
 
@@ -389,7 +396,7 @@ def test_a_name_python_no_longer_gives_to_the_declaration_fails(repo, capsys, sy
     (repo / 'app/loans.py').write_text(source, encoding='utf-8')
     register(repo, 'inferred', hops=[f'app/loans.py:{symbol}'])
     assert run(repo) == check.STALE_EXIT
-    assert f'{symbol} is not declared in app/loans.py' in capsys.readouterr().err
+    assert f'{symbol} not declared in app/loans.py' in capsys.readouterr().err
 
 
 @pytest.mark.parametrize('symbol, source', KEPT, ids=range(len(KEPT)))
@@ -419,7 +426,15 @@ def sealed(repo, source, citation='app/loans.py:run'):
     (RUN + 'run = staticmethod(run)\n', 'staticmethod(run)', 'classmethod(run)'),
     (RUN + 'if not run:\n    run = None\n', 'run = None', 'run = 1'),
     (RUN, 'return 1\n', 'return 1\nif not run:\n    del run\n'),
-], ids=range(6))
+    # the test that chooses between two declarations, and the one a literal rules out
+    ('import sys\nif sys.argv:\n    def run():\n        return 1\nelse:\n'
+     '    def run():\n        return 2\n', 'if sys.argv', 'if not sys.argv'),
+    ('if True:\n    def run():\n        return 1\nelse:\n    def run():\n        return 2\n',
+     'if True', 'if False'),
+    (A_RUN, 'return 1\n', 'return 1\n\n\nif not A:\n    A.run = None\n'),
+    ('import sys\nmatch sys.argv:\n    case [_]:\n        def run():\n            return 1\n'
+     '    case _:\n        def run():\n            return 2\n', 'case [_]', 'case [_, _]'),
+], ids=range(10))
 def test_every_declaration_behind_the_name_is_sealed(repo, source, old, new):
     sealed(repo, source, 'app/loans.py:A.run' if 'class A' in source else 'app/loans.py:run')
     edit(repo, old, new)
@@ -657,8 +672,9 @@ def test_the_check_leaves_out_what_the_extractor_leaves_out(tmp_path):
 # ---------------------------------------------------------------------------
 
 @pytest.fixture
-def published(repo, tmp_path):
-    """Builds the map of the registry as it stands, with the scripts of the pipeline."""
+def extraction(repo, tmp_path):
+    """What the two build steps that read the registry are given: an extraction of the
+    one Python file, a config, the registry and the repository."""
     es = {'results': [{'path': 'app/loans.py', 'language': 'python', 'fileCategory': 'code',
                        'totalLines': 15}]}
     config = {'repo': 'demo', 'commit': '', 'date': '', 'categories': [
@@ -666,62 +682,70 @@ def published(repo, tmp_path):
         'rules': [], 'default_category': 'app'}
     for name, value in (('es', es), ('im', {'importMap': {}}), ('config', config)):
         (tmp_path / f'{name}.json').write_text(json.dumps(value), encoding='utf-8')
-    html = tmp_path / 'map.html'
+    return ['--es', str(tmp_path / 'es.json'), '--imports', str(tmp_path / 'im.json'),
+            '--config', str(tmp_path / 'config.json'), '--ucs',
+            str(repo / 'docs/matryoshker/usecases.json'), '--repo', str(repo)]
 
+
+@pytest.fixture
+def published(extraction, tmp_path):
+    """Builds the map of the registry as it stands, with the scripts of the pipeline."""
     def build():
-        ucs = str(repo / 'docs/matryoshker/usecases.json')
         def step(script, out, *args):
             done = subprocess.run([sys.executable, os.path.join(REPO_ROOT, 'pipeline', script),
                                    *args, '--out', str(tmp_path / out)],
                                   capture_output=True, text=True, encoding='utf-8')
             assert done.returncode == 0, done.stderr
-        given = ['--es', str(tmp_path / 'es.json'), '--imports', str(tmp_path / 'im.json'),
-                 '--config', str(tmp_path / 'config.json'), '--ucs', ucs, '--repo', str(repo)]
-        step('prep_data.py', 'data.json', *given)
-        step('prep_extra.py', 'extra.json', *given)
+        step('prep_data.py', 'data.json', *extraction)
+        step('prep_extra.py', 'extra.json', *extraction)
         step('inject.py', 'map.html', '--data', str(tmp_path / 'data.json'), '--extra',
              str(tmp_path / 'extra.json'), '--template',
              os.path.join(REPO_ROOT, 'viewer/template.html'))
-        return str(html)
+        return str(tmp_path / 'map.html')
     return build
 
 
 @pytest.fixture
-def strict_build(repo, published, tmp_path):
-    """The exit code of the two build steps that read the registry, with --strict."""
-    def build():
-        published()
-        ucs = str(repo / 'docs/matryoshker/usecases.json')
-        given = ['--es', str(tmp_path / 'es.json'), '--imports', str(tmp_path / 'im.json'),
-                 '--config', str(tmp_path / 'config.json'), '--ucs', ucs, '--repo', str(repo),
-                 '--strict']
-        return max(subprocess.run(
-            [sys.executable, os.path.join(REPO_ROOT, 'pipeline', script), *given, '--out',
-             str(tmp_path / 'strict.json')], capture_output=True).returncode
-            for script in ('prep_data.py', 'prep_extra.py'))
-    return build
+def strict(extraction, tmp_path, monkeypatch):
+    """The exit codes of (prep_data.py --strict, prep_extra.py --strict): the two build
+    steps that read the registry, each run alone."""
+    def step(script):
+        monkeypatch.setattr(sys, 'argv', [script.__name__, *extraction, '--strict', '--out',
+                                          str(tmp_path / 'strict.json')])
+        try:
+            script.main()
+        except SystemExit as stop:
+            return stop.code
+        return 0
+    return lambda: (step(prep_data), step(prep_extra))
 
 
-@pytest.mark.parametrize('broken', [
-    {'hops': ['app/loans.py:desk', 'app/gone.py:x']},
-    {'entry_points': ['http: GET /x (app/gone.py:x)']},
-    {'frames': OUTDATED_FRAME},
-    {'frames': [OUTDATED_FRAME[0], dict(OUTDATED_FRAME[1], status='inferred')]},
-], ids=['hop', 'entry point', 'outdated frame', 'frame'])
-@pytest.mark.parametrize('status', ACTIVE + ['outdated'])
-def test_the_strict_build_and_the_check_leave_out_the_same_use_cases(
-        repo, strict_build, status, broken):
-    """Whatever citation breaks, marking the whole use-case outdated is the one way out."""
-    register(repo, status, **broken)
-    stale = 0 if status == 'outdated' else check.STALE_EXIT
-    assert (strict_build(), run(repo)) == (stale, stale)
+SHUT = 'app/loans.py:Loans.shut'                 # the file is there, the method is not
+STALE = {   # what is wrong: (prep_data.py --strict, prep_extra.py --strict, check.py)
+    'a hop, no file': ({'hops': ['app/loans.py:desk', 'app/gone.py:x']}, (3, 0, 3)),
+    'a hop, no symbol': ({'hops': ['app/loans.py:desk', SHUT]}, (3, 0, 3)),
+    'an entry point, no file': ({'entry_points': ['http: GET /x (app/gone.py:x)']}, (0, 3, 3)),
+    'an entry point, no symbol': ({'entry_points': [f'http: GET /x ({SHUT})']}, (0, 3, 3)),
+    'an outdated frame, no file': ({'frames': OUTDATED_FRAME}, (3, 0, 3)),
+    'a frame, no symbol': ({'frames': [OUTDATED_FRAME[0], dict(OUTDATED_FRAME[1], hop=SHUT,
+                                                              status='inferred')]}, (3, 0, 3)),
+    # the stack is the build's to draw: the check only asks whether what is cited is there
+    'a hop no frame cites': ({'hops': ['app/loans.py:desk'], 'frames': OUTDATED_FRAME[:1]},
+                             (3, 0, 0)),
+}
 
 
-@pytest.mark.parametrize('status', ACTIVE + ['outdated'])
-def test_the_strict_build_lets_an_outdated_use_case_have_a_hop_no_frame_cites(
-        repo, strict_build, status):
-    register(repo, status, hops=['app/loans.py:desk'], frames=OUTDATED_FRAME[:1])
-    assert strict_build() == (0 if status == 'outdated' else check.STALE_EXIT)
+@pytest.mark.parametrize('wrong', STALE)
+def test_each_gate_fails_on_what_it_promises_and_outdated_is_the_way_out_of_all(
+        repo, strict, wrong):
+    """A citation that names no file, or a symbol the file does not have, fails the check
+    and the step of the strict build that draws it; marking the whole use-case outdated is
+    the one way out of both."""
+    said, fails = STALE[wrong]
+    register(repo, 'inferred', **said)
+    assert (*strict(), run(repo)) == fails
+    register(repo, 'outdated', **said)
+    assert (*strict(), run(repo)) == (0, 0, 0)
 
 
 def embedded(html):
@@ -732,11 +756,12 @@ def embedded(html):
 
 def test_the_map_keeps_what_broke_and_is_still_the_map_of_this_registry(repo, published):
     """What broke comes from the code, like the proof of a frame: the registry is the same."""
-    register(repo, 'outdated', hops=['app/gone.py:x — went away', 'app/loans.py:Loans.shut'],
-             entry_points=['http: GET /x (app/gone.py:x)', 'app/loans.py:Loans.shut'],
-             frames=[{'id': 'F1', 'edge': 'entry', 'hop': 'app/loans.py:Loans.open'},
-                     {'id': 'F2', 'parent': 'F1', 'hop': 'app/nowhere.py:y'},
-                     {'id': 'F3', 'parent': 'F1', 'hop': 'app/loans.py:Loans.shut'}])
+    said = dict(hops=['app/gone.py:x — went away', 'app/loans.py:Loans.shut'],
+                entry_points=['http: GET /x (app/gone.py:x)', 'app/loans.py:Loans.shut'],
+                frames=[{'id': 'F1', 'edge': 'entry', 'hop': 'app/loans.py:Loans.open'},
+                        {'id': 'F2', 'parent': 'F1', 'hop': 'app/nowhere.py:y'},
+                        {'id': 'F3', 'parent': 'F1', 'hop': 'app/loans.py:Loans.shut'}])
+    register(repo, 'outdated', **said)
     html = published()
     assert embedded(html)['ucs'][0]['broken'] == [
         {'k': 'hop', 'c': 'app/gone.py:x — went away', 'why': 'no_file'},
@@ -745,11 +770,23 @@ def test_the_map_keeps_what_broke_and_is_still_the_map_of_this_registry(repo, pu
         {'k': 'entry', 'c': 'app/loans.py:Loans.shut', 'why': 'no_symbol'},
         {'k': 'frame', 'c': 'app/nowhere.py:y', 'why': 'no_file'},
         {'k': 'frame', 'c': 'app/loans.py:Loans.shut', 'why': 'no_symbol'}]
+    # an entry point whose symbol is not there is kept, and says so
+    assert [(e['symbol'], e.get('broken')) for e in embedded(html)['entry_points']] == [
+        ('Loans.shut', 'no_symbol')]
     assert run(repo, '--html', html) == 0
+    # a citation that does not resolve is still what the registry says: another one that
+    # does not resolve either is another registry
+    register(repo, 'outdated', **dict(said, hops=['app/other.py:x — went away', said['hops'][1]]))
+    assert run(repo, '--html', html) == check.STALE_EXIT
+    register(repo, 'outdated', **said)
     edit(repo, '    def check(self', '    def shut(self')           # the code catches up
     assert run(repo, '--html', html) == 0
-    register(repo, 'outdated', hops=['app/loans.py:Loans.shut'])
-    assert run(repo, '--html', html) == check.STALE_EXIT
+    # the first hop stands in for an entry point: a symbol that is gone is said there too,
+    # and a whole file is not a symbol that is gone
+    for hop, broken in (('app/loans.py:Loans.gone', 'no_symbol'), ('app/loans.py', None)):
+        register(repo, 'outdated', hops=[hop])
+        assert run(repo, '--html', html) == check.STALE_EXIT
+        assert [e.get('broken') for e in embedded(published())['entry_points']] == [broken]
 
 
 def test_a_use_case_with_nothing_broken_has_no_such_key(repo, published):
@@ -811,7 +848,7 @@ def test_in_a_git_repository_an_untracked_file_does_not_count(repo):
 
 @needs_git
 @pytest.mark.parametrize('name', ['usecases.json', 'usecases.lock.json', 'config.json'])
-def test_a_registry_or_a_lock_git_does_not_have_is_refused(repo, name):
+def test_a_registry_or_a_lock_git_does_not_have_is_refused(tmp_path, repo, name):
     """Elsewhere the commit would come without it, and the check would answer otherwise."""
     register(repo)
     (repo / 'docs/matryoshker/config.json').write_text(json.dumps(
@@ -823,6 +860,17 @@ def test_a_registry_or_a_lock_git_does_not_have_is_refused(repo, name):
     assert run(repo) == 0
     git(repo, 'rm', '-q', '--cached', f'docs/matryoshker/{name}')
     assert 'not tracked by git' in str(run(repo))
+    # A link in its place, tracked, to a file that is not: git has the link alone.
+    kept = repo / 'docs/matryoshker' / name
+    kept.replace(kept.with_name('local-' + name))
+    try:
+        os.symlink('local-' + name, kept)
+    except OSError:
+        pytest.skip('this system does not let the test create a link')
+    git(repo, 'add', f'docs/matryoshker/{name}')
+    assert f'{name} is a symbolic link' in str(run(repo))
+    if os.name == 'posix':
+        assert (committing(repo), action(clean_checkout(repo, tmp_path / 'clean'))) == (1, 1)
 
 
 @needs_git
@@ -849,7 +897,7 @@ def test_a_link_is_not_a_file_of_the_repository(repo, tmp_path):
     registry = repo / 'docs/matryoshker/usecases.json'
     registry.replace(tmp_path / 'outside/usecases.json')
     os.symlink(tmp_path / 'outside/usecases.json', registry)
-    assert 'outside the repository' in str(run(repo))
+    assert 'is a symbolic link' in str(run(repo))
 
 
 def hook(repo, *args):

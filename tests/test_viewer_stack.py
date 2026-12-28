@@ -14,14 +14,10 @@ Reference: docs/data-contract.md, sections 7.4 and 13.5.
 """
 import json
 import re
-import subprocess
 
 import pytest
 
-from conftest import skip_without_node_binary
-
-BEGIN = '// --- stack view (data-contract 7.4 frames) ---'
-END = '// --- end stack view ---'
+import viewer_node
 
 # The six files the synthetic use-case cites. The fourth carries markup in its path
 # so the escaping assertion has something to find.
@@ -85,31 +81,13 @@ console.log(JSON.stringify({
 """
 
 
-def extract_block(template_path):
-    """The source between the sentinels, or fail loudly if they are not there."""
-    with open(template_path, encoding='utf-8') as fh:
-        html = fh.read()
-    start = html.find(BEGIN)
-    end = html.find(END)
-    assert start >= 0, f'sentinel not found in {template_path}: {BEGIN}'
-    assert end > start, f'sentinel not found after the opening one: {END}'
-    return html[start + len(BEGIN):end]
-
-
 @pytest.fixture(scope='module')
-def drawn(tmp_path_factory, viewer_template):
+def drawn(tmp_path_factory):
     """Run the extracted stack view over the synthetic use-case, under node."""
-    skip_without_node_binary()
-    script = tmp_path_factory.mktemp('stack') / 'stack.js'
-    script.write_text(
-        STUBS.replace('__FILES__', json.dumps(FILES))
-        + extract_block(viewer_template)
-        + HARNESS.replace('__UC__', json.dumps(USE_CASE)),
-        encoding='utf-8')
-    result = subprocess.run(['node', str(script)], capture_output=True, text=True,
-                            encoding='utf-8')
-    assert result.returncode == 0, result.stderr
-    return json.loads(result.stdout)
+    return viewer_node.node(
+        tmp_path_factory.mktemp('stack'),
+        STUBS.replace('__FILES__', json.dumps(FILES)) + viewer_node.block('stack view')
+        + HARNESS.replace('__UC__', json.dumps(USE_CASE)))
 
 
 def count(text, needle):

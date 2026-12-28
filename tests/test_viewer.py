@@ -1,8 +1,9 @@
 """test_viewer.py — static guards over viewer/template.html.
 
-The viewer is a single vanilla-JS file with no test harness of its own, so these
-tests assert on its source text. They cover the parts of the viewer contract that
-a silent edit would otherwise regress:
+The viewer is a single vanilla-JS file with no test harness of its own. What it computes
+in a function of its own is run under node (viewer_node.py); the rest is asserted on its
+source text. These cover the parts of the viewer contract that a silent edit would
+otherwise regress:
 
 - docs/data-contract.md 13.2: the `UI_STRINGS` tables must stay key-for-key aligned
   between `en` and `pt-BR` (a key missing in `pt-BR` falls back to English, which is
@@ -13,20 +14,20 @@ a silent edit would otherwise regress:
 - docs/data-contract.md 13.4: the use-case overlay and the entry-point lens may be
   active at the same time, so the Flow scene draws whichever was selected LAST
   rather than following a fixed precedence.
-- docs/data-contract.md 13.6: the stars ranking has a qualification floor and a cap,
-  the badge counts what is rendered, and the empty state is an explicit message.
+- docs/data-contract.md 13.6: which files the stars ranking lists for a known input, in
+  which order, and how many at most.
 
 Behaviour that only a browser can prove (actual row counts, labels, toggles) is
-checked manually with the four-scene walkthrough of CONTRIBUTING.md.
+checked by tools/visual_review.py and with the four-scene walkthrough of CONTRIBUTING.md.
 """
 import json
 import os
 import re
-import subprocess
 
 import pytest
 
-from conftest import REPO_ROOT, skip_without_node_binary
+import viewer_node
+from conftest import REPO_ROOT
 
 UI_BLOCK = re.compile(r"const UI_STRINGS = \{\n(.*?)\n\};\n", re.S)
 EN_BLOCK = re.compile(r"^  en: \{\n(.*?)^  \},\n", re.S | re.M)
@@ -98,18 +99,26 @@ def test_ui_strings_match_the_data_contract_table(html, contract):
         f'only in the viewer: {[k for k in en if k not in doc]}')
 
 
-def test_stars_ranking_has_a_qualification_floor_and_a_cap(html):
-    assert re.search(
-        r"ucCount\[i\]\s*>\s*0\s*\|\|\s*impIn\[i\]\s*>\s*0\s*\|\|\s*callIn\[i\]\s*>\s*0", html), (
-        'the stars ranking must keep its qualification floor: a file appears only when a '
-        'use-case, an inbound import or an inbound call points at it (contract 13.6)')
-    assert 'const STAR_MAX = 20;' in html, 'the stars list must keep its named cap STAR_MAX'
-    assert re.search(r"\.slice\(0,\s*STAR_MAX\)", html), (
-        'the stars ranking must be capped with .slice(0, STAR_MAX)')
-    assert re.search(r"starn'\)\.textContent = starRank\.length", html), (
-        'the stars badge must count the rows actually rendered, never a padded 20')
-    assert "t('stars.none')" in html, (
-        'the stars panel must render an explicit message when nothing qualifies')
+# For each file [is muted, use-cases, inbound imports, inbound calls], then the limit and
+# the files the panel lists, in order (contract 13.6).
+STARS = {
+    'use-cases first, then imports, then calls, and a tie keeps file order': (
+        [[False, 0, 9, 9], [False, 2, 0, 0], [False, 2, 1, 0], [False, 2, 1, 5], [False, 2, 1, 5]],
+        20, [3, 4, 2, 1, 0]),
+    'something has to point at a file, and a muted one stays out': (
+        [[False, 0, 0, 0], [True, 9, 9, 9], [False, 0, 0, 1], [False, 0, 1, 0], [False, 1, 0, 0]],
+        20, [4, 3, 2]),
+    'no more than the limit, the best ones': ([[False, n, 0, 0] for n in range(8)], 3, [7, 6, 5]),
+    'fewer than the limit are not padded': ([[False, 0, 0, 0], [False, 1, 0, 0]], 20, [1]),
+    'nothing qualifies': ([[False, 0, 0, 0], [True, 1, 1, 1]], 20, []),
+}
+
+
+@pytest.mark.parametrize('name', STARS)
+def test_the_stars_ranking_lists_what_the_contract_says(tmp_path, name):
+    rows, limit, listed = STARS[name]
+    assert viewer_node.node(tmp_path, viewer_node.function('rankStars(rows, max)') + (
+        f'process.stdout.write(JSON.stringify(rankStars({json.dumps(rows)}, {limit})));')) == listed
 
 
 def test_entry_points_panel_starts_open_and_disappears_when_empty(html):
@@ -146,14 +155,14 @@ def test_template_loads_exactly_one_off_file_resource(html):
     assert off_file[0].startswith('https://fonts.googleapis.com/')
 
 
-def extract_function(html, signature):
-    """Lift one top-level function out of the template: from `function <signature>{`
-    to the first line that is exactly `}` (the template indents every nested block)."""
-    start = html.find('function ' + signature)
-    assert start >= 0, f'function {signature} not found in viewer/template.html'
-    end = html.find('\n}\n', start)
-    assert end > start, f'could not find the end of function {signature}'
-    return html[start:end + 2]
+def table_failures(tmp_path, setup, cases, check):
+    """The cases of a truth table that the extracted code gets wrong, as text: `check` is
+    the body of a JavaScript function of one case `c` that returns what is wrong, or null."""
+    return viewer_node.node(tmp_path, setup + (
+        f'\nconst bad = [];\nfor (const c of {json.dumps(cases)})' + '{\n'
+        f'  const wrong = (c => {{ {check} }})(c);\n'
+        '  if (wrong !== null) bad.push(JSON.stringify(c) + " -> " + wrong);\n}\n'
+        'process.stdout.write(JSON.stringify(bad));\n'))
 
 
 # (pick, uc, ep, tree) -> expected pick after the resolver runs
@@ -172,41 +181,23 @@ FLOW_PICK_TABLE = [
 ]
 
 
-def test_resolve_flow_pick_truth_table(tmp_path, viewer_template):
+def test_resolve_flow_pick_truth_table(tmp_path):
     """The pure resolver keeps `flowPick` on a selection that is still active."""
-    skip_without_node_binary()
-    with open(viewer_template, encoding='utf-8') as fh:
-        html = fh.read()
-    fn = extract_function(html, 'resolveFlowPick(pick, live)')
-
     cases = [{'pick': pick, 'live': {'uc': uc, 'ep': ep, 'tree': tree}, 'want': want}
              for pick, uc, ep, tree, want in FLOW_PICK_TABLE]
-    harness = fn + '\n' + (
-        'const cases = %s;\n'
-        'const bad = [];\n'
-        'for (const c of cases){\n'
-        '  const got = resolveFlowPick(c.pick, c.live);\n'
-        '  if (got !== c.want) bad.push(JSON.stringify(c) + " -> " + JSON.stringify(got));\n'
-        '}\n'
-        'if (bad.length){ console.error(bad.join("\\n")); process.exit(1); }\n'
-    ) % json.dumps(cases)
-
-    script = tmp_path / 'flow_pick.js'
-    script.write_text(harness, encoding='utf-8')
-    proc = subprocess.run(['node', str(script)], capture_output=True, text=True)
-    assert proc.returncode == 0, (
-        'resolveFlowPick does not match the Flow-source truth table '
-        '(data-contract 13.4):\n' + proc.stderr)
+    bad = table_failures(
+        tmp_path, viewer_node.function('resolveFlowPick(pick, live)'), cases,
+        'const got = resolveFlowPick(c.pick, c.live); return got === c.want ? null : JSON.stringify(got);')
+    assert bad == [], ('resolveFlowPick does not match the Flow-source truth table '
+                       '(data-contract 13.4):\n' + '\n'.join(bad))
 
 
-def test_flow_scene_dispatches_on_flow_pick(viewer_template):
+def test_flow_scene_dispatches_on_flow_pick():
     """renderFlow branches on `flowPick`, not on a fixed selection precedence.
 
     Matched with whitespace-tolerant patterns: reformatting the viewer must not fail CI,
     only a change of meaning may."""
-    with open(viewer_template, encoding='utf-8') as fh:
-        html = fh.read()
-    fn = extract_function(html, 'renderFlow()')
+    fn = viewer_node.function('renderFlow()')
     message = ('the Flow scene must follow flowPick (data-contract 13.4), '
                'not a fixed precedence')
     for source in ('uc', 'ep', 'tree'):
@@ -245,7 +236,7 @@ def test_only_a_real_selection_claims_the_flow_source(viewer_template):
     of Flow source (data-contract 13.4), so the refresh opts out with `pick: false`."""
     with open(viewer_template, encoding='utf-8') as fh:
         html = fh.read()
-    fn = extract_function(html, 'setUC(j')
+    fn = viewer_node.function('setUC(j')
     assert re.search(r"opts\.pick\s*!==\s*false\s*\)\s*flowPick\s*=\s*'uc'", fn), (
         "setUC must claim the Flow source only when the caller did not opt out "
         "(data-contract 13.4)")
@@ -269,49 +260,32 @@ FIT_TABLE = [
 ]
 
 
-def test_fit_reports_whether_it_applied_a_transform(tmp_path, viewer_template):
+def test_fit_reports_whether_it_applied_a_transform(tmp_path):
     """fit() must answer truthfully, because renderFlow only records the refit as done
     when it happened: a Flow drawn into a zero-width SVG has to be refitted later
     (data-contract 13.4)."""
-    skip_without_node_binary()
-    with open(viewer_template, encoding='utf-8') as fh:
-        html = fh.read()
-    fn = extract_function(html, 'fit()')
-
     cases = [{'bb': bb, 'w': w, 'h': h, 'want': want} for bb, w, h, want in FIT_TABLE]
-    harness = (
+    setup = (
         'let k = 1, tx = 0, ty = 0, applied = 0;\n'
         'let bb = null, W = 0, H = 0;\n'
         'function apply(){ applied++; }\n'
         'const world = { getBBox(){ if (!bb) throw new Error("no layout"); return bb; } };\n'
         'const svg = { get clientWidth(){ return W; }, get clientHeight(){ return H; } };\n'
-        + fn + '\n' +
-        'const cases = %s;\n'
-        'const bad = [];\n'
-        'for (const c of cases){\n'
-        '  bb = c.bb; W = c.w; H = c.h; applied = 0;\n'
-        '  const got = fit();\n'
-        '  if (got !== c.want) bad.push(JSON.stringify(c) + " -> returned " + JSON.stringify(got));\n'
-        '  else if (!!applied !== c.want) bad.push(JSON.stringify(c) + " -> applied " + applied);\n'
-        '}\n'
-        'if (bad.length){ console.error(bad.join("\\n")); process.exit(1); }\n'
-    ) % json.dumps(cases)
-
-    script = tmp_path / 'fit.js'
-    script.write_text(harness, encoding='utf-8')
-    proc = subprocess.run(['node', str(script)], capture_output=True, text=True)
-    assert proc.returncode == 0, (
-        'fit() must return true exactly when it applied a transform:\n' + proc.stderr)
+        + viewer_node.function('fit()'))
+    bad = table_failures(
+        tmp_path, setup, cases,
+        'bb = c.bb; W = c.w; H = c.h; applied = 0; const got = fit(); '
+        'return got !== c.want ? "returned " + JSON.stringify(got) '
+        ': !!applied !== c.want ? "applied " + applied : null;')
+    assert bad == [], 'fit() must return true exactly when it applied a transform:\n' + '\n'.join(bad)
 
 
-def test_the_file_panel_links_back_to_the_active_use_case(viewer_template):
+def test_the_file_panel_links_back_to_the_active_use_case():
     """Clicking a node of the Flow scene swaps the detail panel for the file's. With a
     use-case active the panel must open with a link that repaints the use-case panel in
     one click — for a file that is only a frame it is the ONLY way back, because such a
     file never appears under "Use-cases passing here" (data-contract 7.4, 13.5)."""
-    with open(viewer_template, encoding='utf-8') as fh:
-        html = fh.read()
-    fn = extract_function(html, 'selectFile(i')
+    fn = viewer_node.function('selectFile(i')
     link = re.search(r'activeUC\s*>=\s*0\s*\?[^;]*?data-setuc="\$\{activeUC\}"', fn, re.S)
     assert link, ('selectFile must render a data-setuc link to the ACTIVE use-case, '
                   'guarded by activeUC >= 0')

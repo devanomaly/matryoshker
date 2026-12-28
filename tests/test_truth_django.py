@@ -23,6 +23,7 @@ pytest.importorskip('rest_framework')
 from conftest import skip_without_node_binary  # noqa: E402
 from pipeline.entry_points import (django_drf, outside_routes, parser_drops,  # noqa: E402
                                    reset_parser_drops)
+from pipeline.pyindex import PyIndex  # noqa: E402
 from test_django_urls import parse  # noqa: E402
 
 OUTSIDE = 'outside'           # what the map says of a route no file of the project answers
@@ -264,11 +265,14 @@ class Own(DefaultRouter):
         """Ours after the standard ones."""
         urls = super().get_urls()
         urls += [path("only/", views.plain)]
+        same = urls
+        same.insert(0, path("books/", views.push))
         return urls
 router = Own()
 router.register("books", views.Books, basename="b")
 urlpatterns = [path("api/", include(router.urls))]
-'''}, [('GET', '/api/only/'), ('GET', '/api/books/'), ('GET', '/api/books/7/')]),
+'''}, [('GET', '/api/only/'), ('GET', '/api/books/'), ('POST', '/api/books/'),
+       ('GET', '/api/books/7/')]),
     'a regular expression that demands a language': ({'urls.py': PATHS + r'''
 urlpatterns = [
     re_path(r"^(?:en|pt)/books/$", views.First.as_view()),
@@ -294,15 +298,21 @@ urlpatterns = router.urls
 '''}, [('GET', '/books/archive/'), ('GET', '/lists/archive/'), ('GET', '/lists/other/')]),
     'a list nothing mounts': ({'urls.py': PATHS + '''
 draft = [path("draft/", views.plain)]
-used = [path("used/", views.plain)]
-urlpatterns = [path("a/", include(used))]
-'''}, [('GET', '/draft/'), ('GET', '/a/draft/'), ('GET', '/a/used/'), ('GET', '/used/')]),
+first = path("used/", views.plain)
+used = [first, path("two/", views.push)]
+urlpatterns = [path("a/", include(used)), path("b/", include((used, "b")))]
+'''}, [('GET', '/draft/'), ('GET', '/a/draft/'), ('GET', '/a/used/'), ('GET', '/used/'),
+       ('POST', '/a/two/'), ('GET', '/a/two/'), ('POST', '/b/two/')]),
     'a list assigned again and put in front': ({'urls.py': PATHS + '''
 urlpatterns = [path("gone/", views.plain), path("x/", views.push)]
 urlpatterns = [path("x/", views.First.as_view())]
 urlpatterns = [path("w/", views.First.as_view())] + urlpatterns
 urlpatterns.insert(0, path("w/", views.Second.as_view()))
 urlpatterns += [path("x/", views.Second.as_view())]
+same = urlpatterns
+same.insert(1, path("x/", views.push))
+other = [*urlpatterns]
+other.insert(0, path("w/", views.plain))
 '''}, [('GET', '/gone/'), ('GET', '/x/'), ('POST', '/x/'), ('GET', '/w/'), ('POST', '/w/')]),
     'path and include under other names': ({'urls.py': '''
 from django.urls import include as mount, path as at
@@ -445,10 +455,13 @@ urlpatterns += [path("late/", views.push)]
 shared = [path("c/", views.plain)]
 urlpatterns = urlpatterns + [path("s/", include(shared)), path("t/", include((shared, "t")))]
 shared.append(path("d/", views.push))
+also = shared
+shared = shared + [path("e/", views.plain)]
+also.insert(0, path("c/", views.push))
 '''}, [('GET', '/a/'), ('GET', '/a.json'), ('GET', '/v2/a/'), ('GET', '/v2/a.json'),
        ('GET', '/v2/b/7/'), ('GET', '/v2/b/7.api'), ('GET', '/v2/v2/a/'), ('POST', '/late/'),
        ('POST', '/v2/late/'), ('POST', '/late.json'), ('GET', '/s/c/'), ('POST', '/s/d/'),
-       ('POST', '/t/d/')]),
+       ('POST', '/t/d/'), ('POST', '/t/c/'), ('GET', '/s/e/')]),
     'a prefix that is matched once and not again': ({'urls.py': PATHS + '''
 urlpatterns = [
     path("<path:p>/", include([path("<int:n>/", views.push)])),
@@ -489,14 +502,20 @@ for part in ("leaf", "twig"):
 from django.urls import register_converter
 class Year:
     regex = "[0-9]{4}"
-    def to_python(self, value): return int(value)
+    def to_python(self, value): return value
     def to_url(self, value): return str(value)
+class Number(Year):
+    regex = "[a-z0-9]+"
+    def to_python(self, value): return int(value)
 register_converter(Year, "year")
+register_converter(Number, "number")
 def digits(request, pk): pass
 def byname(request, name): pass
 urlpatterns = [
     re_path(r"^obj/(?P<pk>\d+)/$", digits),
     path("obj/<slug:name>/", byname),
+    path("n/<number:pk>/", digits),
+    path("n/<slug:name>/", byname),
     path("y/<year:y>/", digits),
     path("y/<int:n>/", byname),
     path("y/<uuid:u>/", views.plain),
@@ -511,6 +530,7 @@ urlpatterns = [
     path("word/<str:w>/", views.plain),
 ]
 '''}, [('GET', '/obj/42/'), ('GET', '/obj/foo/'), ('GET', '/obj/\u0664\u0662/'),
+       ('GET', '/n/15/'), ('GET', '/n/foo/'), ('GET', '/n/a-b/'),
        ('GET', '/y/2024/'), ('GET', '/y/24/'), ('GET', '/y/0b9d4b10-1b1c-4b6e-8f0a-3c2d1e0f9a8b/'),
        ('GET', '/y/0B9D4B10-1B1C-4B6E-8F0A-3C2D1E0F9A8B/'), ('GET', '/open/7/and/more'),
        ('GET', '/open/x'), ('GET', '/very/loose/'), ('GET', '/loose/x'), ('GET', '/v12/deep/'),
@@ -726,6 +746,58 @@ def where_declared(index, path, symbol):
     return [path, symbol, node and min([node.lineno] + [d.lineno for d in node.decorator_list])]
 
 
+COMMITS = '''
+from django.db import transaction
+from django.db import transaction as saved
+from django.db.transaction import on_commit
+from hooks import transaction as other
+def one(): pass
+def two(): pass
+def three(): pass
+def never(): pass
+def go():
+    def _inner():
+        two()
+    with saved.atomic():
+        transaction.on_commit(lambda: one())
+        saved.on_commit(func=_inner)
+        on_commit(lambda: three(), robust=True)
+        other.on_commit(lambda: never())
+'''
+
+COMMIT = '''
+import json, os, sys
+sys.path.insert(0, os.getcwd())
+sys.dont_write_bytecode = True
+from django.conf import settings
+settings.configure(DATABASES={"default": {"ENGINE": "django.db.backends.sqlite3",
+                                          "NAME": ":memory:"}})
+import django
+django.setup()
+import app
+ran = []
+def watch(frame, event, _arg):
+    if event == "call" and frame.f_code.co_filename == app.__file__:
+        ran.append(frame.f_code.co_name)
+sys.setprofile(watch)
+app.go()
+sys.setprofile(None)
+print(json.dumps(ran))
+'''
+
+
+def test_a_function_given_to_on_commit_runs_when_the_transaction_ends(tmp_path):
+    """Django's own `on_commit` calls what it is given; another object of that name may not."""
+    files = {'app.py': COMMITS, 'hooks.py': 'class transaction:\n    on_commit = id\n'}
+    write(tmp_path, files)
+    edges = PyIndex(str(tmp_path), list(files)).calls('app.py')
+    said = {(symbol, extra.get('k') != 'ref') for source, path, symbol, _, extra in edges
+            if source == 'go' and path == 'app.py'}
+    ran = set(ask(tmp_path, COMMIT, [])) - {'go', '_inner', '<lambda>'}
+    assert {name for name, runs in said if runs} == ran == {'one', 'two', 'three'}
+    assert ('never', False) in said
+
+
 def test_a_route_runs_the_methods_a_request_executes(tmp_path):
     """`runs` names the very declarations a request executes: file, class and line, so a
     method of the same name in another class or file is not taken for it."""
@@ -889,6 +961,10 @@ UNREAD = {
         PATHS + 'urlpatterns = []\nurlpatterns += [path("m/", include(urlpatterns))]\n'
         'urlpatterns +=' + AFTER[2:],
         '/m/', 'a list that holds itself (line 4)]: /m/ line 4: include(urlpatterns)'),
+    'a loop over something the source does not list': (
+        PATHS + 'import os\nurlpatterns = []\nfor name in os.environ.get("MORE", "").split():\n'
+        '    urlpatterns.append(path(f"{name}/", views.plain))\nurlpatterns +=' + AFTER[2:],
+        '/', 'a loop over something the source does not list (line 5)]: / line 5: for name in'),
     'a member that is no pattern': (
         PATHS + 'urlpatterns = [{"m/": views.plain}]' + AFTER,
         '/', 'part of a url list is not read]: / line 3: {\'m/\': views.plain}'),
@@ -976,14 +1052,83 @@ urlpatterns.insert(int(os.environ.get("AT", 0)), path("items/new/", views.push))
     assert all(agree(*pair) for pair in zip(told, ask(tmp_path, ASK, probes)))
 
 
+def test_a_list_changed_out_of_sight_is_a_drop_and_settles_no_address(tmp_path, capsys):
+    """A function is given the list, under its second name: what it does there is not
+    followed. The list then begins with a subtree the parser cannot see into, no pattern of
+    it is said to win or never to answer, and Django's answer is not contradicted."""
+    write(tmp_path, {'views.py': VIEWS, 'urls.py': PATHS + '''
+def grow(urls): urls.insert(0, path("x/", views.push))
+urlpatterns = [path("x/", views.plain), path("x/", views.First.as_view())]
+same = urlpatterns
+grow(same)
+'''})
+    reset_parser_drops()
+    entries, _ = parse(str(tmp_path), ['urls.py'])
+    said = capsys.readouterr().err
+    assert parser_drops() == 1 and 'never answer' not in said
+    assert ('dropped [a statement that may change the list and is not followed (line 7)]: '
+            '/ line 7: grow(same)') in said
+    assert outside_routes() == [[0, '/', [], ''], [1, '/<path:rest>', [], '']]
+    assert [(e['symbol'], e['routes']) for e in entries] == [
+        ('plain', [[2, '/x/', [], '']]), ('First', [[3, '/x/', [], '']]),
+        ('First.get', [[4, '/x/', ['GET'], '']])]
+    assert answer(entries, 'GET', '/x/', outside_routes()) == (
+        '? outside | plain | First.get | None')
+    assert ask(tmp_path, ASK, [('GET', '/x/'), ('POST', '/x/')]) == ['405', 'push']
+
+
+ACTIONS = '''
+ONE = True
+class Reports(viewsets.ViewSet):
+    def list(self, request): return Response()
+    def retrieve(self, request, pk=None): return Response()
+    @action(detail=bool(1))
+    def report(self, request, pk=None): return Response()
+    @action(detail=ONE)
+    def summary(self, request, pk=None): return Response()
+'''
+
+
+def test_an_action_whose_detail_is_not_literal_gets_no_route(tmp_path, capsys):
+    """`detail` says whether the address has the key of one object. Read through a constant
+    it is known; computed, it is not: the action is a drop with no route of its own, and
+    where it would come first the map holds a subtree it cannot see into, so the detail
+    route is not said to answer `/reports/report/` for sure."""
+    write(tmp_path, {'views.py': VIEWS + ACTIONS, 'urls.py': ROUTER + '''
+router = SimpleRouter()
+router.register("reports", views.Reports, basename="r")
+urlpatterns = router.urls
+'''})
+    reset_parser_drops()
+    entries, _ = parse(str(tmp_path), ['urls.py'])
+    said = capsys.readouterr().err
+    assert parser_drops() == 1 and 'Reports.report: an action whose `detail` is not a ' \
+        'literal]: /reports/ line ' in said
+    assert [e['symbol'] for e in entries] == [
+        'Reports', 'Reports.list', 'Reports.retrieve', 'Reports.summary']
+    assert outside_routes() == [[2, '/reports/', [], ''], [3, '/reports/<path:rest>', [], '']]
+    probes = [('GET', '/reports/'), ('GET', '/reports/report/'), ('GET', '/reports/3/report/'),
+              ('GET', '/reports/3/summary/')]
+    assert [answer(entries, *probe, outside_routes()) for probe in probes] == [
+        'Reports.list', '? outside | Reports.retrieve', '? outside | None',
+        '? outside | Reports.summary']
+    assert ask(tmp_path, ASK, probes) == [
+        'Reports.list', 'Reports.retrieve', 'Reports.report', 'Reports.summary']
+
+
 def test_a_pattern_with_no_form_for_the_browser_says_so(tmp_path):
     """`\\w` is any letter of any alphabet: the route is on the map with an empty pattern,
-    and the map names it as a candidate without saying it takes the address."""
+    and the map names it as a candidate without saying it takes the address. So is the
+    route of a converter whose `to_python` may refuse what its pattern takes; one that
+    gives back what it is given keeps its pattern."""
     files, _ = PROJECTS['patterns that accept less than their address shows']
     write(tmp_path, dict({'views.py': VIEWS}, **files))
     entries, _ = parse(str(tmp_path), ['urls.py'])
-    assert [r for e in entries for r in e['routes'] if r[1] == '/word/<w>/'][0][3] == ''
+    patterns = {r[1]: r[3] for e in entries for r in e['routes'] if r[3:]}
+    assert patterns['/word/<w>/'] == '' and patterns['/n/<number:pk>/'] == ''
+    assert patterns['/y/<year:y>/'] == 'y/[0-9]{4}/'
     assert answer(entries, 'GET', '/word/caf\u00e9/').startswith('? byname | ')
+    assert answer(entries, 'GET', '/n/foo/') == '? digits | byname'
 
 
 def test_a_registry_that_is_no_router_is_left_alone(tmp_path):

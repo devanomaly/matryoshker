@@ -5,17 +5,10 @@ sentinels, as pure functions of the embedded data. This module extracts that blo
 it under bare `node`. Reference: docs/data-contract.md, sections 8.2 and 13.7.
 """
 import json
-import os
-import re
-import shutil
-import subprocess
 
 import pytest
 
-REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-TEMPLATE = os.path.join(REPO_ROOT, 'viewer', 'template.html')
-
-pytestmark = pytest.mark.skipif(shutil.which('node') is None, reason='node is not on PATH')
+import viewer_node
 
 
 def source_file(path, classes=(), functions=()):
@@ -50,24 +43,16 @@ UCS = [{'name': 'Sessão de empréstimo', 'actor': 'Member', 'hops': [{'i': 1, '
 
 @pytest.fixture(scope='module')
 def run(tmp_path_factory):
-    with open(TEMPLATE, encoding='utf-8') as fh:
-        block = re.search(r'// --- graph core: .*?// --- end graph core ---', fh.read(), re.S)
-    assert block, 'the graph core lost its sentinels'
-    folder = tmp_path_factory.mktemp('graph')
+    core, folder = viewer_node.block('graph core'), tmp_path_factory.mktemp('graph')
 
     def call(expression):
-        script = folder / 'run.js'
-        script.write_text(
+        return viewer_node.node(folder, (
             f'const FILES={json.dumps(FILES)}, CALLS={json.dumps(CALLS)}, '
-            f'EPS={json.dumps(EPS)}, UCS={json.dumps(UCS)};\n{block.group(0)}\n'
+            f'EPS={json.dumps(EPS)}, UCS={json.dumps(UCS)};\n{core}'
             'const INDEX = indexCalls(FILES, CALLS);\n'
             "const ENTRIES = searchEntries(FILES, EPS, UCS, i => FILES[i].p.startsWith('tests/'));\n"
-            'const names = q => rankSearch(ENTRIES, q).map(e => e.label);\n'
-            f'process.stdout.write(JSON.stringify({expression}));\n', encoding='utf-8')
-        out = subprocess.run(['node', str(script)], capture_output=True, text=True,
-                             encoding='utf-8')
-        assert out.returncode == 0, out.stderr
-        return json.loads(out.stdout)
+            "const names = q => rankSearch(ENTRIES, q).filter(e => e.k !== 'note').map(e => e.label);\n"
+            f'process.stdout.write(JSON.stringify({expression}));\n'))
     return call
 
 
@@ -138,9 +123,12 @@ def test_a_function_that_calls_nothing_is_a_tree_of_one_box(run):
     assert tree(run, files, calls, {'i': 0, 'symbol': 'ping'}) == ['views', ['ping']]
     assert tree(run, files, calls, {'i': 0, 'symbol': 'wipe'}) == [
         'views', ['wipe'], [['store', ['erase']]]]
-    # Only a symbol the file does not have falls back to the whole file.
-    assert tree(run, files, calls, {'i': 0, 'symbol': 'gone'}) == [
-        'views', [], [['store', ['erase']]]]
+    # A symbol the file does not have calls nothing either: the calls of `wipe` are not its.
+    assert tree(run, files, calls, {'i': 0, 'symbol': 'gone'}) == ['views', ['gone']]
+    # Only a citation of the whole file opens the tree of the whole file.
+    assert tree(run, files, calls, {'i': 0, 'symbol': None}) == ['views', [], [['store', ['erase']]]]
+    # An entry point whose citation did not hold has no tree at all.
+    assert run("entryStarts(INDEX, {i: 0, symbol: 'gone', broken: 'no_symbol'})") is None
 
 
 def test_a_mention_is_a_leaf_and_a_call_of_the_same_file_is_not(run):
@@ -185,8 +173,8 @@ def test_super_leads_where_it_leads_for_the_class_that_was_mounted(run):
     """D(B, C): `B.work` calls super().go(), which is C.go for a D and A.go for a B."""
     files = [['d', [['D', []]], []], ['b', [['B', ['work']]], []], ['a', [['A', ['go']]], []],
              ['c', [['C', ['go']]], []]]
-    calls = {'1': {'n': [], 'x': [['B.work', 2, 'A.go', 3, {'self': 'super', 'on': ['B']}],
-                                  ['B.work', 3, 'C.go', 3, {'self': 'super', 'on': ['D']}]]}}
+    calls = {'1': {'n': [], 'x': [['B.work', 2, 'A.go', 3, {'self': 'super', 'on': [[1, 'B']]}],
+                                  ['B.work', 3, 'C.go', 3, {'self': 'super', 'on': [[0, 'D']]}]]}}
     root = {'i': 0, 'symbol': 'D.work', 'via': 'B.work', 'runs': [[1, 'B.work']]}
     assert tree(run, files, calls, root) == [
         'd', [], [['b', ['B.work'], [['c', ['C.go']]]]]]
@@ -197,8 +185,8 @@ def test_super_leads_where_it_leads_for_the_class_that_was_mounted(run):
 # One file holds A, B and the marker `bad`; C, D and `good` are each elsewhere.
 DIAMOND = [['base', [['A', ['go']], ['B', ['work']]], []], ['c', [['C', ['go']]], []],
            ['d', [['D', []]], []], ['tools', [], ['bad', 'good']]]
-DIAMOND_CALLS = {'0': {'n': [['B.work', 'A.go', 5, {'self': 'super', 'on': ['B']}]],
-                       'x': [['B.work', 1, 'C.go', 5, {'self': 'super', 'on': ['D']}],
+DIAMOND_CALLS = {'0': {'n': [['B.work', 'A.go', 5, {'self': 'super', 'on': [[0, 'B']]}]],
+                       'x': [['B.work', 1, 'C.go', 5, {'self': 'super', 'on': [[2, 'D']]}],
                              ['A.go', 3, 'bad', 2]]},
                  '1': {'n': [], 'x': [['C.go', 3, 'good', 2]]}}
 
@@ -211,8 +199,8 @@ def test_one_call_has_one_answer_inside_the_file_or_outside_it(run):
     assert tree(run, DIAMOND, DIAMOND_CALLS, {'i': 0, 'symbol': 'B.work'}) == [
         'base', ['B.work'], [['tools', ['bad']]]]
     # the other way round: the answer for the class at hand is the one inside the file
-    calls = {'0': {'n': [['B.work', 'A.go', 5, {'self': 'super', 'on': ['D']}]],
-                   'x': [['B.work', 1, 'C.go', 5, {'self': 'super', 'on': ['B']}],
+    calls = {'0': {'n': [['B.work', 'A.go', 5, {'self': 'super', 'on': [[2, 'D']]}]],
+                   'x': [['B.work', 1, 'C.go', 5, {'self': 'super', 'on': [[0, 'B']]}],
                          ['A.go', 3, 'bad', 2]]}, '1': DIAMOND_CALLS['1']}
     assert tree(run, DIAMOND, calls, mounted) == ['d', [], [
         ['base', ['B.work'], [['tools', ['bad']]]], ['c', ['C.go'], [['tools', ['good']]]]]]
@@ -221,18 +209,21 @@ def test_one_call_has_one_answer_inside_the_file_or_outside_it(run):
 
 
 # Base.list calls self.helper(), which calls self.go(); Sub has its own go. `peer` holds
-# another object, a Base whatever the class of the caller.
+# another object, a Base whatever the class of the caller. `twin` has a class of its own that
+# is also called Sub: a class is [file, name], and nothing of one Sub is ever the other's.
 HOOKS = [['base', [['Base', ['list', 'helper', 'go', 'peer']]], []], ['sub', [['Sub', ['go', 'show']]], []],
-         ['tools', [], ['bad', 'good']], ['views', [], ['view', 'both']]]
+         ['tools', [], ['bad', 'good', 'twin']], ['views', [], ['view', 'both']], ['twin', [['Sub', ['go']]], []]]
 HOOK_CALLS = {'0': {'n': [['Base.list', 'Base.helper', 3, {'self': True}],
-                          ['Base.helper', 'Base.go', 5, {'self': True, 'on': ['Base']}]],
-                    'x': [['Base.helper', 1, 'Sub.go', 5, {'self': True, 'on': ['Sub']}],
+                          ['Base.helper', 'Base.go', 5, {'self': True, 'on': [[0, 'Base']]}]],
+                    'x': [['Base.helper', 1, 'Sub.go', 5, {'self': True, 'on': [[1, 'Sub']]}],
+                          ['Base.helper', 4, 'Sub.go', 5, {'self': True, 'on': [[4, 'Sub']]}],
                           ['Base.go', 2, 'bad', 7]]},
               '1': {'n': [], 'x': [['Sub.go', 2, 'good', 3],
                                    ['Sub.show', 0, 'Base.list', 5, {'self': True}]]},
-              '3': {'n': [], 'x': [['view', 0, 'Base.list', 2, {'on': ['Sub']}],
+              '3': {'n': [], 'x': [['view', 0, 'Base.list', 2, {'on': [[1, 'Sub']]}],
                                    ['view', 1, 'Sub', 2, {'via': ['list']}],
-                                   ['both', 0, 'Base.list', 4, {'on': ['Sub', 'Base']}]]}}
+                                   ['both', 0, 'Base.list', 4, {'on': [[1, 'Sub'], [0, 'Base']]}]]},
+              '4': {'n': [], 'x': [['Sub.go', 2, 'twin', 3]]}}
 ON_A_SUB = [['sub', ['Sub.go'], [['tools', ['good']]]]]
 
 
@@ -240,6 +231,9 @@ ON_A_SUB = [['sub', ['Sub.go'], [['tools', ['good']]]]]
     # a route of Sub that Base declares
     ({'i': 1, 'symbol': 'Sub.list', 'via': 'Base.list', 'runs': [[0, 'Base.list'], [1, 'Sub.go']]},
      ['sub', ['Sub.go'], [['base', ['Base.list']], ['tools', ['good']]]]),
+    # the same route of the other Sub
+    ({'i': 4, 'symbol': 'Sub.list', 'via': 'Base.list', 'runs': [[0, 'Base.list'], [4, 'Sub.go']]},
+     ['twin', ['Sub.go'], [['base', ['Base.list']], ['tools', ['twin']]]]),
     # a method of Sub that goes up to Base and comes back, two calls deep
     ({'i': 1, 'symbol': 'Sub.show'}, ['sub', ['Sub.show'], [['base', ['Base.list'], ON_A_SUB]]]),
     # an object that was built as a Sub
@@ -276,8 +270,8 @@ def test_a_mixin_has_no_answer_of_its_own_and_says_what_it_may_be(run):
              ['two', [['Two', ['go']]], []]]
     for through, below in ((True, None), ('super', [['one', ['One.go']], ['two', ['Two.go']]])):
         calls = {'0': {'n': [], 'x': [
-            ['Mixin.list', 1, 'One.go', 3, {'self': through, 'on': ['One']}],
-            ['Mixin.list', 2, 'Two.go', 3, {'self': through, 'on': ['Two']}]]}}
+            ['Mixin.list', 1, 'One.go', 3, {'self': through, 'on': [[1, 'One']]}],
+            ['Mixin.list', 2, 'Two.go', 3, {'self': through, 'on': [[2, 'Two']]}]]}}
         assert run(PICKED % ', '.join(json.dumps(x) for x in (files, calls, {'i': 0, 'starts': ['Mixin.list']}))) == [
             'mixin', ['Mixin.list']] + ([below] if below else [])
         assert tree(run, files, calls, {'i': 0, 'symbol': 'Mixin.list'}) == ['mixin', ['Mixin.list']]
@@ -299,8 +293,8 @@ def test_a_constructor_runs_on_the_class_that_was_built(run):
     files = [['views', [], ['view']], ['base', [['Base', ['__init__', 'setup']]], []],
              ['sub', [['Sub', ['__init__', 'setup']]], []], ['tools', [], ['bad', 'good']]]
     calls = {'0': {'n': [], 'x': [['view', 2, 'Sub', 2]]},
-             '1': {'n': [['Base.__init__', 'Base.setup', 3, {'self': True, 'on': ['Base']}]],
-                   'x': [['Base.__init__', 2, 'Sub.setup', 3, {'self': True, 'on': ['Sub']}],
+             '1': {'n': [['Base.__init__', 'Base.setup', 3, {'self': True, 'on': [[1, 'Base']]}]],
+                   'x': [['Base.__init__', 2, 'Sub.setup', 3, {'self': True, 'on': [[2, 'Sub']]}],
                          ['Base.setup', 3, 'bad', 5]]},
              '2': {'n': [], 'x': [['Sub.__init__', 1, 'Base.__init__', 3, {'self': True}],
                                   ['Sub.setup', 3, 'good', 5]]}}
@@ -315,16 +309,16 @@ def test_a_method_is_opened_once_for_each_class_it_runs_on(run):
       const boxes = [], walk = n => { boxes.push([n.fi, n.on]); n.kids.forEach(walk); };
       walk(buildCallTree(index, entryStarts(index, {i: 3, symbol: 'both'}), 6, 8));
       return boxes; })()""" % (json.dumps(HOOKS), json.dumps(HOOK_CALLS)))
-    assert top[1] == [0, [['Base.list', 'Sub'], ['Base.list', 'Base']]]
-    assert [0, [['Base.list', 'Base']]] not in top[2:]
+    assert top[1] == [0, [['Base.list', [1, 'Sub']], ['Base.list', [0, 'Base']]]]
+    assert [0, [['Base.list', [0, 'Base']]]] not in top[2:]
 
 
 def test_a_mention_through_self_is_a_leaf_for_its_class_only(run):
     files = [['base', [['Base', ['list']]], []], ['sub', [['Sub', ['go']]], []],
              ['other', [['Other', ['go']]], []]]
     calls = {'0': {'n': [], 'x': [
-        ['Base.list', 1, 'Sub.go', 3, {'k': 'ref', 'self': True, 'on': ['Sub']}],
-        ['Base.list', 2, 'Other.go', 3, {'k': 'ref', 'self': True, 'on': ['Other']}]]}}
+        ['Base.list', 1, 'Sub.go', 3, {'k': 'ref', 'self': True, 'on': [[1, 'Sub']]}],
+        ['Base.list', 2, 'Other.go', 3, {'k': 'ref', 'self': True, 'on': [[2, 'Other']]}]]}}
     root = {'i': 1, 'symbol': 'Sub.list', 'via': 'Base.list', 'runs': [[0, 'Base.list']]}
     assert tree(run, files, calls, root) == ['sub', [], [['base', ['Base.list'], [['sub?', ['Sub.go']]]]]]
 
@@ -380,16 +374,18 @@ def test_what_was_meant_comes_first(run, query, first):
     assert run(f'names({json.dumps(query)})')[0] == first
 
 
-# As the django-drf parser writes them: [place in the resolver, address, verbs].
+# As the django-drf parser writes them: [place in the resolver, address, verbs], and the
+# pattern of the address when it was a regular expression.
 BOOKS = [('Books', [[0, '/api/books', []]]), ('Books.list', [[1, '/api/books/', ['GET']]]),
          ('Books.create', [[2, '/api/books/', ['POST']]]),
          ('Books.long_report', [[3, '/api/books/long_report/', ['GET']]]),
          ('Books.retrieve', [[4, '/api/books/<pk>/', ['GET']],
                              [9, '/v2/books/<int:pk>/', ['PUT']]]),
          ('Books.late', [[5, '/api/books/late/', ['GET']]]),
+         ('Shout', [[6, '/API/books/', ['GET']]]),
          ('Pages', [[20, '/<path:rest>', []]]),
-         ('Site.home', [[7, '/(en|pt)/home/', ['GET']]]),
-         ('Site.old', [[8, '/v<[0-9]+>/old/', ['GET']]])]
+         ('Site.home', [[7, '/(en|pt)/home/', ['GET'], '(?:en|pt)/home/']]),
+         ('Site.old', [[8, '/v<[0-9]+>/old/', ['GET'], 'v(?:[0-9]+)/old/']])]
 
 
 @pytest.mark.parametrize('query, first', [
@@ -398,15 +394,21 @@ BOOKS = [('Books', [[0, '/api/books', []]]), ('Books.list', [[1, '/api/books/', 
     ('GET /api/books/late/', 'Books.retrieve'),          # `late` is never reached: <pk> is first
     ('GET /api/books/', 'Books.list'),
     ('POST /api/books/', 'Books.create'),
+    ('/api/books/', 'Books.list'), ('/api/books', 'Books'),     # the slash at the end counts
+    ('GET /API/books/', 'Shout'),                        # and so does the case
+    ('DELETE /API/books/', ['approx']),                  # the route is Shout's, which has no DELETE
+    ('GET /Api/books/', 'Pages'), ('GET /api/books/late', 'Pages'),
     ('PUT /v2/books/7/', 'Books.retrieve'),
     ('GET /v2/books/seven/', 'Pages'),                   # <int:pk> takes digits only
     ('/en/home/', 'Site.home'), ('/fr/home/', 'Pages'), ('/v3/old/', 'Site.old'),
 ])
 def test_an_address_opens_what_answers_it(run, query, first):
+    """The first line is what Enter opens: the entry that answers, or a line that says why
+    none is known to."""
     entries = [{'label': name, 'kind': 'http', 'i': 0, 'symbol': name, 'route': routes[0][1],
                 'routes': routes} for name, routes in BOOKS]
     found = run(f"""rankSearch(searchEntries(FILES, {json.dumps(entries)}, [], i => false),
-                    {json.dumps(query)}).filter(e => e.k === 'ep').map(e => e.label)""")
+                    {json.dumps(query)}).map(e => e.k === 'note' ? [e.why] : e.label)""")
     assert found[0] == first
 
 
@@ -436,23 +438,31 @@ def found(run, routes, query, outside=None):
                    .filter(e => e.k === 'ep' || e.k === 'note').map(e => e.k === 'note' ? [e.why, e.label] : e.label)""")
 
 
+NEAR = ['digits', 'byname']                         # both look like it, and neither is said to answer
+
+
 @pytest.mark.parametrize('query, listed', [
     ('/obj/42/', ['digits', 'byname']),             # both take it: the first in the order answers
-    ('/obj/foo/', ['byname']),                      # the rule of `digits` refuses it
-    ('/obj/42', ['digits', 'byname']), ('GET /obj/foo', ['byname', 'digits']),
-    ('https://shop.example/obj/foo/?page=2', ['byname']),
-    ('/ob', ['digits', 'byname']), ('/obj/4x', ['byname', 'digits']),   # still being typed
+    ('/obj/foo/', ['byname', 'digits']),            # the rule of `digits` refuses it
+    ('https://shop.example/obj/foo/?page=2', ['byname', 'digits']),
+    # no route takes an address without its last slash, or one that is still being typed
+    ('/obj/42', [['approx', '/obj/42']] + NEAR), ('GET /obj/foo', [['approx', 'GET /obj/foo']] + NEAR),
+    ('/ob', [['approx', '/ob']] + NEAR), ('/obj/4x', [['approx', '/obj/4x']] + NEAR),
+    ('/OBJ/42/', [['approx', '/OBJ/42/']] + NEAR),
+    ('obj/42/', NEAR),                              # no address: a text like any other
 ])
 def test_a_route_takes_only_what_its_rule_takes(run, query, listed):
+    """What answers comes first; the rest only looks like the address, and when nothing
+    answers the first line says so."""
     assert found(run, [DIGITS, BYNAME], query) == listed
 
 
 @pytest.mark.parametrize('routes, query, listed', [
     # the text of two routes is the same and their rules are not
     ([['digits', [[0, '/obj/<pk>/', [], r'obj/[0-9]+/']]], ['letters', [[1, '/obj/<pk>/', [], 'obj/[a-z]+/']]]],
-     '/obj/foo/', ['letters']),
+     '/obj/foo/', ['letters', 'digits']),
     # a rule is read as it is written: this one wants a capital
-    ([['upper', [[0, '/Obj/<pk>/', [], r'Obj/(\d+)/']]], BYNAME], '/obj/42/', ['byname']),
+    ([['upper', [[0, '/Obj/<pk>/', [], r'Obj/(\d+)/']]], BYNAME], '/obj/42/', ['byname', 'upper']),
     ([['upper', [[0, '/Obj/<pk>/', [], r'Obj/(\d+)/']]], BYNAME], '/Obj/42/', ['upper', 'byname']),
     # the rule takes more than the text shows: a part that may be absent
     ([['archive', [[0, '/archive/', [], r'archive(/\d+)?/']]], ['pages', [[1, '/<path:rest>', []]]]],
@@ -476,15 +486,15 @@ def test_a_rule_that_cannot_be_read_is_said_and_not_guessed(run, rule):
         assert listed == ['odd', 'byname']
     else:
         assert listed == [['unsure', '/obj/<pk>/'], 'odd', 'byname']
-    # an address its text does not fit is not its business, and one still typed says nothing
+    # an address its text does not fit is not its business
     assert found(run, [first, BYNAME], '/other/') == []
-    assert found(run, [first, BYNAME], '/ob') == ['odd', 'byname']
+    assert found(run, [first, BYNAME], '/ob') == [['approx', '/ob'], 'odd', 'byname']
 
 
 @pytest.mark.parametrize('outside, query, listed', [
     ([[0, '/same/', []]], '/same/', [['outside', '/same/'], 'hidden']),
     ([[2, '/same/', []]], '/same/', ['hidden']),                  # the project is asked first
-    ([[0, '/same/', []]], '/sam', ['hidden']),                    # still being typed
+    ([[0, '/same/', []]], '/sam', [['approx', '/sam'], 'hidden']),   # still being typed
     ([[0, '/same/<pk>/', [], r'same/(\d+)/']], '/same/', ['hidden']),
     ([[0, '/<path:rest>', [], '']], '/same/', [['unsure', '/<path:rest>'], 'hidden']),
     ([[0, '/away/', []]], '/away/', [['outside', '/away/']]),     # nothing of the map answers
@@ -502,16 +512,41 @@ def test_a_line_that_says_where_an_address_goes_is_no_result(run):
     assert hits == [['note', None, None, None], ['ep', 0, 0, None]]
     assert run("searchEntries(FILES, EPS, UCS, i => false, [[0, '/same/', []]]).filter(e => e.k === 'out').length") == 1
     assert run("names('same')") == [] and run("names('/api/books/')")[0] == 'GET /api/books/'
+    # routes that came without a place in the order are found, and prove nothing
+    assert run("rankSearch(ENTRIES, '/api/books/').slice(0, 2).map(e => e.why || e.label)") == [
+        'approx', 'GET /api/books/']
+    # one of them may come before any route that has a place: where it takes the address,
+    # the placed route that takes it too is not proved to answer
+    mixed = EPS + [{'label': 'any', 'kind': 'http', 'i': 0, 'symbol': 'LoanView',
+                    'routes': [[0, '/api/<str:x>/', []]]}]
+    first = "rankSearch(searchEntries(FILES, %s, UCS, i => false), '%s')[0]" % (json.dumps(mixed), '%s')
+    assert run(first % '/api/books/')['why'] == 'approx'
+    assert run(first % '/api/shelves/')['label'] == 'any'
 
 
-@pytest.mark.parametrize('rule, address, score', [
-    (r'a/(\d+)/', '/a/7/', 0), (r'a/(\d+)/', '/a/7', 0), (r'a/(\d+)/', '/a/x/', -1),
-    (r'a/(\d+)/', '/a/x', 1), (r'a/(\d+)/', '/a', 1), (r'a/(\d+)/', '/A/7/', -1),
-    (r'a/(\d+)', '/a/7/', -1), ('', '/a/x/', 0), ('', '/b/', -1),
+@pytest.mark.parametrize('rule, address, takes', [
+    (r'a/(\d+)/', '/a/7/', True), (r'a/(\d+)/', '/a/7', False), (r'a/(\d+)/', '/a/x/', False),
+    (r'a/(\d+)/', '/A/7/', False), (r'a/(\d+)', '/a/7/', False), (r'a/(\d+)', '/a/7', True),
+    # no rule: the text is the rule, and it is read as it is written too
+    (None, '/a/7/', True), (None, '/a/7', False), (None, '/A/7/', False), (None, '/a/7/8/', False),
+    # a rule that cannot be read: maybe, for what the text looks like
+    ('', '/a/x/', None), ('', '/A/x', None), ('', '/b/', False), ('a/(', '/a/x/', None),
 ])
-def test_what_a_route_with_a_rule_takes(run, rule, address, score):
-    assert run(f"routeScore(routePattern('/a/<pk>/', {json.dumps(rule)}), fold({json.dumps(address)}), "
-               f'{json.dumps(address)})') == score
+def test_what_a_route_takes_exactly(run, rule, address, takes):
+    assert run(f"routeTakes(routePattern('/a/<pk>/', {json.dumps(rule)}), {json.dumps(address)})") is takes
+
+
+@pytest.mark.parametrize('route, address, takes', [
+    ('/a/<int:pk>/', '/a/7/', True), ('/a/<int:pk>/', '/a/x/', False),
+    ('/a/<slug:s>/', '/a/b-c_1/', True), ('/a/<slug:s>/', '/a/b.c/', False),
+    ('/a/<path:rest>', '/a/b/c', True), ('/a/<str:s>/', '/a/b/c/', False),
+    ('/a/<uuid:u>/', '/a/0f0f0f0f-0f0f-0f0f-0f0f-0f0f0f0f0f0f/', True), ('/a/<uuid:u>/', '/a/7/', False),
+    ('/', '/', True), ('/a.b/', '/axb/', False), ('/a/{id}/', '/a/{id}/', True),
+    # a converter this page does not know, or what is no converter at all: it cannot say
+    ('/a/<hex:n>/', '/a/ff/', None), ('/v<[0-9]+>/', '/v2/', None), ('/a/{id}/', '/a/7/', False),
+])
+def test_an_address_with_no_rule_is_read_as_the_contract_reads_it(run, route, address, takes):
+    assert run(f'routeTakes(routePattern({json.dumps(route)}), {json.dumps(address)})') is takes
 
 
 def test_the_ranking_never_drops_a_match(run):
