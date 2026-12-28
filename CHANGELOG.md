@@ -79,6 +79,10 @@ All notable changes to this project are documented in this file.
   as well, at any depth, and *Called by* names the classes each call holds for. A pasted
   address opens the first route that really takes it, and the search says so when that
   route is outside the map or cannot be read.
+- **The search claims an address only when a route takes it as typed**, case and final
+  slash included; otherwise its first line says that what follows only looks like it. An
+  entry point that cites a name its file does not have says why and draws no tree, and two
+  classes of one name in two files no longer share a call tree.
 
 ### Fixed
 

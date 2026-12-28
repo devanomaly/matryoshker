@@ -1730,6 +1730,7 @@ substituted by the viewer. Keys and texts:
 | `search.more` | `+{n} more — keep typing to narrow it down` | `+{n} — continue digitando para afunilar` |
 | `search.outside` | `{route} is answered by code outside this map` | `{route} é respondido por código fora deste mapa` |
 | `search.unsure` | `{label} may answer this address first: its pattern could not be read` | `{label} pode responder a este endereço antes: o padrão não pôde ser lido` |
+| `search.approx` | `nothing on this map is known to answer exactly {route}: what follows only looks like it` | `nada neste mapa responde, com certeza, exatamente a {route}: o que segue é só parecido` |
 | `toggle.stars` | `stars` | `estrelas` |
 | `panel.entry_points` | `Entry points` | `Pontos de entrada` |
 | `kind.http` | `HTTP` | `HTTP` |
@@ -1881,7 +1882,8 @@ a `localStorage` key, so it MUST be the same string in every language.
   `i` titled `flow.call_tree_title` with `label = "<label> · <symbol>"` (or just
   `<label>` when `symbol` is null).
 - The detail panel for an active entry point (title `detail.entry_point`) shows label,
-  kind, the `ep.route` line when `route` differs from the label, symbol, the file link
+  kind, the `ep.route` line when `route` differs from the label, symbol, why its citation
+  did not hold when it has `broken` (`detail.broken.<why>`, 13.4), the file link
   and — when `ucs` is non-empty — every name in `ucs` under a heading reusing
   `panel.usecases`, each name a link that selects that use-case. A name is looked up in
   `ucs[]` by exact match; a name with no match is rendered as plain text. This list is
@@ -1921,7 +1923,10 @@ if any), clears `activeEp`, makes the tree the Flow source and opens the Flow sc
 Flow then falls back to the active use-case, if there is one.
 
 **The call tree follows symbols.** Its root is the entry point's `symbol` or the tree root,
-even when that calls nothing; the whole file only when neither names a symbol the file has. An inherited method has no code in the
+even when that calls nothing or the file has no such name: then it is one box. The whole
+file is the root only when no symbol is named. An entry point whose citation did not hold
+(`broken`, 6.1) has no tree: under its title the Flow scene says why
+(`detail.broken.<why>`), and no call of the file is drawn as if it were its own. An inherited method has no code in the
 mounted class, so its tree starts at what it `runs` (6.1), or at `via` when a parser gives
 no `runs`, plus the body of the mounted class; the other methods of that class stay out. From a symbol it follows the calls inside
 the file, collects the cross-file edges it reaches, and repeats from the symbols those
@@ -1932,8 +1937,10 @@ its constructor, not all its methods. A mention (`k: "ref"`) is not a call: it i
 dashed line, after the calls, and nothing is followed through it. At most 8 children per node, the rest as `+N`. It opens at a size that can be read, with the root on screen, even when
 the far branches then need a pan; a tree that fits is fitted.
 
-**Every method in the tree runs on an object of some class.** At the root it is the class of
-the symbol: the mounted class for an inherited route, the class itself for one of its
+**Every method in the tree runs on an object of some class.** A class is the pair of its
+file and its name (`on`, section 8) from the root to the last box, so two classes of one
+name in two files are two classes; the name alone is only what a tooltip or a row shows. At
+the root it is the class of the symbol: the mounted class for an inherited route, the class itself for one of its
 methods. A call on the same object (`self`, section 8) keeps that class, however deep, and
 of its edges only the ones that hold for it (`on`) are followed, the edges inside the file
 and the ones that leave it being one set. A `Sub` therefore runs `Sub.go` where the code of
@@ -2045,7 +2052,9 @@ entirely from the embedded object; the pipeline computes nothing for it.
   points at never appears, whatever the list length.
 - Qualifying files are sorted by `ucCount` desc, then `impIn` desc, then `callIn` desc;
   the sort is stable, so files equal on all three keep file order. At most **20** rows
-  are rendered.
+  are rendered. The ranking is one function of those numbers (`rankStars`), which
+  `tests/test_viewer.py` runs on known input; `tools/visual_review.py` fails when the
+  rendered rows are not the files that qualify, up to that limit.
 - The badge shows the number of rows actually rendered (never a padded 20).
 - A row shows the file's base name; when a base name repeats inside the rendered list the
   row shows `<parent folder>/<base name>` instead, and the full path when that still
@@ -2067,20 +2076,26 @@ entirely from the embedded object; the pipeline computes nothing for it.
   (`CamelCase` and `snake_case` are split), then anywhere in it, then the path. Ties go to
   entry points, use-cases, classes, functions, files, methods, in that order, then to the
   shorter label. A file of a muted category loses to an equal match elsewhere.
-- A pasted address finds its route: scheme, host and query string are ignored, and a segment
-  such as `12` matches `<pk>` (`<int:pk>` takes digits only). First comes the route the
-  framework would answer with, by `routes` (6.1); without that order, the one with more
-  literal text. A leading HTTP method picks among the entries of that route.
-- A route with a rule of its own (the fourth item of `routes`) takes a complete address only
-  when the rule does: the address after its first slash, as it was typed, case included,
-  has to match the regular expression from end to end. A missing final slash is forgiven. A
-  route whose rule refuses the address is not listed for it; while the address is still
-  being typed, the text of the route decides as before.
-- When the first route to take an address is one of `outside_routes` (addresses answered by
-  code outside the map, same items as `routes`), the list starts with a line saying so
-  (`search.outside`); when it is a route whose rule is `""` or cannot be compiled, with a
-  line saying that it may answer first (`search.unsure`). That line is selected, and Enter
-  on it opens nothing: the reader picks an entry below it. Both keys may be absent.
+- **Finding and answering are two questions.** A typed address finds routes by their text,
+  loosely: scheme, host and query string are ignored, case, accents and the slashes at the
+  ends do not count, a segment such as `12` matches `<pk>`, and an address still being typed
+  matches the routes it begins. These are suggestions. Which entry *answers* an address (a
+  word that starts with `/`) is decided apart, on the address as it was typed: the items of
+  `routes` (6.1) and `outside_routes` are asked in the order of their places, and the first
+  that takes it answers. A route takes an address when its `rx` matches it from end to end
+  (6.5), or, with no `rx`, when its text does, read as 6.5 reads it: the case and a slash
+  at the end count. The entries of the route that answers come first: the one that says the
+  HTTP method typed before the address, else the ones that say none.
+- When nothing is proved to answer, the list starts with a line that says why, and the
+  entry points below it are suggestions: `search.outside` when the first route to take the
+  address is one of `outside_routes`; `search.unsure` when a route that may take it comes
+  first and cannot be read (its `rx` is `""` or does not compile, or its text has a
+  converter this page does not know), for an address its text loosely fits;
+  `search.approx` when no route takes the address as typed, when the one that does has no
+  entry for the method, or when an entry with no `routes`, hence no place in the order,
+  takes it by the text of its `route`: it could come before any other. That line is
+  selected, and Enter on it opens nothing: the reader picks an entry below it. `routes` and
+  `outside_routes` may both be absent.
 - The list shows a limited number of results and always says how many it left out
   (`search.more`). Arrow keys move, Enter opens.
 - *Calls* and *Called by* of a symbol list both internal and cross-file edges, each a link
