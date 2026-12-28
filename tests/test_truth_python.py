@@ -41,10 +41,10 @@ def executed(root, caller, monkeypatch):
             host = host.f_back              # a lambda or a nested function: its host
         if event != 'call' or host is None:
             return
-        path = os.path.relpath(frame.f_code.co_filename, root).replace(os.sep, '/')
-        name = frame.f_code.co_name
-        if host.f_code.co_name == caller and not path.startswith('..') \
+        path, name = frame.f_code.co_filename, frame.f_code.co_name
+        if host.f_code.co_name == caller and path.startswith(str(root) + os.sep) \
                 and not name.startswith(('<', '_inner')):
+            path = os.path.relpath(path, root).replace(os.sep, '/')
             seen.add((path, name, frame.f_code.co_firstlineno))
 
     app = importlib.import_module('app')
