@@ -264,11 +264,14 @@ class Own(DefaultRouter):
         """Ours after the standard ones."""
         urls = super().get_urls()
         urls += [path("only/", views.plain)]
+        same = urls
+        same.insert(0, path("books/", views.push))
         return urls
 router = Own()
 router.register("books", views.Books, basename="b")
 urlpatterns = [path("api/", include(router.urls))]
-'''}, [('GET', '/api/only/'), ('GET', '/api/books/'), ('GET', '/api/books/7/')]),
+'''}, [('GET', '/api/only/'), ('GET', '/api/books/'), ('POST', '/api/books/'),
+       ('GET', '/api/books/7/')]),
     'a regular expression that demands a language': ({'urls.py': PATHS + r'''
 urlpatterns = [
     re_path(r"^(?:en|pt)/books/$", views.First.as_view()),
@@ -294,15 +297,21 @@ urlpatterns = router.urls
 '''}, [('GET', '/books/archive/'), ('GET', '/lists/archive/'), ('GET', '/lists/other/')]),
     'a list nothing mounts': ({'urls.py': PATHS + '''
 draft = [path("draft/", views.plain)]
-used = [path("used/", views.plain)]
-urlpatterns = [path("a/", include(used))]
-'''}, [('GET', '/draft/'), ('GET', '/a/draft/'), ('GET', '/a/used/'), ('GET', '/used/')]),
+first = path("used/", views.plain)
+used = [first, path("two/", views.push)]
+urlpatterns = [path("a/", include(used)), path("b/", include((used, "b")))]
+'''}, [('GET', '/draft/'), ('GET', '/a/draft/'), ('GET', '/a/used/'), ('GET', '/used/'),
+       ('POST', '/a/two/'), ('GET', '/a/two/'), ('POST', '/b/two/')]),
     'a list assigned again and put in front': ({'urls.py': PATHS + '''
 urlpatterns = [path("gone/", views.plain), path("x/", views.push)]
 urlpatterns = [path("x/", views.First.as_view())]
 urlpatterns = [path("w/", views.First.as_view())] + urlpatterns
 urlpatterns.insert(0, path("w/", views.Second.as_view()))
 urlpatterns += [path("x/", views.Second.as_view())]
+same = urlpatterns
+same.insert(1, path("x/", views.push))
+other = [*urlpatterns]
+other.insert(0, path("w/", views.plain))
 '''}, [('GET', '/gone/'), ('GET', '/x/'), ('POST', '/x/'), ('GET', '/w/'), ('POST', '/w/')]),
     'path and include under other names': ({'urls.py': '''
 from django.urls import include as mount, path as at
@@ -445,10 +454,13 @@ urlpatterns += [path("late/", views.push)]
 shared = [path("c/", views.plain)]
 urlpatterns = urlpatterns + [path("s/", include(shared)), path("t/", include((shared, "t")))]
 shared.append(path("d/", views.push))
+also = shared
+shared = shared + [path("e/", views.plain)]
+also.insert(0, path("c/", views.push))
 '''}, [('GET', '/a/'), ('GET', '/a.json'), ('GET', '/v2/a/'), ('GET', '/v2/a.json'),
        ('GET', '/v2/b/7/'), ('GET', '/v2/b/7.api'), ('GET', '/v2/v2/a/'), ('POST', '/late/'),
        ('POST', '/v2/late/'), ('POST', '/late.json'), ('GET', '/s/c/'), ('POST', '/s/d/'),
-       ('POST', '/t/d/')]),
+       ('POST', '/t/d/'), ('POST', '/t/c/'), ('GET', '/s/e/')]),
     'a prefix that is matched once and not again': ({'urls.py': PATHS + '''
 urlpatterns = [
     path("<path:p>/", include([path("<int:n>/", views.push)])),
@@ -889,6 +901,10 @@ UNREAD = {
         PATHS + 'urlpatterns = []\nurlpatterns += [path("m/", include(urlpatterns))]\n'
         'urlpatterns +=' + AFTER[2:],
         '/m/', 'a list that holds itself (line 4)]: /m/ line 4: include(urlpatterns)'),
+    'a loop over something the source does not list': (
+        PATHS + 'import os\nurlpatterns = []\nfor name in os.environ.get("MORE", "").split():\n'
+        '    urlpatterns.append(path(f"{name}/", views.plain))\nurlpatterns +=' + AFTER[2:],
+        '/', 'a loop over something the source does not list (line 5)]: / line 5: for name in'),
     'a member that is no pattern': (
         PATHS + 'urlpatterns = [{"m/": views.plain}]' + AFTER,
         '/', 'part of a url list is not read]: / line 3: {\'m/\': views.plain}'),
@@ -974,6 +990,31 @@ urlpatterns.insert(int(os.environ.get("AT", 0)), path("items/new/", views.push))
     told = [answer(entries, *probe) for probe in probes]
     assert told == ['? push | 405', '? 405 | First.get', 'First.get']
     assert all(agree(*pair) for pair in zip(told, ask(tmp_path, ASK, probes)))
+
+
+def test_a_list_changed_out_of_sight_is_a_drop_and_settles_no_address(tmp_path, capsys):
+    """A function is given the list, under its second name: what it does there is not
+    followed. The list then begins with a subtree the parser cannot see into, no pattern of
+    it is said to win or never to answer, and Django's answer is not contradicted."""
+    write(tmp_path, {'views.py': VIEWS, 'urls.py': PATHS + '''
+def grow(urls): urls.insert(0, path("x/", views.push))
+urlpatterns = [path("x/", views.plain), path("x/", views.First.as_view())]
+same = urlpatterns
+grow(same)
+'''})
+    reset_parser_drops()
+    entries, _ = parse(str(tmp_path), ['urls.py'])
+    said = capsys.readouterr().err
+    assert parser_drops() == 1 and 'never answer' not in said
+    assert ('dropped [a statement that may change the list and is not followed (line 7)]: '
+            '/ line 7: grow(same)') in said
+    assert outside_routes() == [[0, '/', [], ''], [1, '/<path:rest>', [], '']]
+    assert [(e['symbol'], e['routes']) for e in entries] == [
+        ('plain', [[2, '/x/', [], '']]), ('First', [[3, '/x/', [], '']]),
+        ('First.get', [[4, '/x/', ['GET'], '']])]
+    assert answer(entries, 'GET', '/x/', outside_routes()) == (
+        '? outside | plain | First.get | None')
+    assert ask(tmp_path, ASK, [('GET', '/x/'), ('POST', '/x/')]) == ['405', 'push']
 
 
 def test_a_pattern_with_no_form_for_the_browser_says_so(tmp_path):
