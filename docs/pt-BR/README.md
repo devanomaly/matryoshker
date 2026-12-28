@@ -62,7 +62,7 @@ A demo abre em *Context* (*Contexto*) como uma **árvore**: uma caixa por pasta,
 para os imports de uma para a outra, mais grossa quando são mais imports. Clique numa caixa
 ou numa linha para ver o que há por trás dela, em `+n` para abrir um ramo, duas vezes numa
 caixa para começar a árvore nela, e use Ctrl+F para achar uma. Uma árvore desenha uma única
-linha chegando em cada caixa; por isso a linha no rodapé diz quantas ligações ficaram de fora,
+linha chegando em cada caixa; por isso a linha no rodapé diz quantas das ligações ela desenha,
 e clicar numa caixa desenha as dela. Depois de mexer nas caixas, **↺** acima dos botões de
 zoom volta tudo ao lugar. *Help* (*ajuda*), no cabeçalho, diz o que significa cada
 palavra e cada linha.

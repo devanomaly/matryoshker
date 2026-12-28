@@ -1490,7 +1490,8 @@ substituted by the viewer. Keys and texts:
 | `tree.down` | `down` | `para baixo` |
 | `tree.side` | `sideways` | `para o lado` |
 | `tree.complete` | `this tree draws every link` | `esta árvore desenha todas as ligações` |
-| `tree.unreached` | `{n} boxes cannot be reached from here` | `{n} caixas não são alcançadas a partir daqui` |
+| `tree.unreached` | `{n} other boxes out of reach` | `outras {n} fora do alcance` |
+| `tree.unreached_in` | `{n} other boxes do not lead here` | `outras {n} não chegam aqui` |
 | `tree.alone` | `nothing to show in this direction` | `nada a mostrar nesta direção` |
 | `tree.open` | `open {n}` | `abrir {n}` |
 | `tree.close` | `close` | `recolher` |
@@ -1500,7 +1501,7 @@ substituted by the viewer. Keys and texts:
 | `tree.has` | `contains` | `contém` |
 | `tree.runs` | `runs` | `executa` |
 | `tree.ref` | `mentions` | `cita` |
-| `tree.count` | `{p}% of the links left out` | `{p}% das ligações ficam de fora` |
+| `tree.count` | `{n} of the {all} links between these boxes drawn` | `desenhadas {n} das {all} ligações entre estas caixas` |
 | `tree.find` | `find` | `achar` |
 | `tree.find.placeholder` | `find in this tree` | `achar nesta árvore` |
 | `tree.find.at` | `{n} of {total}` | `{n} de {total}` |
@@ -1532,7 +1533,7 @@ substituted by the viewer. Keys and texts:
 | `help.outdated` | `The code no longer does this.` | `O código já não faz isso.` |
 | `help.links` | `Lines` | `Linhas` |
 | `help.links_drawn` | `A line is there only when the code shows the link. What is decided while the program runs does not appear.` | `Uma linha só existe quando o código mostra a ligação. O que se decide com o programa rodando não aparece.` |
-| `help.links_tree` | `A tree draws each box once, so some links are left out. The line at the bottom says how many. Click a box to see its own, dashed; red ones go back up. A thicker line stands for more imports or calls.` | `A árvore desenha cada caixa uma vez, então algumas ligações ficam de fora. A linha no rodapé diz quantas. Clique numa caixa para ver as dela, tracejadas; as vermelhas voltam para cima. Linha mais grossa representa mais imports ou chamadas.` |
+| `help.links_tree` | `A link in Context is a folder with files that import from another; in Packages, a file that imports another; elsewhere, a call. Each direction counts as one. A tree hangs each box from a single other, so it cannot draw every link. The line at the bottom says how many it draws. Click a box to see its own, dashed; red ones go back up. A thicker line stands for more imports or calls.` | `Uma ligação no Contexto é uma pasta com arquivos que importam de outra; em Pacotes, um arquivo que importa outro; nas demais árvores, uma chamada. Cada sentido conta como uma. A árvore pendura cada caixa em uma única outra, então não dá para desenhar todas. A linha no rodapé diz quantas ela desenha. Clique numa caixa para ver as dela, tracejadas; as vermelhas voltam para cima. Linha mais grossa representa mais imports ou chamadas.` |
 | `help.mouse_tree` | `On the tree` | `Na árvore` |
 | `help.mouse_map` | `On the map` | `No mapa` |
 | `detail.folder` | `Folder` | `Pasta` |
@@ -1782,9 +1783,10 @@ and keeps the scene and the selection. The choice is not persisted.
 
 - **The tree is a view of a graph.** Breadth first from the root, each box once, at its
   shortest distance. A tree draws one line into each box, so the line at the bottom MUST
-  say, at all times, what share of the links the whole tree leaves out (`tree.count`). In
-  Context and Packages it also counts the folders or files the root does not lead to
-  (`tree.unreached`). Clicking a box draws the ones between it and the boxes on screen,
+  say, at all times, how many of the links between its boxes the whole tree draws, closed
+  branches included (`tree.count`). In Context and Packages it also counts the folders or
+  files outside the tree: those the root does not lead to (`tree.unreached`) or, reading
+  *used by*, those that do not lead to the root (`tree.unreached_in`). Clicking a box draws the ones between it and the boxes on screen,
   dashed, and in `--crit` when a link goes back up.
 - **The bar** holds where the tree starts, which way it reads and grows, and find.
 - **Undo** (`zoom.undo`, above the zoom buttons) shows as soon as something of the drawing

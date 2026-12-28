@@ -744,7 +744,8 @@ const UI_STRINGS = {
     'tree.down': 'down',
     'tree.side': 'sideways',
     'tree.complete': 'this tree draws every link',
-    'tree.unreached': '{n} boxes cannot be reached from here',
+    'tree.unreached': '{n} other boxes out of reach',
+    'tree.unreached_in': '{n} other boxes do not lead here',
     'tree.alone': 'nothing to show in this direction',
     'tree.open': 'open {n}',
     'tree.close': 'close',
@@ -754,7 +755,7 @@ const UI_STRINGS = {
     'tree.has': 'contains',
     'tree.runs': 'runs',
     'tree.ref': 'mentions',
-    'tree.count': '{p}% of the links left out',
+    'tree.count': '{n} of the {all} links between these boxes drawn',
     'tree.find': 'find',
     'tree.find.placeholder': 'find in this tree',
     'tree.find.at': '{n} of {total}',
@@ -786,7 +787,7 @@ const UI_STRINGS = {
     'help.outdated': 'The code no longer does this.',
     'help.links': 'Lines',
     'help.links_drawn': 'A line is there only when the code shows the link. What is decided while the program runs does not appear.',
-    'help.links_tree': 'A tree draws each box once, so some links are left out. The line at the bottom says how many. Click a box to see its own, dashed; red ones go back up. A thicker line stands for more imports or calls.',
+    'help.links_tree': 'A link in Context is a folder with files that import from another; in Packages, a file that imports another; elsewhere, a call. Each direction counts as one. A tree hangs each box from a single other, so it cannot draw every link. The line at the bottom says how many it draws. Click a box to see its own, dashed; red ones go back up. A thicker line stands for more imports or calls.',
     'help.mouse_tree': 'On the tree',
     'help.mouse_map': 'On the map',
     'detail.folder': 'Folder',
@@ -932,7 +933,8 @@ const UI_STRINGS = {
     'tree.down': 'para baixo',
     'tree.side': 'para o lado',
     'tree.complete': 'esta árvore desenha todas as ligações',
-    'tree.unreached': '{n} caixas não são alcançadas a partir daqui',
+    'tree.unreached': 'outras {n} fora do alcance',
+    'tree.unreached_in': 'outras {n} não chegam aqui',
     'tree.alone': 'nada a mostrar nesta direção',
     'tree.open': 'abrir {n}',
     'tree.close': 'recolher',
@@ -942,7 +944,7 @@ const UI_STRINGS = {
     'tree.has': 'contém',
     'tree.runs': 'executa',
     'tree.ref': 'cita',
-    'tree.count': '{p}% das ligações ficam de fora',
+    'tree.count': 'desenhadas {n} das {all} ligações entre estas caixas',
     'tree.find': 'achar',
     'tree.find.placeholder': 'achar nesta árvore',
     'tree.find.at': '{n} de {total}',
@@ -974,7 +976,7 @@ const UI_STRINGS = {
     'help.outdated': 'O código já não faz isso.',
     'help.links': 'Linhas',
     'help.links_drawn': 'Uma linha só existe quando o código mostra a ligação. O que se decide com o programa rodando não aparece.',
-    'help.links_tree': 'A árvore desenha cada caixa uma vez, então algumas ligações ficam de fora. A linha no rodapé diz quantas. Clique numa caixa para ver as dela, tracejadas; as vermelhas voltam para cima. Linha mais grossa representa mais imports ou chamadas.',
+    'help.links_tree': 'Uma ligação no Contexto é uma pasta com arquivos que importam de outra; em Pacotes, um arquivo que importa outro; nas demais árvores, uma chamada. Cada sentido conta como uma. A árvore pendura cada caixa em uma única outra, então não dá para desenhar todas. A linha no rodapé diz quantas ela desenha. Clique numa caixa para ver as dela, tracejadas; as vermelhas voltam para cima. Linha mais grossa representa mais imports ou chamadas.',
     'help.mouse_tree': 'Na árvore',
     'help.mouse_map': 'No mapa',
     'detail.folder': 'Pasta',
@@ -2265,12 +2267,12 @@ function paintTreebar(src, tree, loose){
   treebar.querySelectorAll('[data-tside]').forEach(b => b.setAttribute('aria-pressed', String((b.dataset.tside === 'side') === treeSide[scene])));
   // what a tree cannot say, next to it: how many links are not on screen
   seatTreebar();
-  const all = tree.ids.length - 1 + loose.length;
-  const p = Math.max(1, Math.round(100 * loose.length / all)), nothing = tree.ids.length === 1 ? t('tree.alone') : !loose.length ? t('tree.complete') : '';
+  const drawn = tree.ids.length - 1;
+  const nothing = tree.ids.length === 1 ? t('tree.alone') : !loose.length ? t('tree.complete') : '';
   // Context and Packages stand for the whole repository: say what this root does not lead to
   const missing = src.groups ? src.total - tree.ids.length : 0;
-  const say = text => text + (missing ? ' · ' + t('tree.unreached', {n: missing}) : '');
-  document.getElementById('hint').textContent = say(nothing || t('tree.count', {p}));
+  const say = text => text + (missing ? ' · ' + t(treeDir === 'in' ? 'tree.unreached_in' : 'tree.unreached', {n: missing}) : '');
+  document.getElementById('hint').textContent = say(nothing || t('tree.count', {n: drawn, all: drawn + loose.length}));
   tfind.hidden = treeQuery === null;
   if (treeQuery !== null){
     const {hits, byId} = treeNow, asked = treeQuery.trim(), closed = hits.filter(id => !byId.has(id)).length;
