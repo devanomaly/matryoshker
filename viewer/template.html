@@ -177,7 +177,7 @@
   .seg button[aria-pressed="true"]{background:var(--accent-soft); color:var(--accent-ink);}
   #layout{position:absolute; top:10px; right:12px; z-index:4; font-family:"IBM Plex Mono",monospace; font-size:.72rem;}
   #treebar{position:absolute; top:0; left:0; right:0; z-index:3; display:flex; flex-wrap:wrap; gap:6px 12px; align-items:center;
-           padding:46px 12px 8px; font-size:.72rem; color:var(--ink-2); background:var(--paper); border-bottom:1px solid var(--line);}
+           padding:0 12px 8px; font-size:.72rem; color:var(--ink-2); background:var(--paper); border-bottom:1px solid var(--line);}
   #treebar label{display:inline-flex; gap:6px; align-items:center;}
   #treebar select{max-width:210px; padding:3px 6px; font:inherit; color:var(--ink); background:var(--panel); border:1px solid var(--line); border-radius:8px;}
   #treebar .plain, #tfind button{padding:4px 11px; background:var(--panel); border:1px solid var(--line); border-radius:8px;}
@@ -1394,11 +1394,6 @@ function render(){
   flowPick = resolveFlowPick(flowPick, {uc: activeUC >= 0, ep: activeEp >= 0, tree: !!treeRoot});
   symPos = new Map(); stubPos = new Map(); callerPos = new Map();
   paintLayout();
-  if (isTree()){ layoutPac(); renderTree(); }   // `pos` tells the panels which files are shown
-  else if (scene === 'pac') renderPac();
-  else if (scene === 'ctx') renderCtx();
-  else if (scene === 'flow') renderFlow();
-  else renderFile();
   document.getElementById('bctx').classList.toggle('on', scene==='ctx');
   document.getElementById('bpac').classList.toggle('on', scene==='pac');
   const bfl = document.getElementById('bflow');
@@ -1418,6 +1413,12 @@ function render(){
   bh.hidden = !(scene === 'ctx' && hiddenCks.size > 0);
   if (!bh.hidden) bh.textContent = t('crumb.hidden', {n: hiddenCks.size});
   eplist.querySelectorAll('.ep').forEach(el=> el.classList.toggle('active', +el.dataset.ep === activeEp));
+  // last: the bar of a tree sits under the crumbs, and the tree is fitted below the bar
+  if (isTree()){ layoutPac(); renderTree(); }   // `pos` tells the panels which files are shown
+  else if (scene === 'pac') renderPac();
+  else if (scene === 'ctx') renderCtx();
+  else if (scene === 'flow') renderFlow();
+  else renderFile();
 }
 function entryReach(){
   // BFS of depth 2 over imports, starting at the file of the active entry point
@@ -2118,6 +2119,7 @@ function paintTreebar(src, tree, loose, left, nodes){
   treebar.querySelectorAll('[data-tdir]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.tdir === treeDir)));
   treebar.querySelectorAll('[data-tside]').forEach(b => b.setAttribute('aria-pressed', String((b.dataset.tside === 'side') === treeSide[scene])));
   // what a tree cannot say, next to it: how many links are not on screen
+  seatTreebar();
   const all = tree.ids.length - 1 + loose.length, n = left.length;
   document.getElementById('tloosewrap').hidden = !loose.length;
   document.getElementById('tloose').checked = treeLoose;
@@ -2142,10 +2144,13 @@ function paintTreebar(src, tree, loose, left, nodes){
     document.getElementById('tfindmap').hidden = !(asked && !hits.length);
   }
 }
+// The bar starts under the crumbs, on however many lines they take.
+function seatTreebar(){ treebar.style.paddingTop = document.getElementById('crumbs').offsetHeight + 18 + 'px'; }
 // The space between the tree bar and the hint. Trees are never blown up past 1.2.
 function fitWhole(){
   let bb;
   try { bb = world.getBBox(); } catch(e){ return null; }
+  seatTreebar();
   const W = svg.clientWidth, top = treebar.offsetHeight, free = Math.max(svg.clientHeight - top - 34, 1);
   if (!bb.width || !W) return null;
   k = Math.min(W / (bb.width + 40), free / (bb.height + 40), 1.2);
