@@ -125,6 +125,9 @@ SMALL = """((files, calls, root, depth = 6) => {
   return walk(buildCallTree(index, entryStarts(index, root), depth, 8)); })(%s)"""
 
 
+PICKED = SMALL.replace('entryStarts(index, root)', 'root')
+
+
 def tree(run, files, calls, root):
     return run(SMALL % ', '.join(json.dumps(x) for x in (files, calls, root)))
 
@@ -266,16 +269,18 @@ def test_another_object_keeps_its_own_class(run):
         ['base', ['Base.helper'], [['sub', ['Sub.go'], [['tools', ['good']]]], ['tools', ['bad']]]]]]
 
 
-def test_a_class_that_no_edge_is_for_draws_what_it_drew_before(run):
-    """A mixin has no `go`: its own tree shows none for `self.go()`, and all for `super().go()`."""
+def test_a_mixin_has_no_answer_of_its_own_and_says_what_it_may_be(run):
+    """No `go` for `self.go()`. For `super().go()`, all of them when the method was only picked,
+    and none for an entry point, whose object is known: there the call leaves the map."""
     files = [['mixin', [['Mixin', ['list']]], []], ['one', [['One', ['go']]], []],
              ['two', [['Two', ['go']]], []]]
     for through, below in ((True, None), ('super', [['one', ['One.go']], ['two', ['Two.go']]])):
         calls = {'0': {'n': [], 'x': [
             ['Mixin.list', 1, 'One.go', 3, {'self': through, 'on': ['One']}],
             ['Mixin.list', 2, 'Two.go', 3, {'self': through, 'on': ['Two']}]]}}
-        assert tree(run, files, calls, {'i': 0, 'symbol': 'Mixin.list'}) == [
+        assert run(PICKED % ', '.join(json.dumps(x) for x in (files, calls, {'i': 0, 'starts': ['Mixin.list']}))) == [
             'mixin', ['Mixin.list']] + ([below] if below else [])
+        assert tree(run, files, calls, {'i': 0, 'symbol': 'Mixin.list'}) == ['mixin', ['Mixin.list']]
         # a class that uses the mixin has its answer either way
         assert tree(run, files, calls, {'i': 2, 'symbol': 'Two.list', 'via': 'Mixin.list',
                                         'runs': [[0, 'Mixin.list'], [2, 'Two.go']]}) == [

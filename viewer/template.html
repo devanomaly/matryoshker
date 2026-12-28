@@ -351,14 +351,13 @@ function relations(index, i, sym){
 const classOf = (index, i, sym) => sym.includes('.') ? sym.split('.')[0] : index.classes[i].has(sym) ? sym : null;
 // A call made on the object the caller itself runs on (`self`) leads to a different method
 // depending on the class of that object, and its edges say for which classes (`on`). The
-// ones for `cls` are what runs. The alternatives of a `super()` are all kept when none of
-// them is for `cls`, or when `cls` is only a guess (`known` false). `edges` are
+// ones for `cls` are what runs. The alternatives of a `super()` are all kept when `cls`
+// is only a guess (`known` false) and none of them is for it: when it is known, that call
+// leaves the map. `edges` are
 // [caller, file, symbol, line, extra], the ones inside the file and the ones that leave it
 // together: one call can have a target on each side.
 function onReceiver(edges, cls, known = true){
-  const own = e => e[4].self && e[4].on, site = e => e[0] + ':' + e[3] + ':' + e[2].split('.').pop();
-  const settled = new Set(edges.filter(e => own(e) && known && e[4].on.includes(cls)).map(site));
-  return edges.filter(e => !own(e) || e[4].on.includes(cls) || (e[4].self === 'super' && !settled.has(site(e))));
+  return edges.filter(e => !(e[4].self && e[4].on) || e[4].on.includes(cls) || (e[4].self === 'super' && !known));
 }
 // What runs in a file from some of its symbols when they run on an object of class `cls`,
 // following the calls inside it, and the edges that leave it, each with the class its
@@ -368,9 +367,10 @@ function onReceiver(edges, cls, known = true){
 // of an edge without `self`), else from the one that declares the method. A mention (`ref`)
 // is no call: it is kept apart and nothing is followed through it. `starts` null means the
 // whole file: nothing says what the objects are, so each method is read on its own class;
-// `body` adds what a class says outside its methods.
+// `body` adds what a class says outside its methods. `guess` says that nobody named `cls`: a
+// method was picked, and a mixin runs on objects of other classes.
 const CONSTRUCTORS = ['__new__', '__init__', '__post_init__', 'constructor'];
-function reach(index, i, starts, body, isRoot, cls){
+function reach(index, i, starts, body, isRoot, cls, guess){
   const all = index.out[i].n.map(e => [e[0], i, e[1], e[2], e[3]]).concat(index.out[i].x);
   const states = new Map(), queue = [], calls = [], refs = [], sent = new Set();
   const open = (sym, on, root) => {
@@ -378,7 +378,7 @@ function reach(index, i, starts, body, isRoot, cls){
     if (!states.has(sym + '@' + on)){ states.set(sym + '@' + on, [sym, on]); queue.push({sym, on, root}); }
   };
   const step = (edges, on, inside) => {
-    for (const e of onReceiver(edges, on, inside)){
+    for (const e of onReceiver(edges, on, inside && !(guess && on === cls))){
       const there = classOf(index, e[1], e[2]);
       for (const to of e[4].self ? [on] : e[4].on && e[4].on.length ? e[4].on : [there]){
         const key = e[0] + '>' + e[1] + ':' + e[2] + '@' + to;
@@ -425,7 +425,7 @@ function buildCallTree(index, root, depth, maxKids){
       const classes = new Map(isTop && node.body ? [[root.cls, []]] : []);
       for (const [sym, cls] of node.on) (classes.get(cls) || classes.set(cls, []).get(cls)).push(sym);
       const found = isTop && !root.starts ? [reach(index, node.fi, null, node.body, true, root.cls)]
-        : [...classes].map(([cls, syms]) => reach(index, node.fi, syms, isTop && cls === root.cls ? node.body : undefined, isTop, cls));
+        : [...classes].map(([cls, syms]) => reach(index, node.fi, syms, isTop && cls === root.cls ? node.body : undefined, isTop, cls, isTop && !root.cls));
       for (const one of found) for (const [sym, cls] of one.states || []) opened.add(key(node.fi, sym, cls));
       if (isTop) for (const [fi, sym] of root.more || []) add(targets, fi, sym, known(fi, sym, root.cls));
       for (const one of found) for (const e of one.calls) add(targets, e[1], e[2], e[5]);
