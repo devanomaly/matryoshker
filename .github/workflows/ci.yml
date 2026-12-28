@@ -40,7 +40,7 @@ jobs:
         run: npm ci --ignore-scripts
 
       - name: Install test dependencies
-        run: pip install pytest
+        run: pip install -r requirements-test.txt
 
       - name: Run the test suite
         run: python -m pytest -q tests

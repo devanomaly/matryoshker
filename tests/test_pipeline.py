@@ -85,6 +85,33 @@ def test_find_file_unique_basename_match():
     assert find_file('x.py') == (3, None)
 
 
+def test_find_file_a_path_with_a_folder_means_that_folder():
+    find_file = usecases.make_file_finder({'other/views.py': 0, 'src/old/keep.py': 1},
+                                          hop_path_prefixes=['src'])
+    assert find_file('old/keep.py') == (1, None)
+    index, reason = find_file('old/views.py')
+    assert index is None
+    assert reason == 'file not found in the extraction; other/views.py has the same name'
+
+
+@pytest.mark.parametrize('text, in_parentheses, cited', [
+    ('a.py:run — calls b.py:go', False, 'a.py'),
+    ('a.py — see (b.py:go)', False, 'a.py'),
+    ('POST /v1/books.json (views.py:X)', True, 'views.py'),
+    ('GET report.csv (views.py:X)', True, 'views.py'),
+    ('a.py:run (b.py:go)', True, 'a.py'),
+    ('https://example.com/x.py a.py:run', True, 'a.py'),
+])
+def test_the_text_alone_says_which_path_is_the_citation(text, in_parentheses, cited):
+    match, reason = usecases.find_citation(text, in_parentheses)
+    assert (match.group(1), reason) == (cited, None)
+
+
+def test_a_path_from_the_root_of_the_disk_is_refused_with_the_reason():
+    assert usecases.find_citation('/src/a.py:run') == (
+        None, 'a path is written from the repository root, without a leading "/"')
+
+
 def test_find_file_ambiguous_basename_is_dropped_with_reason():
     find_file = usecases.make_file_finder({'a/x.py': 0, 'b/x.py': 1})
     index, reason = find_file('x.py')
@@ -308,7 +335,7 @@ def test_django_drf_router_register(tmp_path):
 
     entries = django_drf.parse([str(urls)], class_file, {})
     assert entries == [{'label': '/books', 'kind': 'http', 'path': 'src/api/views.py',
-                        'symbol': 'BookViewSet'}]
+                        'symbol': 'BookViewSet', 'routes': [[0, '/books', []]]}]
 
 
 def test_django_drf_path_as_view(tmp_path):
@@ -318,7 +345,7 @@ def test_django_drf_path_as_view(tmp_path):
 
     entries = django_drf.parse([str(urls)], class_file, {})
     assert entries == [{'label': '/health/', 'kind': 'http', 'path': 'src/api/health.py',
-                        'symbol': 'HealthView'}]
+                        'symbol': 'HealthView', 'routes': [[0, '/health/', []]]}]
 
 
 def test_django_drf_route_prefix_prepended(tmp_path):

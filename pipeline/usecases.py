@@ -152,9 +152,11 @@ def load_usecases(path, label='--ucs', report_status=True):
 def make_file_finder(path_index, hop_path_prefixes=()):
     """Resolve a cited path against the index of extracted files.
 
-    Tries the path as written, then each configured prefix, and finally a basename
-    match — accepted only when it is unambiguous. Returns (index, None) on success
-    or (None, reason) when the citation has to be dropped (data-contract 5.3).
+    Tries the path as written, then behind each configured prefix. Only a citation that is
+    a bare file name is also looked for in any folder, and accepted when a single file has
+    that name: a path that names a folder means that folder, and a file of the same name
+    somewhere else is not it. Returns (index, None) on success or (None, reason) when the
+    citation has to be dropped (data-contract 5.3).
     """
     prefixes = [p if p.endswith('/') else p + '/' for p in hop_path_prefixes]
 
@@ -166,9 +168,12 @@ def make_file_finder(path_index, hop_path_prefixes=()):
             if candidate in path_index:
                 return path_index[candidate], None
         basename = path.split('/')[-1]
-        hits = [i for p, i in path_index.items() if p == basename or p.endswith('/' + basename)]
+        hits = [p for p in path_index if p == basename or p.endswith('/' + basename)]
+        if '/' in path:
+            hint = f'; {hits[0]} has the same name' if len(hits) == 1 else ''
+            return None, f'file not found in the extraction{hint}'
         if len(hits) == 1:
-            return hits[0], None
+            return path_index[hits[0]], None
         if len(hits) > 1:
             return None, f'ambiguous file name ({len(hits)} files end with /{basename})'
         return None, 'file not found in the extraction'
@@ -176,24 +181,27 @@ def make_file_finder(path_index, hop_path_prefixes=()):
     return find_file
 
 
-def _resolve_citation(text, find_file):
-    """First citation candidate of `text` whose file resolves.
+def find_citation(text, in_parentheses=False):
+    """(match, None) for the fragment of `text` that is the citation, or (None, reason).
 
-    Returns (match, index, None) on success, or (None, None, reason) when no
-    candidate resolves — the reason is the one of the first candidate.
+    The text alone decides, never which files exist: otherwise deleting the cited file
+    would promote whatever file the explanation mentions next. It is the first path that
+    does not start with '/', so an address in a label is skipped. In an entry point, a
+    parenthesis with a symbol beats a file name that has none and belongs to the label:
+    'GET report.csv (views.py:Export)'.
     """
     candidates = list(CITATION.finditer(text))
     if not candidates:
-        return None, None, 'no file citation'
-    first_reason = None
-    for match in candidates:
-        path = norm_path(match.group(1))
-        index, reason = find_file(path)
-        if index is not None:
-            return match, index, None
-        if first_reason is None:
-            first_reason = reason
-    return None, None, first_reason
+        return None, 'no file citation'
+    candidates = [m for m in candidates if not m.group(1).startswith('/')]
+    if not candidates:
+        return None, 'a path is written from the repository root, without a leading "/"'
+    first = candidates[0]
+    if in_parentheses and not first.group(2):
+        for match in candidates[1:]:
+            if match.group(2) and text[:match.start()].rstrip().endswith('('):
+                return match, None
+    return first, None
 
 
 def role_kind(role):
@@ -214,8 +222,9 @@ def parse_hop(raw, find_file):
     exactly the dict this function returned before fan-out existed.
     """
     text = norm_path(raw)
-    match, index, reason = _resolve_citation(text, find_file)
-    if match is None:
+    match, reason = find_citation(text)
+    index, reason = find_file(norm_path(match.group(1))) if match else (None, reason)
+    if index is None:
         return None, reason
     role = TAIL_TRIM.sub('', text[match.end():], count=1).strip()[:ROLE_MAX_LEN]
     hop = {'i': index, 's': (match.group(2) or '').rstrip('()'), 'r': role}
@@ -239,8 +248,9 @@ def parse_entry_point(raw, find_file, default_label=''):
         kind = prefix.group(1).lower()
         text = text[prefix.end():]
 
-    match, index, reason = _resolve_citation(text, find_file)
-    if match is None:
+    match, reason = find_citation(text, in_parentheses=True)
+    index, reason = find_file(norm_path(match.group(1))) if match else (None, reason)
+    if index is None:
         return None, reason
     head = LEAD_TRIM.sub('', text[:match.start()]).strip()
     tail = TAIL_TRIM.sub('', text[match.end():], count=1).strip()[:ROLE_MAX_LEN]

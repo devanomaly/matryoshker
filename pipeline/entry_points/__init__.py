@@ -10,8 +10,9 @@ A parser module exposes `parse(files, class_file, options) -> list[dict]`, where
 dict is {'label', 'kind', 'path', 'symbol'} and `path` is a file of the extraction, so
 the caller can always turn it into a file index. A parser never sees or invents file
 indices. It may add `route` (when the label is more than the route), `via` (the class
-that really declares the symbol, when it is inherited), `via_path` (its file) and `runs`
-(the (path, symbol) pairs an inherited symbol leads to in the project).
+that really declares the symbol, when it is inherited), `via_path` (its file), `runs`
+(the (path, symbol) pairs an inherited symbol leads to in the project) and `routes`, a list
+of [place in the framework's order, address, verbs].
 
 Reference: docs/data-contract.md, section 6.
 """
@@ -139,6 +140,8 @@ def merge_entry_points(parsed, declared, fallback):
             for extra in ('via', 'vi', 'runs'):
                 if entry.get(extra) is not None:
                     target.setdefault(extra, entry[extra])
+            if entry.get('routes'):
+                target['routes'] = target.get('routes', []) + entry['routes']
             mount = (entry.get('route') or entry['label']) if source == 'parsers' else None
             if mount and mount != target['route'] and mount not in target.get('also', ()):
                 # The same view mounted twice is one place in the code and two addresses.

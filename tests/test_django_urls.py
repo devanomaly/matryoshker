@@ -94,6 +94,22 @@ def test_every_route_django_serves_is_found_and_no_other(parsed):
     assert found - DJANGO == set(), 'routes the parser made up'
 
 
+HOMES = {'ArchiveViewSet': 'shop/views.py'}
+
+
+def test_every_entry_is_in_the_file_that_has_it_and_only_once(parsed):
+    entries, index = parsed
+    for entry in entries:
+        name = entry['symbol'].split('.')[0]
+        module = index.modules[entry['path']]
+        assert name in module.classes or name in module.functions, entry
+    served = [(e['path'], e['symbol'], route.rstrip('/'), verb)
+              for e in entries for _, route, verbs in e['routes'] for verb in verbs or ['']]
+    assert len(served) == len(set(served))
+    places = [at for e in entries for at, _, _ in e['routes']]
+    assert places == sorted(places) and len(places) == len(set(places))
+
+
 def test_no_files_means_the_whole_url_configuration(parsed):
     assert table(parse(FIXTURE, [])[0]) == table(parsed[0])
 

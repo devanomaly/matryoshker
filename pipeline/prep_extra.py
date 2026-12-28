@@ -118,6 +118,7 @@ def run_parsers(config, repo_root, class_file, path_index, index=None):
         options = {k: v for k, v in entry.items() if k not in ('name', 'files')}
         extras = {'index': index, 'repo_root': repo_root} if index is not None and \
             getattr(module, 'USES_INDEX', False) else {}
+        start = max((r[0] for e in entry_points for r in e.get('routes', ())), default=-1) + 1
         for parsed in module.parse(files, class_file, options, **extras):
             file_index = path_index.get(parsed['path'])
             if file_index is None:      # a parser only returns paths taken from class_file
@@ -138,6 +139,9 @@ def run_parsers(config, repo_root, class_file, path_index, index=None):
             runs = [[path_index[p], s] for p, s in parsed.get('runs', ()) if p in path_index]
             if runs:
                 entry['runs'] = runs
+            if parsed.get('routes'):
+                # Each parser counts from zero; the ones listed first in the config go first.
+                entry['routes'] = [[start + at, *rest] for at, *rest in parsed['routes']]
             entry_points.append(entry)
     return entry_points
 
@@ -183,6 +187,23 @@ def indexed_calls(index, path, path_index):
         elif target in path_index:
             cross.append([caller, path_index[target], symbol, line] + tail)
     return internal, cross
+
+
+def report_gaps(index):
+    """Say where the Python index withheld an edge because it could not tell the target.
+
+    The map has no edge there rather than a guess, so without this the reader of the map
+    could take the absence for an answer.
+    """
+    if index.ambiguous:
+        spots = [f'{path}:{line} {name} ({" or ".join(sorted(targets))})'
+                 for (path, line, name), targets in sorted(index.ambiguous.items())]
+        rest = f', +{len(spots) - 5}' if len(spots) > 5 else ''
+        warn(f'calls: {len(spots)} names may mean several declarations, so they have no edge: '
+             f'{", ".join(spots[:5])}{rest}')
+    if index.interrupted:
+        warn(f'calls: {index.interrupted} names go through too many modules to follow, '
+             'so they have no edge')
 
 
 def build_calls(results, symbols, imported, path_index, index=None):
@@ -294,6 +315,9 @@ def main():
                 for p in results}
     calls, total_internal, total_cross = build_calls(results, symbols, imported, path_index,
                                                      index)
+
+    if index is not None:
+        report_gaps(index)
 
     extra = {'nfiles': len(results), 'entry_points': entry_points, 'calls': calls}
     nbytes = write_text(args.out, json.dumps(extra, ensure_ascii=False, separators=(',', ':')))

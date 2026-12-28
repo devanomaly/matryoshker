@@ -31,9 +31,11 @@ MODULE_CALLER = '<module>'
 
 FUNCTIONS = (ast.FunctionDef, ast.AsyncFunctionDef)
 
-# A bound on every walk that follows names from file to file, so that a cycle of
-# re-exports or of assignments ends instead of recursing.
-MAX_DEPTH = 24
+# How many names one answer may be followed through (`a` imported from b, where it is
+# imported from c, ...). Cycles end by themselves, since a name being resolved is never
+# entered again; this only keeps an absurdly long chain inside the interpreter's recursion
+# limit, and `PyIndex.interrupted` counts the times it was reached.
+MAX_CHAIN = 60
 
 
 class Entity:
@@ -111,6 +113,14 @@ class Module:
         for node in ast.walk(tree):
             if isinstance(node, (ast.Import, ast.ImportFrom)):
                 self.import_nodes.append(node)
+        self.flow = Flow(tree)
+
+    def exports(self, name):
+        """Whether `from module import *` brings `name`, going by `__all__` if it is literal."""
+        listed = self.values.get('__all__', [])
+        if len(listed) == 1 and isinstance(listed[0], (ast.List, ast.Tuple)):
+            return any(isinstance(e, ast.Constant) and e.value == name for e in listed[0].elts)
+        return not name.startswith('_')
 
 
 def flat_body(body):
@@ -166,6 +176,406 @@ def bind_import(node, names, stars):
             names[alias.asname or alias.name] = (base, alias.name)
 
 
+class Binding:
+    """One place that gives a name its value.
+
+    `kind` is 'import' (value: module text and name), 'declared' (a class or function of the
+    module), 'value' (an expression), 'self' (the first parameter of a method), 'star' (an
+    `import *`, which may or may not bind the name; `before` is what held until then) or
+    'opaque' (a parameter, a loop variable: bound to something the source does not say).
+    `annotations` is the {name: annotation} of the scope the name belongs to.
+    """
+
+    __slots__ = ('kind', 'value', 'before', 'annotations', 'order')
+
+    def __init__(self, kind, value=None, before=(), annotations=None):
+        self.kind, self.value, self.before = kind, value, before
+        self.annotations = {} if annotations is None else annotations
+        self.order = 0
+
+
+OPAQUE = Binding('opaque')
+NOWHERE = frozenset()
+UNKNOWN_NAME = frozenset([OPAQUE])
+
+
+class Block:
+    """A scope being read: the module, a class body or a function."""
+
+    def __init__(self, kind, parent=None, owner=None, names=(), closure=None, shadow=NOWHERE):
+        self.kind, self.parent, self.owner = kind, parent, owner
+        self.names = set(names)             # what a function binds, wherever it does
+        self.closure = closure              # what the enclosing scopes held at the `def`
+        self.shadow = shadow                # targets of the comprehensions around it
+        self.annotations, self.bound, self.deferred, self.loops = {}, {}, {}, []
+
+
+class Flow:
+    """Which bindings can reach each place a name is read, in evaluation order.
+
+    `reads` maps the id of a name node to the set of its possible bindings. One binding is
+    an answer; several are one only when they all mean the same thing. `if`, `try`, `match`
+    and loops keep every branch that can still be running at the end of it. The body of a
+    function reads its module as it is once the module has run.
+    """
+
+    def __init__(self, tree):
+        self.reads, self.owners, self._made = {}, {}, {}
+        # names some function binds in a scope that is not its own: whatever they held may
+        # have been replaced by the time they are read
+        self._global, self._nonlocal = rebound_names(tree)
+        module = Block('module')
+        end = self._body(tree.body, module, {})
+        self.final = end if end is not None else {
+            name: frozenset(found) for name, found in module.bound.items()}
+        for name in self._global:
+            self.final[name] = self.final.get(name, NOWHERE) | UNKNOWN_NAME
+        self._finish(module)
+
+    def at_end(self, name):
+        """The bindings a module-level name has once the module has run."""
+        return self.final.get(name, self.final.get('*', NOWHERE))
+
+    # ------------------------------------------------------------ scopes
+
+    def _defer(self, node, block, env, owner=None):
+        """Read a function body later, once the scope around it is complete."""
+        if id(node) in block.deferred:
+            kept = block.deferred[id(node)]
+            block.deferred[id(node)] = kept[:2] + (merge([kept[2], env]),) + kept[3:]
+        else:
+            block.deferred[id(node)] = (node, owner, dict(env), len(self._made), block.shadow)
+
+    def _finish(self, block):
+        for node, owner, env, order, shadow in list(block.deferred.values()):
+            closure = {}
+            if block.kind != 'module':
+                closure = dict(env)
+                for name, found in block.bound.items():
+                    later = frozenset(b for b in found if b.order > order)
+                    if later:
+                        closure[name] = closure.get(name, NOWHERE) | later
+            self._function(node, block, owner, closure, shadow)
+
+    def _function(self, node, parent, owner, closure, shadow):
+        args = node.args
+        every = args.posonlyargs + args.args + args.kwonlyargs + \
+            [a for a in (args.vararg, args.kwarg) if a]
+        body = [node.body] if isinstance(node, ast.Lambda) else node.body
+        names = {a.arg for a in every}
+        outer = set()
+        if not isinstance(node, ast.Lambda):
+            for child in own_nodes(node):
+                names |= bound_names(child)
+                if isinstance(child, (ast.Global, ast.Nonlocal)):
+                    outer |= set(child.names)
+        block = Block('function', parent, owner or parent.owner, names - outer, closure,
+                      shadow - names)
+        env = {}
+        for arg in every:
+            if arg.annotation is not None:
+                block.annotations[arg.arg] = arg.annotation
+            env[arg.arg] = self._bind(arg, arg.arg, block, 'opaque')
+        first = (args.posonlyargs + args.args)[:1]
+        if owner and first and not decorated(node, 'staticmethod'):
+            kind = 'class' if decorated(node, 'classmethod') or node.name in (
+                '__new__', '__init_subclass__', '__class_getitem__') else 'instance'
+            env[first[0].arg] = frozenset([Binding('self', (kind, owner))])
+        if isinstance(node, ast.Lambda):
+            self._expression(body[0], block, env)
+        else:
+            self._body(body, block, env)
+        self._finish(block)
+
+    # ------------------------------------------------------------ names
+
+    def _bind(self, node, name, block, kind, value=None, before=()):
+        key = (id(node), name, kind, before)
+        if key not in self._made:
+            made = Binding(kind, value, before, block.annotations)
+            self._made[key] = frozenset([made])
+            made.order = len(self._made)
+            block.bound.setdefault(name, set()).add(made)
+        return self._made[key]
+
+    def _held(self, name, block, env):
+        """The bindings a name has here, looking outwards the way Python does."""
+        if name in block.shadow:
+            return UNKNOWN_NAME
+        if block.kind == 'function' and name in block.names:
+            held = env.get(name) or UNKNOWN_NAME
+            return held | UNKNOWN_NAME if name in self._nonlocal else held
+        if block.kind == 'class' and name in env:
+            return env[name]
+        if block.kind == 'module':
+            held = env.get(name, env.get('*', NOWHERE))
+            return held | UNKNOWN_NAME if name in self._global else held
+        return self._outside(name, block)
+
+    def _outside(self, name, block):
+        """A name a function or a class body does not bind itself."""
+        parent = block.parent
+        if block.kind == 'class':               # runs in place: the scope around it, now
+            return self._held(name, parent, block.closure)
+        if parent.kind == 'module':
+            return self.at_end(name)
+        if name in parent.shadow:
+            return UNKNOWN_NAME
+        if name in parent.names:
+            held = block.closure.get(name) or UNKNOWN_NAME
+            return held | UNKNOWN_NAME if name in self._nonlocal else held
+        return self._outside(name, parent)
+
+    # ------------------------------------------------------------ expressions
+
+    def _expression(self, node, block, env):
+        if node is None:
+            return
+        if isinstance(node, ast.Name):
+            held = self._held(node.id, block, env)
+            self.reads[id(node)] = self.reads.get(id(node), NOWHERE) | held
+        elif isinstance(node, ast.NamedExpr):
+            self._expression(node.value, block, env)
+            env[node.target.id] = self._bind(node, node.target.id, block, 'value', node.value)
+        elif isinstance(node, ast.Lambda):
+            for default in node.args.defaults + [d for d in node.args.kw_defaults if d]:
+                self._expression(default, block, env)
+            self._defer(node, block, env)
+        elif isinstance(node, (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)):
+            outer = block.shadow
+            for generator in node.generators:
+                self._expression(generator.iter, block, env)
+                block.shadow = block.shadow | stored_names(generator.target)
+                for test in generator.ifs:
+                    self._expression(test, block, env)
+            for part in ([node.key, node.value] if isinstance(node, ast.DictComp)
+                         else [node.elt]):
+                self._expression(part, block, env)
+            block.shadow = outer
+        else:
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) \
+                    and node.func.id == 'super' and block.owner:
+                self.owners[id(node)] = block.owner
+            for child in ast.iter_child_nodes(node):
+                self._expression(child, block, env)
+
+    def _target(self, stmt, target, value, block, env):
+        """Bind what one assignment target names; `value` is None when it is not known."""
+        if isinstance(target, ast.Name):
+            env[target.id] = self._bind(stmt, target.id, block,
+                                        'opaque' if value is None else 'value', value)
+        elif isinstance(target, (ast.Tuple, ast.List)):
+            pairs = value.elts if isinstance(value, (ast.Tuple, ast.List)) \
+                and len(value.elts) == len(target.elts) and not any(
+                    isinstance(e, ast.Starred) for e in value.elts + target.elts) \
+                else [None] * len(target.elts)
+            for part, held in zip(target.elts, pairs):
+                self._target(stmt, part, held, block, env)
+        elif isinstance(target, ast.Starred):
+            self._target(stmt, target.value, None, block, env)
+        else:
+            self._expression(target, block, env)
+
+    # ------------------------------------------------------------ statements
+
+    def _body(self, body, block, env):
+        """Read statements in order. The names they leave, or None when they never end."""
+        for stmt in body:
+            after = self._statement(stmt, block, {} if env is None else env)
+            env = None if env is None else after
+        return env
+
+    def _statement(self, stmt, block, env):
+        if isinstance(stmt, FUNCTIONS):
+            for part in stmt.decorator_list + stmt.args.defaults + \
+                    [d for d in stmt.args.kw_defaults if d]:
+                self._expression(part, block, env)
+            self._defer(stmt, block, env, block.owner if block.kind == 'class' else None)
+            kind = 'declared' if block.kind == 'module' else 'opaque'
+            env[stmt.name] = self._bind(stmt, stmt.name, block, kind, 'function')
+        elif isinstance(stmt, ast.ClassDef):
+            for part in stmt.decorator_list + stmt.bases + [k.value for k in stmt.keywords]:
+                self._expression(part, block, env)
+            owner = stmt.name if block.kind == 'module' else None
+            inner = Block('class', block, owner, closure=env, shadow=block.shadow)
+            self._body(stmt.body, inner, {})
+            for key, (node, own, held, order, shadow) in inner.deferred.items():
+                # a method sees the scopes around the class, not the class body
+                block.deferred[key] = (node, own, dict(env), order, shadow)
+            kind = 'declared' if block.kind == 'module' else 'opaque'
+            env[stmt.name] = self._bind(stmt, stmt.name, block, kind, 'class')
+        elif isinstance(stmt, (ast.Import, ast.ImportFrom)):
+            names, stars = {}, []
+            bind_import(stmt, names, stars)
+            for name, source in names.items():
+                env[name] = self._bind(stmt, name, block, 'import', source)
+            for text in stars:
+                for name in list(env) + ['*']:
+                    env[name] = self._bind(stmt, name, block, 'star', text,
+                                           env.get(name, NOWHERE))
+        elif isinstance(stmt, ast.Assign):
+            self._expression(stmt.value, block, env)
+            for target in stmt.targets:
+                self._target(stmt, target, stmt.value, block, env)
+        elif isinstance(stmt, ast.AnnAssign):
+            self._expression(stmt.value, block, env)
+            if isinstance(stmt.target, ast.Name):
+                block.annotations[stmt.target.id] = stmt.annotation
+            if stmt.value is not None or not isinstance(stmt.target, ast.Name):
+                self._target(stmt, stmt.target, stmt.value, block, env)
+        elif isinstance(stmt, ast.AugAssign):
+            self._expression(stmt.value, block, env)
+            self._target(stmt, stmt.target, None, block, env)
+        elif isinstance(stmt, ast.Delete):
+            for target in stmt.targets:
+                self._target(stmt, target, None, block, env)
+        elif isinstance(stmt, ast.If):
+            self._expression(stmt.test, block, env)
+            return merge([self._body(stmt.body, block, dict(env)),
+                          self._body(stmt.orelse, block, dict(env))])
+        elif isinstance(stmt, (ast.For, ast.AsyncFor, ast.While)):
+            return self._loop(stmt, block, env)
+        elif isinstance(stmt, (ast.With, ast.AsyncWith)):
+            for item in stmt.items:
+                self._expression(item.context_expr, block, env)
+                if item.optional_vars is not None:
+                    self._target(stmt, item.optional_vars, None, block, env)
+            return self._body(stmt.body, block, env)
+        elif isinstance(stmt, ast.Try) or type(stmt).__name__ == 'TryStar':
+            return self._try(stmt, block, env)
+        elif isinstance(stmt, ast.Match):
+            self._expression(stmt.subject, block, env)
+            ends = [env]
+            for case in stmt.cases:
+                here = dict(env)
+                for name in captured_names(case.pattern):
+                    here[name] = self._bind(case.pattern, name, block, 'opaque')
+                self._expression(case.guard, block, here)
+                ends.append(self._body(case.body, block, here))
+            return merge(ends)
+        elif isinstance(stmt, (ast.Break, ast.Continue)):
+            if block.loops:
+                block.loops[-1][isinstance(stmt, ast.Continue)].append(env)
+            return None
+        else:
+            for child in ast.iter_child_nodes(stmt):
+                self._expression(child, block, env)
+            if isinstance(stmt, (ast.Return, ast.Raise)):
+                return None
+        return env
+
+    def _loop(self, stmt, block, env):
+        """A loop body is read twice, so that what it binds reaches its own start."""
+        self._expression(getattr(stmt, 'iter', None), block, env)
+        start, left = env, []
+        for _ in range(2):
+            block.loops.append(([], []))
+            here = dict(start)
+            if isinstance(stmt, ast.While):
+                self._expression(stmt.test, block, here)
+            else:
+                self._target(stmt, stmt.target, None, block, here)
+            end = self._body(stmt.body, block, here)
+            broken, again = block.loops.pop()
+            left += broken
+            start = merge([start, end] + again)
+        return merge([self._body(stmt.orelse, block, dict(start))] + left)
+
+    def _try(self, stmt, block, env):
+        seen = {name: set(found) for name, found in block.bound.items()}
+        ends = [self._body(stmt.body, block, dict(env))]
+        # an exception may come from anywhere in the body: all it bound may be there
+        raised = dict(env)
+        for name, found in block.bound.items():
+            new = found - seen.get(name, set())
+            if new:
+                raised[name] = raised.get(name, NOWHERE) | frozenset(new)
+        if ends[0] is not None and stmt.orelse:
+            ends = [self._body(stmt.orelse, block, ends[0])]
+        for handler in stmt.handlers:
+            here = dict(raised)
+            self._expression(handler.type, block, here)
+            if handler.name:
+                here[handler.name] = self._bind(handler, handler.name, block, 'opaque')
+            ends.append(self._body(handler.body, block, here))
+        end = merge(ends)
+        if not stmt.finalbody:
+            return end
+        after = self._body(stmt.finalbody, block, dict(raised) if end is None else end)
+        return None if end is None else after
+
+
+def rebound_names(tree):
+    """({names bound through `global`}, {names bound through `nonlocal`}) of a module."""
+    found = {ast.Global: set(), ast.Nonlocal: set()}
+    for function in ast.walk(tree):
+        if isinstance(function, FUNCTIONS):
+            own = list(own_nodes(function))
+            bound = set().union(*(bound_names(node) for node in own))
+            for node in own:
+                if isinstance(node, (ast.Global, ast.Nonlocal)):
+                    found[type(node)] |= bound & set(node.names)
+    return found[ast.Global], found[ast.Nonlocal]
+
+
+def merge(envs):
+    """The names after several branches: all that each may hold. None: no branch ends."""
+    envs = [env for env in envs if env is not None]
+    if len(envs) < 2:
+        return envs[0] if envs else None
+    return {name: frozenset().union(*(env.get(name, env.get('*', NOWHERE)) for env in envs))
+            for name in set().union(*envs)}
+
+
+def stored_names(node):
+    return frozenset(n.id for n in ast.walk(node)
+                     if isinstance(n, ast.Name) and isinstance(n.ctx, (ast.Store, ast.Del)))
+
+
+def captured_names(pattern):
+    """The names a `case` pattern binds."""
+    return [name for node in ast.walk(pattern)
+            for name in (getattr(node, 'name', None), getattr(node, 'rest', None))
+            if isinstance(name, str)]
+
+
+def bound_names(node):
+    """The names one node of a function body binds, itself only."""
+    if isinstance(node, (ast.Import, ast.ImportFrom)):
+        names = {}
+        bind_import(node, names, [])
+        return set(names)
+    if isinstance(node, FUNCTIONS + (ast.ClassDef,)) or (
+            isinstance(node, ast.ExceptHandler) and node.name):
+        return {node.name}
+    if isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del)):
+        return {node.id}
+    if isinstance(node, ast.Match):
+        return {name for case in node.cases for name in captured_names(case.pattern)}
+    return set()
+
+
+def own_nodes(function):
+    """Every node of a function body, without entering what has a scope of its own.
+
+    The target of a comprehension belongs to the comprehension, so it is left out too.
+    """
+    stack = list(reversed(function.body))
+    while stack:
+        node = stack.pop()
+        yield node
+        if isinstance(node, ast.comprehension):
+            stack.extend(reversed(node.ifs + [node.iter]))
+        elif not isinstance(node, FUNCTIONS + (ast.ClassDef, ast.Lambda)):
+            stack.extend(reversed(list(ast.iter_child_nodes(node))))
+
+
+def decorated(node, *names):
+    """Whether a function carries one of these decorators, bare or as an attribute."""
+    return any(getattr(d, 'id', getattr(d, 'attr', '')) in names
+               for d in getattr(node, 'decorator_list', ()))
+
+
 class PyIndex:
     """The parsed Python modules of one extraction."""
 
@@ -189,15 +599,18 @@ class PyIndex:
         if self.missing and not quiet:
             warn(f'warning: {len(self.missing)} extracted Python files are not in --repo '
                  f'(first: {self.missing[0]}); their calls come from the extractor alone')
-        self._packages = {p.rsplit('/', 1)[0] if '/' in p else ''
-                          for p in self.paths if p.split('/')[-1] == '__init__.py'}
+        self._packages = {p.rsplit('/', 1)[0] for p in self.paths if p.endswith('/__init__.py')}
         self._roots = self._source_roots()
         self._dirs = set()
         for path in self.paths:
             parts = path.split('/')[:-1]
             for n in range(1, len(parts) + 1):
                 self._dirs.add('/'.join(parts[:n]))
-        self._mro, self._scopes, self._held_cache = {}, {}, {}
+        self._mro, self._children = {}, None
+        self._settled, self._busy, self._cut = {}, set(), 0
+        # where an answer was withheld: names with several possible meanings, as
+        # {(file, line, name): [the declarations it may be]}, and chains too long to follow
+        self.ambiguous, self.interrupted = {}, 0
 
     # ------------------------------------------------------------ module names
 
@@ -210,7 +623,7 @@ class PyIndex:
         roots = {''}
         for path in self.paths:
             folder = path.rsplit('/', 1)[0] if '/' in path else ''
-            while folder in self._packages:
+            while folder in self._packages:     # never the repository root itself
                 folder = folder.rsplit('/', 1)[0] if '/' in folder else ''
             roots.add(folder)
         return sorted(roots, key=lambda r: (r.count('/') if r else -1, r))
@@ -252,73 +665,104 @@ class PyIndex:
 
     # ------------------------------------------------------------ names
 
-    def _member(self, module_path, name, depth=0):
+    def _member(self, module_path, name):
         """The entity `name` of a module (a file, or a namespace directory), or None."""
-        if depth > MAX_DEPTH:
-            return None
         if not module_path.endswith('/'):
-            entity = self.lookup(module_path, name, None, depth + 1)
+            entity = self.lookup(module_path, name)
             if entity is not None:
                 return entity
             if module_path.split('/')[-1] != '__init__.py':
                 return None
+            module = self.modules.get(module_path)
+            if module and any(b.kind != 'import' for b in module.flow.at_end(name)
+                              if not is_none(b.value)):
+                return None                     # the package gives the name another meaning
             folder = module_path.rsplit('/', 1)[0] if '/' in module_path else ''
         else:
             folder = module_path[:-1]
         submodule = self._module_at(folder, name)
         return Entity('module', submodule) if submodule else None
 
-    def _imported(self, binding, importer, depth):
-        """The entity an import binding stands for."""
-        text, name = binding
+    def _imported(self, source, importer):
+        """The entity an import stands for."""
+        text, name = source
         module_path = self.find_module(text, importer)
         if module_path is None:
             return Entity('external', name=text + ('.' + name if name else ''))
         if name is None:
             return Entity('module', module_path)
-        entity = self._member(module_path, name, depth + 1)
         # `from pkg import CONSTANT`: the name exists there but is not a declaration.
         # Anything reached through it hangs off the module that holds it.
-        return entity or Entity('module', module_path, rest=(name,))
+        return self._member(module_path, name) or Entity('module', module_path, rest=(name,))
 
-    def lookup(self, path, name, scope=None, depth=0):
-        """The entity a bare name refers to in a module, `scope` being local bindings."""
-        if depth > MAX_DEPTH:
-            return None
-        if scope is not None:
-            hit = scope.lookup(name, depth)
-            if hit is not None:
-                return hit if hit.kind != 'unknown' else None
+    def lookup(self, path, name):
+        """The entity a module-level name stands for once the module has run, or None."""
         module = self.modules.get(path)
-        if module is None:
-            return None
-        if name in module.classes:
-            return Entity('class', path, name)
-        if name in module.functions:
-            return Entity('function', path, name)
-        if name in module.imports:
-            return self._imported(module.imports[name], path, depth + 1)
-        if name in module.values:
-            return self._one([self.resolve_expr(path, v, None, depth + 1)
-                              for v in module.values[name]
-                              if not is_none(v)])
-        for text in module.stars:
-            target = self.find_module(text, path)
-            if target and target != path:
-                entity = self._member(target, name, depth + 1)
-                if entity is not None:
-                    return entity
-        return None
+        return self._settle(path, name, module.flow.at_end(name)) if module else None
 
-    @staticmethod
-    def _one(entities):
-        """The single entity a set of assignments agrees on, or None."""
+    def _settle(self, path, name, bindings, node=None):
+        """The one entity a set of bindings agrees on, or None."""
+        live = [b for b in bindings if not (b.kind == 'value' and is_none(b.value))]
         found = {}
-        for entity in entities:
-            if entity is None or entity.rest:
+        for binding in sorted(live, key=lambda b: b.order):
+            entity = self._bound(path, name, binding)
+            if entity is None or (entity.rest and len(live) > 1):
                 return None
             found[entity.key] = entity
+        if len(found) > 1 and node is not None and any(e.path for e in found.values()):
+            self.ambiguous[path, node.lineno, name] = [
+                f'{e.path}:{e.symbol}' if e.path else e.name for e in found.values()]
         return next(iter(found.values())) if len(found) == 1 else None
+
+    def _once(self, key, answer):
+        """`answer()`, remembered. None while it is being worked out: a cycle ends there."""
+        if key in self._settled:
+            return self._settled[key]
+        if key in self._busy:
+            self._cut += 1
+            return None
+        if len(self._busy) > MAX_CHAIN:
+            self._cut += 1
+            self.interrupted += 1
+            return None
+        self._busy.add(key)
+        before = self._cut
+        try:
+            found = answer()
+        finally:
+            self._busy.discard(key)
+        # An answer cut short by a cycle holds only for whoever is inside that cycle.
+        if found is not None or self._cut == before or not self._busy:
+            self._settled[key] = found
+        return found
+
+    def _bound(self, path, name, binding):
+        """The entity one binding gives a name, or None when the source does not say."""
+        return self._once((id(binding), name), lambda: self._read_binding(path, name, binding))
+
+    def _read_binding(self, path, name, binding):
+        kind, value = binding.kind, binding.value
+        if kind == 'declared':
+            return Entity(value, path, name)
+        if kind == 'import':
+            return self._imported(value, path)
+        if kind == 'self':
+            return Entity(value[0], path, value[1])
+        if kind == 'star':
+            target = self.find_module(value, path)
+            module = self.modules.get(target)
+            if module is None:                  # it may well bind the name: no way to tell
+                return None
+            if module.exports(name):
+                entity = self._member(target, name)
+                if entity is not None or module.flow.at_end(name):
+                    return entity
+            return self._settle(path, name, binding.before)
+        declared = binding.annotations.get(name)
+        entity = self._annotation(path, declared) if declared is not None else None
+        if entity is None and kind == 'value':
+            entity = self.resolve_expr(path, value)
+        return entity if entity is not None and not entity.rest else None
 
     # ------------------------------------------------------------ classes
 
@@ -366,7 +810,10 @@ class PyIndex:
         return out
 
     def find_method(self, path, name, method, after=None):
-        """The class of the MRO that declares `method`; `after` starts past a class."""
+        """The class of the MRO that declares `method`; `after` starts past a class.
+
+        None as well when a nearer class gives the name another value (`save = None`).
+        """
         order = self.mro(path, name)
         if after is not None and after in order:
             order = order[order.index(after) + 1:]
@@ -374,32 +821,103 @@ class PyIndex:
             info = self.class_info(*owner)
             if info and method in info.methods:
                 return owner
+            if info and method in info.attrs:
+                return None
         return None
 
-    def runs(self, path, name, method, outside=lambda _method: ()):
+    def descendants(self, path, name):
+        """Every class of the project that inherits from this one, at any distance."""
+        if self._children is None:
+            self._children = {}
+            for file, module in self.modules.items():
+                for cls in module.classes:
+                    for owner in self.mro(file, cls)[1:]:
+                        self._children.setdefault(owner, []).append((file, cls))
+        return self._children.get((path, name), [])
+
+    def super_targets(self, path, name, method):
+        """{declaring class: [classes of the object]} for `super().method` written in a class.
+
+        Which method that is depends on the object: in `class D(B, C)`, the `super()` of B
+        goes to C. So every class that inherits the code is asked, the class itself first.
+        """
+        found = {}
+        for receiver in [(path, name)] + self.descendants(path, name):
+            owner = self.find_method(*receiver, method, after=(path, name))
+            if owner is not None:
+                found.setdefault(owner, []).append(receiver)
+        return found
+
+    def runs(self, path, name, method, outside=lambda _base, _method: None):
         """[(path, 'Class.method')] that calling `method` on an instance runs on that object.
 
         The method itself comes first, wherever the MRO declares it, then every method it
-        reaches through `self` or `super()`, each looked up from the class of the instance.
-        `outside(method)` names what a method declared outside the extraction calls.
+        calls through `self` or `super()`, each looked up from the class of the instance. A
+        method that is only named (`on_commit(self.notify)`) is not run here; a property is.
+        `outside(base, method)` lists what `method` calls on the object when `base`, a class
+        declared outside the extraction, has it, and None when it does not.
         """
         found, todo, seen = [], [(method, None)], set()
+        order = self.full_mro(path, name)
         for called, after in todo:                  # grows while it is walked
             if (called, after) in seen:
                 continue
             seen.add((called, after))
-            owner = self.find_method(path, name, called, after)
-            if owner is None:
-                todo += [(other, None) for other in outside(called)]
-                continue
-            found.append((owner[0], f'{owner[1]}.{called}'))
-            for node in ast.walk(self.class_info(*owner).methods[called]):
-                if is_self_attr(node):
-                    todo.append((node.attr, None))
-                elif isinstance(node, ast.Attribute) and isinstance(node.value, ast.Call) \
-                        and getattr(node.value.func, 'id', '') == 'super':
-                    todo.append((node.attr, owner))
+            for at in range(order.index(after) + 1 if after else 0, len(order)):
+                owner = order[at]
+                if owner[0] is None:                # a base the project does not declare
+                    calls = outside(owner[1], called)
+                    if calls is None:
+                        continue
+                    todo += [(other, None) for other in calls]
+                    break
+                info = self.class_info(*owner)
+                if info and called in info.methods:
+                    found.append((owner[0], f'{owner[1]}.{called}'))
+                    todo += self._self_calls(owner, info.methods[called], path, name)
+                    break
+                if info and called in info.attrs:
+                    break
         return found
+
+    def _self_calls(self, owner, node, path, name):
+        """(method, class to start after) of what a method calls on its own object."""
+        out, called = [], {id(n.func) for n in ast.walk(node) if isinstance(n, ast.Call)}
+        for part in ast.walk(node):
+            if not isinstance(part, ast.Attribute) or not isinstance(part.ctx, ast.Load):
+                continue
+            after = None
+            if isinstance(part.value, ast.Call) and getattr(part.value.func, 'id', '') == 'super':
+                after = owner
+            elif not is_self_attr(part):
+                continue
+            if id(part) not in called:
+                found = self.find_method(path, name, part.attr, after)
+                if found is None or not decorated(self.class_info(*found).methods[part.attr],
+                                                  'property', 'cached_property'):
+                    continue
+            out.append((part.attr, after))
+        return out
+
+    def full_mro(self, path, name):
+        """The MRO with the bases declared outside the extraction in their place.
+
+        Those are (None, dotted name); what they inherit from is not known here.
+        """
+        def order(owner, around):
+            parents = []
+            for base in self.bases(*owner):
+                if base.kind == 'class' and not base.rest:
+                    if (base.path, base.name) not in around:
+                        parents.append((base.path, base.name))
+                elif base.kind == 'external' or base.rest:
+                    parents.append((None, '.'.join((base.name or '',) + base.rest).strip('.')))
+            above = [order(p, around | {p}) if p[0] is not None else [p] for p in parents]
+            merged = c3_merge(above + [parents])
+            if merged is None:
+                merged = list(dict.fromkeys(k for one in above for k in one))
+            return [owner] + merged
+        return order((path, name), {(path, name)})
 
     def class_values(self, path, name, attr):
         """The values assigned to a class attribute, by the nearest class of the MRO."""
@@ -411,7 +929,7 @@ class PyIndex:
 
     # ------------------------------------------------------------ expressions
 
-    def _annotation(self, path, node, depth):
+    def _annotation(self, path, node):
         """The class an annotation names, as an instance: X, 'X', Optional[X], X | None."""
         if isinstance(node, ast.Constant) and isinstance(node.value, str):
             try:
@@ -420,93 +938,91 @@ class PyIndex:
                 return None
         if isinstance(node, ast.BinOp) and isinstance(node.op, ast.BitOr):
             sides = [s for s in (node.left, node.right) if not is_none(s)]
-            return self._annotation(path, sides[0], depth) if len(sides) == 1 else None
+            return self._annotation(path, sides[0]) if len(sides) == 1 else None
         if isinstance(node, ast.Subscript):
             head = node.value.attr if isinstance(node.value, ast.Attribute) else \
                 getattr(node.value, 'id', '')
-            return self._annotation(path, node.slice, depth) if head == 'Optional' else None
+            return self._annotation(path, node.slice) if head == 'Optional' else None
         if not isinstance(node, (ast.Name, ast.Attribute)):
             return None
-        entity = self.resolve_expr(path, node, None, depth + 1)
+        entity = self.resolve_expr(path, node)
         if entity is not None and entity.kind == 'class' and not entity.rest:
             return Entity('instance', entity.path, entity.name)
         return None
 
-    def _attribute(self, entity, attr, depth):
+    def _attribute(self, entity, attr):
         """`entity.attr`."""
         if entity.rest:
             return entity.with_rest(attr)
         if entity.kind == 'external':
             return Entity('external', name=f'{entity.name}.{attr}')
         if entity.kind == 'module':
-            return self._member(entity.path, attr, depth + 1) or entity.with_rest(attr)
+            return self._member(entity.path, attr) or entity.with_rest(attr)
+        if entity.kind == 'super':
+            found = list(self.super_targets(entity.path, entity.name, attr))
+            return Entity('method', *found[0], attr) if len(found) == 1 \
+                else entity.with_rest(attr)
         if entity.kind in ('class', 'instance'):
             owner = self.find_method(entity.path, entity.name, attr)
             if owner is not None:
                 here = (entity.path, entity.name)
                 node = self.class_info(*owner).methods[attr]
-                if any(getattr(d, 'id', getattr(d, 'attr', '')) in ('property',
-                                                                    'cached_property')
-                       for d in node.decorator_list):
-                    typed = node.returns and self._annotation(owner[0], node.returns, depth + 1)
+                if decorated(node, 'property', 'cached_property'):
+                    typed = node.returns and self._annotation(owner[0], node.returns)
                     return typed or entity.with_rest(attr)
                 return Entity('method', owner[0], owner[1], attr,
                               here if owner != here else None)
-            held = self._held(entity, attr, depth + 1)
+            held = self._once((entity.path, entity.name, attr),
+                              lambda: self._find_held(entity, attr))
             return held if held is not None else entity.with_rest(attr)
         return entity.with_rest(attr)               # function.delay, method.__name__
 
-    def scope_of(self, path, node, owner=None, parent=None):
-        """The Scope of a function node, built once."""
-        if id(node) not in self._scopes:
-            self._scopes[id(node)] = Scope(self, path, node, owner, parent)
-        return self._scopes[id(node)]
-
-    def _held(self, entity, attr, depth):
+    def _find_held(self, entity, attr):
         """What an attribute of a class or an instance holds, by assignment or annotation."""
-        key = (entity.path, entity.name, attr)
-        if key not in self._held_cache:
-            self._held_cache[key] = None            # an attribute defined through itself
-            self._held_cache[key] = self._find_held(entity, attr, depth)
-        return self._held_cache[key]
-
-    def _find_held(self, entity, attr, depth):
-        if depth > MAX_DEPTH:
-            return None
         for path, name in self.mro(entity.path, entity.name):
             info = self.class_info(path, name)
             if info is None:
                 continue
-            values = [self.resolve_expr(path, v, None, depth + 1)
-                      for v in info.attrs.get(attr, []) if not is_none(v)]
-            for method, value in info.self_attrs.get(attr, []):
-                if not is_none(value):
-                    scope = self.scope_of(path, method, (path, name))
-                    values.append(self.resolve_expr(path, value, scope, depth + 1))
-            hit = self._one(values) if values else None
+            values = [v for v in info.attrs.get(attr, []) +
+                      [value for _, value in info.self_attrs.get(attr, [])] if not is_none(v)]
+            hit = self._one([self.resolve_expr(path, v) for v in values]) if values else None
             if hit is None and attr in info.self_types:
-                hit = self._annotation(path, info.self_types[attr], depth + 1)
-            if hit is not None:
+                hit = self._annotation(path, info.self_types[attr])
+            if hit is not None or values:
                 return hit
-            if values:
-                return None
         return None
 
-    def resolve_expr(self, path, node, scope=None, depth=0):
-        """What an expression of a module refers to, or None when that is not known."""
-        if depth > MAX_DEPTH:
-            return None
+    @staticmethod
+    def _one(entities):
+        """The single entity a set of assignments agrees on, or None."""
+        found = {}
+        for entity in entities:
+            if entity is None or entity.rest:
+                return None
+            found[entity.key] = entity
+        return next(iter(found.values())) if len(found) == 1 else None
+
+    def resolve_expr(self, path, node):
+        """What an expression of a module refers to, or None when that is not known.
+
+        A name read somewhere in the module means what it holds at that place; any other
+        name, such as one inside a string annotation, what it holds once the module has run.
+        """
         if isinstance(node, ast.Name):
-            return self.lookup(path, node.id, scope, depth + 1)
+            module = self.modules.get(path)
+            held = module.flow.reads.get(id(node)) if module else None
+            return self.lookup(path, node.id) if held is None \
+                else self._settle(path, node.id, held, node)
         if isinstance(node, ast.Attribute):
-            base = self.resolve_expr(path, node.value, scope, depth + 1)
-            return self._attribute(base, node.attr, depth + 1) if base is not None else None
+            base = self.resolve_expr(path, node.value)
+            return self._attribute(base, node.attr) if base is not None else None
         if isinstance(node, ast.Await):
-            return self.resolve_expr(path, node.value, scope, depth + 1)
+            return self.resolve_expr(path, node.value)
         if isinstance(node, ast.Call):
-            if isinstance(node.func, ast.Name) and node.func.id == 'super' and scope:
-                return scope.super_entity()
-            called = self.resolve_expr(path, node.func, scope, depth + 1)
+            owner = self.modules[path].flow.owners.get(id(node)) if path in self.modules else None
+            if owner:
+                return Entity('super', path, owner)
+            called = self.resolve_expr(path, node.func)
             if called is None or called.kind == 'external':
                 return called and Entity('external', name=f'{called.name}()')
             if called.rest:
@@ -516,7 +1032,7 @@ class PyIndex:
             if called.kind in ('function', 'method'):
                 fn = self.function_node(called)
                 typed = fn is not None and fn.returns is not None and \
-                    self._annotation(called.path, fn.returns, depth + 1)
+                    self._annotation(called.path, fn.returns)
                 return typed or called.with_rest('()')
         return None
 
@@ -609,78 +1125,6 @@ def c3_merge(sequences):
     return out
 
 
-class Scope:
-    """Names a function binds: parameters, local assignments and local imports."""
-
-    def __init__(self, index, path, node, owner=None, parent=None):
-        self.index, self.path, self.node = index, path, node
-        self.owner, self.parent = owner, parent
-        self.imports, self.stars, self.values, self.opaque = {}, [], {}, set()
-        self.annotations, self._hits = {}, {}
-        args = node.args
-        every = args.posonlyargs + args.args + args.kwonlyargs
-        self.self_name = None
-        if owner and not parent and args.args and not any(
-                getattr(d, 'id', '') == 'staticmethod' for d in node.decorator_list):
-            self.self_name = (args.posonlyargs + args.args)[0].arg
-            self.is_class = any(getattr(d, 'id', '') == 'classmethod'
-                                for d in node.decorator_list)
-        for arg in every + [a for a in (args.vararg, args.kwarg) if a]:
-            self.opaque.add(arg.arg)
-            if arg.annotation is not None:
-                self.annotations[arg.arg] = arg.annotation
-        for child in own_nodes(node):
-            if isinstance(child, (ast.Import, ast.ImportFrom)):
-                bind_import(child, self.imports, self.stars)
-            elif isinstance(child, FUNCTIONS + (ast.ClassDef,)):
-                self.opaque.add(child.name)
-            elif isinstance(child, ast.Name) and isinstance(child.ctx, ast.Store):
-                self.opaque.add(child.id)
-            if isinstance(child, ast.AnnAssign) and isinstance(child.target, ast.Name):
-                self.annotations[child.target.id] = child.annotation
-            for target, value in assignments(child):
-                if isinstance(target, ast.Name):
-                    self.values.setdefault(target.id, []).append(value)
-
-    def super_entity(self):
-        """`super()`: the class itself, looked up past its own methods."""
-        return Entity('super', *self.owner) if self.owner else None
-
-    def lookup(self, name, depth):
-        if name not in self._hits:
-            self._hits[name] = None                 # `x = x.next()` stops here
-            self._hits[name] = self._find(name, depth)
-        return self._hits[name]
-
-    def _find(self, name, depth):
-        index = self.index
-        if name == self.self_name:
-            return Entity('class' if self.is_class else 'instance', *self.owner)
-        if name in self.imports:
-            return index._imported(self.imports[name], self.path, depth + 1)
-        if name in self.annotations:
-            hit = index._annotation(self.path, self.annotations[name], depth + 1)
-            if hit is not None:
-                return hit
-        if name in self.values:
-            hit = index._one([index.resolve_expr(self.path, v, self, depth + 1)
-                              for v in self.values[name] if not is_none(v)])
-            return hit or Entity('unknown')
-        if name in self.opaque:
-            return Entity('unknown')            # bound here to something not followed
-        return self.parent.lookup(name, depth + 1) if self.parent else None
-
-
-def own_nodes(function):
-    """Every node of a function body, without entering nested functions or classes."""
-    stack = list(reversed(function.body))
-    while stack:
-        node = stack.pop()
-        yield node
-        if not isinstance(node, FUNCTIONS + (ast.ClassDef, ast.Lambda)):
-            stack.extend(reversed(list(ast.iter_child_nodes(node))))
-
-
 class CallCollector:
     """Walks one module and records its resolved calls and references."""
 
@@ -692,50 +1136,51 @@ class CallCollector:
         self.edges, self.at = [], {}
 
     def visit_top(self, stmt):
-        self._statement(stmt, MODULE_CALLER, None, None)
+        self._statement(stmt, MODULE_CALLER, None, False)
 
-    def _statement(self, node, caller, scope, owner):
-        """Dispatch a node; declarations open a new caller, the rest is an expression."""
+    def _statement(self, node, caller, owner, inside):
+        """Dispatch a node; declarations open a new caller, the rest is an expression.
+
+        `owner` is the class whose body or method this is and `inside` says whether a
+        function is being read: a function declared there belongs to its host.
+        """
         if isinstance(node, ast.ClassDef):
-            top = scope is None and caller == MODULE_CALLER
+            top = not inside and caller == MODULE_CALLER
             name = node.name if top else caller
-            for decorator in node.decorator_list:
-                self._statement(decorator, name, scope, owner)
+            for part in node.decorator_list:
+                self._statement(part, name, owner, inside)
             for stmt in node.body:
-                self._statement(stmt, name, scope, (self.path, node.name) if top else None)
+                self._statement(stmt, name, (self.path, node.name) if top else owner, inside)
         elif isinstance(node, FUNCTIONS):
-            if scope is not None:
-                name = caller                       # a nested function belongs to its host
-                inner = self.index.scope_of(self.path, node, None, scope)
-                inner.owner = scope.owner
-            else:
-                name = f'{owner[1]}.{node.name}' if owner else (
-                    node.name if caller == MODULE_CALLER else caller)
-                inner = self.index.scope_of(self.path, node, owner)
-            for decorator in node.decorator_list:
-                self._statement(decorator, name, scope, owner)
-            for default in node.args.defaults + [d for d in node.args.kw_defaults if d]:
-                self._statement(default, name, scope, owner)
+            name = caller
+            if not inside and caller == MODULE_CALLER:
+                name = node.name
+            elif not inside and owner and caller == owner[1]:
+                name = f'{owner[1]}.{node.name}'
+            for part in node.decorator_list + node.args.defaults + \
+                    [d for d in node.args.kw_defaults if d]:
+                self._statement(part, name, owner, inside)
             for stmt in node.body:
-                self._statement(stmt, name, inner, None)
+                self._statement(stmt, name, owner, True)
         elif isinstance(node, ast.AnnAssign):
             if node.value is not None:
-                self._statement(node.value, caller, scope, owner)
+                self._statement(node.value, caller, owner, inside)
         elif isinstance(node, ast.ExceptHandler):
             for stmt in node.body:
-                self._statement(stmt, caller, scope, owner)
+                self._statement(stmt, caller, owner, inside)
         elif isinstance(node, ast.Call):
-            self._call(node, caller, scope, owner)
+            self._call(node, caller, owner, inside)
         elif isinstance(node, (ast.Name, ast.Attribute)):
-            self._reference(node, caller, scope, owner)
+            self._reference(node, caller, owner, inside)
         elif not isinstance(node, (ast.Import, ast.ImportFrom)):
             for child in ast.iter_child_nodes(node):
-                self._statement(child, caller, scope, owner)
+                self._statement(child, caller, owner, inside)
 
-    def _call(self, node, caller, scope, owner):
+    def _call(self, node, caller, owner, inside):
         func = node.func
-        entity = self._resolve(func, scope)
-        root, through = self._root_class(func, scope)
+        own = owner if inside else None
+        entity = self.index.resolve_expr(self.path, func)
+        root, through = self._root_class(func, own)
         if root is not None and entity is not None and entity.key != root.key \
                 and (entity.path, entity.name) != (root.path, root.name) \
                 and entity.owner != (root.path, root.name):
@@ -745,73 +1190,70 @@ class CallCollector:
             if entity.rest:
                 entity = None
         if entity is not None:
-            self._emit(caller, entity, node.lineno, None, scope)
+            self._emit(caller, entity, node.lineno, None, own)
         if not isinstance(func, ast.Name):
             # `A().b(x)` and `f(x).c()`: the inner call is a call of its own
             inner = func
             while isinstance(inner, ast.Attribute):
                 inner = inner.value
             if not isinstance(inner, ast.Name):
-                self._statement(inner, caller, scope, owner)
+                self._statement(inner, caller, owner, inside)
         type_test = isinstance(func, ast.Name) and func.id in self.TYPE_TESTS
         for arg in node.args[:1] if type_test and func.id != 'cast' else (
                 node.args[1:] if type_test else node.args):
-            self._statement(arg, caller, scope, owner)
+            self._statement(arg, caller, owner, inside)
         for keyword in node.keywords:
-            self._statement(keyword.value, caller, scope, owner)
+            self._statement(keyword.value, caller, owner, inside)
 
-    def _reference(self, node, caller, scope, owner):
+    def _reference(self, node, caller, owner, inside):
         if isinstance(getattr(node, 'ctx', None), ast.Load):
-            entity = self._resolve(node, scope)
+            entity = self.index.resolve_expr(self.path, node)
             # an instance passed around is not a mention of its class
             if entity is not None and not entity.rest and \
                     entity.kind in ('class', 'function', 'method'):
                 # a local alias (`task = SolveTask`) was already recorded where it was made
-                if not (isinstance(node, ast.Name) and scope is not None
-                        and node.id in scope.values):
-                    self._emit(caller, entity, node.lineno, 'ref', scope)
+                if not (inside and isinstance(node, ast.Name) and self._is_alias(node)):
+                    self._emit(caller, entity, node.lineno, 'ref', owner if inside else None)
                 return
         if isinstance(node, ast.Attribute):
             inner = node.value
             while isinstance(inner, ast.Attribute):
                 inner = inner.value
             if not isinstance(inner, ast.Name):
-                self._statement(inner, caller, scope, owner)
+                self._statement(inner, caller, owner, inside)
 
-    def _resolve(self, node, scope):
-        entity = self.index.resolve_expr(self.path, node, scope)
-        return self._through_super(node, scope) or entity
+    def _is_alias(self, node):
+        flow = self.index.modules[self.path].flow
+        held = flow.reads.get(id(node), NOWHERE)
+        return bool(held) and not held & flow.at_end(node.id) \
+            and all(b.kind == 'value' for b in held)
 
-    def _root_class(self, node, scope):
+    def _root_class(self, node, own):
         """(class entity, attribute path) when a dotted callee starts at a named class."""
         names = []
         while isinstance(node, ast.Attribute):
             names.append(node.attr)
             node = node.value
-            entity = self._resolve(node, scope)
+            entity = self.index.resolve_expr(self.path, node)
             if entity is not None and entity.kind == 'class' and not entity.rest:
-                own = scope.owner if scope is not None else None
                 if (entity.path, entity.name) == own:
                     return None, ''
                 return entity, '.'.join(reversed(names))
         return None, ''
 
-    def _through_super(self, node, scope):
-        """`super().m` — the next class of the MRO that declares m."""
-        if not (isinstance(node, ast.Attribute) and isinstance(node.value, ast.Call)
-                and isinstance(node.value.func, ast.Name) and node.value.func.id == 'super'
-                and scope is not None and scope.owner):
-            return None
-        owner = self.index.find_method(*scope.owner, node.attr, after=scope.owner)
-        return Entity('method', owner[0], owner[1], node.attr) if owner else None
-
-    def _emit(self, caller, entity, line, kind, scope):
+    def _emit(self, caller, entity, line, kind, own):
+        if entity.kind == 'super' and entity.rest:
+            # one edge per method it may be, each saying for which objects
+            for target, receivers in self.index.super_targets(
+                    entity.path, entity.name, entity.rest[0]).items():
+                self._add(caller, target[0], f'{target[1]}.{entity.rest[0]}', line, kind, '',
+                          [name for _, name in receivers])
+            return
         if entity.kind not in ('class', 'function', 'method', 'instance'):
             return
         via = '.'.join(r for r in entity.rest if r != '()')
         if entity.kind == 'instance' and not via:
             return                                  # calling an instance: __call__ unknown
-        own = scope.owner if scope is not None else None
         if entity.kind == 'instance' and own == (entity.path, entity.name):
             return                                  # self.<attribute nothing declares>
         self._add(caller, entity.path, entity.symbol, line, kind, via)
@@ -820,7 +1262,7 @@ class CallCollector:
             # class that was used is Book. Both ends must be able to say so.
             self._add(caller, entity.owner[0], entity.owner[1], line, kind, entity.method)
 
-    def _add(self, caller, path, symbol, line, kind, via):
+    def _add(self, caller, path, symbol, line, kind, via, on=()):
         """One edge per (caller, target): the first line, and all it was reached for."""
         if path == self.path and symbol == caller:
             return
@@ -833,3 +1275,6 @@ class CallCollector:
             extra.pop('k', None)                    # called somewhere: not a mere mention
         if via and via not in extra.get('via', []):
             extra.setdefault('via', []).append(via)
+        for receiver in on:
+            if receiver not in extra.get('on', []):
+                extra.setdefault('on', []).append(receiver)
