@@ -41,7 +41,9 @@ def run_later(call, imported_as):
     for any other expression.
     """
     func = call.func
-    if isinstance(func, ast.Attribute) and func.attr == 'on_commit':
+    if isinstance(func, ast.Attribute):
+        if func.attr != 'on_commit':
+            return None
         func = func.value
     source = imported_as(func)
     if source and source <= ON_COMMIT:

@@ -19,12 +19,10 @@ import os
 import posixpath
 import re
 
-# The files pytest collects or loads by itself.
-PYTEST_FILE = re.compile(r'(^|/)(test_[^/]*|[^/]*_test|conftest)\.py$')
-
 
 def run_by_pytest(path):
-    return PYTEST_FILE.search(path) is not None
+    """Whether a file is one pytest collects or loads by itself."""
+    return re.search(r'(^|/)(test_[^/]*|[^/]*_test|conftest)\.py$', path) is not None
 
 
 def python_folders(paths):

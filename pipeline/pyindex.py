@@ -749,8 +749,8 @@ class PyIndex:
     def mro(self, path, name):
         """(path, class) in method resolution order, the classes of the extraction alone.
 
-        The bases declared outside it are left out before the order is worked out, and the
-        answer is kept: this is the order every lookup of the index goes by.
+        The bases declared outside it are left out before the order is worked out, so no
+        class waits for one of them, and the answer is kept. `full_mro` has them.
         """
         key = (path, name)
         if key not in self._mro:
