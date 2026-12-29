@@ -10,7 +10,7 @@ import textwrap
 
 import pytest
 
-from pipeline import prep_data, prep_extra
+from pipeline import prep_data, prep_extra, pyroots
 from pipeline.pyindex import PyIndex
 
 
@@ -401,11 +401,10 @@ PROJECT_FILES = [
 
 @pytest.mark.parametrize('name, text, installs, ahead', PROJECT_FILES)
 def test_the_folders_a_project_file_names(name, text, installs, ahead):
-    from pipeline import pyindex
     if name.endswith('.toml') and sys.version_info >= (3, 11):
         import tomllib                                  # the case is TOML to Python too
         tomllib.loads(text)
-    assert pyindex.project_folders(lambda asked: text if asked == name else '') == (
+    assert pyroots.project_folders(lambda asked: text if asked == name else '') == (
         installs, ahead)
 
 

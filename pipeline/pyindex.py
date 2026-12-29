@@ -19,16 +19,17 @@ reported and left to the extractor's own data.
 Reference: docs/data-contract.md, section 8.1.
 """
 import ast
-import configparser
 import os
-import posixpath
-import re
 import sys
 
 try:
     from _common import warn
+    from pyframeworks import hands_over, run_later
+    from pyroots import declared_roots, folder_under, python_folders, run_by_pytest
 except ImportError:  # imported as part of the package
     from pipeline._common import warn
+    from pipeline.pyframeworks import hands_over, run_later
+    from pipeline.pyroots import declared_roots, folder_under, python_folders, run_by_pytest
 
 # The caller of code that runs when the module is imported, outside any declaration.
 MODULE_CALLER = '<module>'
@@ -880,22 +881,18 @@ def own_object(flow, node, depth=0):
     return found.pop() if len(found) == 1 else None
 
 
-# What a queue's decorator adds to a function to have it run, there or elsewhere.
-HANDS_OVER = {'delay', 'apply_async', 'apply', 's', 'si', 'signature', 'subtask', 'map',
-              'starmap', 'chunks', 'run', 'send', 'send_with_options', 'enqueue',
-              'aenqueue', 'defer', 'defer_async', 'schedule', 'call_local', 'kiq',
-              'remote', 'spawn', 'submit'}
+# Which functions run when another one does, by the rules of Python. What a framework
+# adds to them is in pyframeworks.py, and comes in through `runs_through` and `run_by`.
+
 # Python's own attributes that run the function they are read from,
 RUNS_IT = {'__call__', '__wrapped__', '__func__'}
 # and its own functions that call what they are given.
 CALLS_GIVEN = {'sorted', 'min', 'max', 'map', 'filter'}
-# Django's own way to say "run this once what I wrote is saved", as {(module, name)}.
-ON_COMMIT = {('django.db', 'transaction'), ('django.db.transaction', 'on_commit')}
 
 
 def runs_through(attr, function):
     """Whether calling an attribute of a function runs the function."""
-    return attr in RUNS_IT or attr in HANDS_OVER and bool(getattr(function, 'decorator_list', ()))
+    return attr in RUNS_IT or hands_over(attr, function)
 
 
 def inner_functions(flow, node, depth=0):
@@ -912,12 +909,11 @@ def inner_functions(flow, node, depth=0):
     return found
 
 
-def after_commit(flow, func):
-    """Whether a call is one of Django's `transaction.on_commit`."""
-    if isinstance(func, ast.Attribute) and func.attr == 'on_commit':
-        func = func.value
-    held = flow.reads.get(id(func), ()) if isinstance(func, ast.Name) else ()
-    return bool(held) and all(b.kind == 'import' and b.value in ON_COMMIT for b in held)
+def imported_as(flow, node):
+    """The {(module text, name)} a name was imported by, when an import is all it may
+    be where it is read; nothing for any other name or expression."""
+    held = flow.reads.get(id(node), ()) if isinstance(node, ast.Name) else ()
+    return {b.value for b in held} if all(b.kind == 'import' for b in held) else set()
 
 
 def run_by(flow, call):
@@ -925,18 +921,17 @@ def run_by(flow, call):
 
     The one it calls, the one an attribute of its own runs (`inner.delay()`, as for any
     function) and those given to Python's `sorted`, `min`, `max`, `map` or `filter`, or to
-    Django's `transaction.on_commit`. One that is returned, kept or handed to anything else
-    is named there and not run.
+    a framework that calls them in its turn (`run_later`). One that is returned, kept or
+    handed to anything else is named there and not run.
     """
     func = call.func
-    if after_commit(flow, func):
-        given = call.args[:1] + [k.value for k in call.keywords if k.arg == 'func']
-        return [fn for node in given for fn in inner_functions(flow, node)]
-    if isinstance(func, ast.Attribute):
+    given = run_later(call, lambda node: imported_as(flow, node))
+    if given is None and isinstance(func, ast.Attribute):
         return [fn for fn in inner_functions(flow, func.value) if runs_through(func.attr, fn)]
-    given = [func]
-    if isinstance(func, ast.Name) and func.id in CALLS_GIVEN and not flow.reads.get(id(func)):
-        given = call.args + [keyword.value for keyword in call.keywords]
+    if given is None:
+        own = isinstance(func, ast.Name) and func.id in CALLS_GIVEN \
+            and not flow.reads.get(id(func))
+        given = call.args + [keyword.value for keyword in call.keywords] if own else [func]
     return [fn for node in given for fn in inner_functions(flow, node)]
 
 
@@ -980,17 +975,11 @@ class PyIndex:
         if self.missing and not quiet:
             warn(f'warning: {len(self.missing)} extracted Python files are not in --repo '
                  f'(first: {self.missing[0]}); their calls come from the extractor alone')
-        self._packages = {p.rsplit('/', 1)[0] for p in self.paths if p.endswith('/__init__.py')}
-        self._roots = self._source_roots()
-        self._dirs = set()
-        for path in self.paths:
-            parts = path.split('/')[:-1]
-            for n in range(1, len(parts) + 1):
-                self._dirs.add('/'.join(parts[:n]))
+        self._dirs, self._roots = python_folders(self.paths)
         # folders Python looks in besides those that hold the importer: the ones the
         # config lists (`roots`), then what the project's own metadata says
-        self._installed, self._ahead = declared_roots(repo_root, self._dirs, carried)
         self._given = [r for r in (folder_under('', root) for root in roots) if r is not None]
+        self._installed, self._ahead = declared_roots(repo_root, self._dirs, carried)
         # imports left without a target although files of that name exist, as
         # {(importer, module text): [(folder it would be found from, file)]}
         self.unrooted, self._scripts = {}, {}
@@ -1001,21 +990,6 @@ class PyIndex:
         self.ambiguous, self.interrupted = {}, 0
 
     # ------------------------------------------------------------ module names
-
-    def _source_roots(self):
-        """Directories an absolute import may start from, the repository root first.
-
-        A directory qualifies when it holds Python and is not itself inside a package:
-        `src/` in a src layout, `services/api/` in a monorepo. Which of them an importer
-        may use is for `find_module` to say.
-        """
-        roots = {''}
-        for path in self.paths:
-            folder = path.rsplit('/', 1)[0] if '/' in path else ''
-            while folder in self._packages:     # never the repository root itself
-                folder = folder.rsplit('/', 1)[0] if '/' in folder else ''
-            roots.add(folder)
-        return sorted(roots, key=lambda r: (r.count('/') if r else -1, r))
 
     def _module_at(self, base, dotted):
         """The file of a dotted name under a directory, or None.
@@ -1053,7 +1027,7 @@ class PyIndex:
         # Which one is known for a file pytest runs, and for a file under a folder the
         # config lists: the nearest. Then come the folders of the config and, for pytest
         # alone, its `pythonpath`.
-        tested = re.search(r'(^|/)(test_[^/]*|[^/]*_test|conftest)\.py$', importer) is not None
+        tested = run_by_pytest(importer)
         known = starts[:1] if tested else [r for r in sorted(self._given, key=len, reverse=True)
                                            if not r or importer.startswith(r + '/')][:1]
         after = self._given + [root for at, roots in self._ahead.items()
@@ -1710,145 +1684,6 @@ class PyIndex:
             collector.visit_top(stmt)
         collector.settle_receivers()
         return collector.edges
-
-
-def folder_under(base, name):
-    """A folder named in a file that lies in `base`, from the repository root; None when
-    it is not inside the repository."""
-    if not isinstance(name, str) or name.startswith(('/', '\\')) or ':' in name:
-        return None
-    path = posixpath.normpath(posixpath.join(base, name.replace('\\', '/')))
-    return None if path == '..' or path.startswith('../') else '' if path == '.' else path
-
-
-def toml_values(text):
-    """{(table, key): value text} of a TOML file, read just far enough to find the
-    folders a project file names: tables, keys, and values that go on to the next lines."""
-    out, table, key, held, fence = {}, '', None, '', None
-    for line in text.splitlines():
-        line = re.sub(r'\s+#.*$|^#.*$', '', line).strip()
-        if key is None:
-            header = re.match(r'\[\[?\s*([^\[\]]+?)\s*\]\]?$', line)
-            pair = re.match(r'("[^"]*"|\'[^\']*\'|[\w.-]+)\s*=\s*(.*)$', line)
-            if header:
-                table = header.group(1)
-            if not pair or header:
-                continue
-            key, held = pair.group(1).strip('"\''), pair.group(2)
-            fence = held[:3] if held[:3] in ('"""', "'''") else None
-        else:
-            held += ' ' + line
-        if fence and fence not in held[3:]:
-            continue                            # a text over several lines is not read
-        if fence or held.count('[') + held.count('{') <= held.count(']') + held.count('}'):
-            out[table, key] = out.get((table, key), '') + ' ' + held
-            key = None
-    return out
-
-
-QUOTED = re.compile(r'"([^"]*)"|\'([^\']*)\'')
-# The tables of `pyproject.toml` that make a folder a project to install.
-PACKAGERS = ('tool.poetry', 'tool.setuptools', 'tool.hatch', 'tool.flit', 'tool.pdm')
-
-
-def quoted(text):
-    return [a or b for a, b in QUOTED.findall(text or '')]
-
-
-def project_folders(read):
-    """(folders a project installs from, folders pytest puts ahead), as its files name them.
-
-    `read(name)` gives the text of a file of the project's folder, '' when it is not
-    there. setuptools (`package-dir`, `packages.find.where`, in any of its three files),
-    Poetry (`packages`, `from`) and Hatch (`packages`, `sources`) are read. A project file
-    with none of those keys stands for `src/` when there is one, else for its own folder:
-    that is the None in the first list. pytest's `pythonpath` is the second.
-    """
-    named, ahead = [], []
-    toml = toml_values(read('pyproject.toml'))
-    is_project = any(table in ('project', 'build-system') or table.startswith(PACKAGERS)
-                     for table, _ in toml)
-    named += quoted(toml.get(('tool.setuptools.packages.find', 'where')))
-    named += quoted(toml.get(('tool.setuptools.package-dir', '')))
-    named += re.findall(r'(?:""|\'\')\s*=\s*["\']([^"\']*)["\']',
-                        toml.get(('tool.setuptools', 'package-dir'), ''))
-    named += re.findall(r'\bfrom\s*=\s*["\']([^"\']*)["\']',
-                        toml.get(('tool.poetry', 'packages'), ''))
-    named += quoted(toml.get(('tool.poetry.packages', 'from')))
-    named += [posixpath.dirname(package) for package in
-              quoted(toml.get(('tool.hatch.build.targets.wheel', 'packages')))]
-    for table in ('tool.hatch.build', 'tool.hatch.build.targets.wheel'):
-        named += quoted(toml.get((table, 'sources')))
-    ahead += [one for text in quoted(toml.get(('tool.pytest.ini_options', 'pythonpath')))
-              for one in text.split()]
-
-    for name, section in (('setup.cfg', 'tool:pytest'), ('pytest.ini', 'pytest'),
-                          ('tox.ini', 'pytest')):
-        ini = configparser.RawConfigParser()
-        try:
-            ini.read_string(read(name))
-        except configparser.Error:
-            continue
-        ahead += ini.get(section, 'pythonpath', fallback='').split()
-        if name == 'setup.cfg':
-            is_project = is_project or ini.has_section('metadata') or ini.has_section('options')
-            named += ini.get('options.packages.find', 'where', fallback='').split()
-            named += [line.partition('=')[2].strip() for line in
-                      ini.get('options', 'package_dir', fallback='').splitlines()
-                      if not line.partition('=')[0].strip() and '=' in line]
-
-    setup = read('setup.py')
-    try:
-        calls = [node for node in ast.walk(ast.parse(setup)) if isinstance(node, ast.Call)]
-    except (SyntaxError, ValueError):
-        calls = []
-    for node in calls:
-        if getattr(node.func, 'id', getattr(node.func, 'attr', '')) in (
-                'find_packages', 'find_namespace_packages'):
-            named += [a.value for a in node.args[:1] + [k.value for k in node.keywords
-                                                        if k.arg == 'where']
-                      if isinstance(a, ast.Constant) and isinstance(a.value, str)]
-        for keyword in node.keywords:
-            if keyword.arg == 'package_dir' and isinstance(keyword.value, ast.Dict):
-                named += [v.value for k, v in zip(keyword.value.keys, keyword.value.values)
-                          if isinstance(k, ast.Constant) and k.value == ''
-                          and isinstance(v, ast.Constant) and isinstance(v.value, str)]
-    return (named or [None]) if is_project or setup.strip() else [], ahead
-
-
-def declared_roots(repo_root, folders, carried=None):
-    """(installed, {folder: put ahead}): where the project's own files say imports start.
-
-    Packaging metadata makes its packages importable from anywhere once installed, after
-    the standard library. pytest's `pythonpath` goes ahead of it, for the code under the
-    file that sets it. Only folders that hold Python of the extraction count. `carried`,
-    when given, lists the files that may be read: what is not in the commit says nothing.
-    """
-    def text_of(folder, name):
-        if carried is not None and (f'{folder}/{name}' if folder else name) not in carried:
-            return ''
-        try:
-            with open(os.path.join(repo_root, *folder.split('/'), name), encoding='utf-8',
-                      errors='replace') as fh:
-                return fh.read()
-        except OSError:
-            return ''
-
-    installed, ahead = [], {}
-    for folder in sorted(set(folders) | {''}):
-        named, first = project_folders(lambda name: text_of(folder, name))
-        for name in named:
-            if name is None:                    # no key says: `src/` when there is one
-                src = folder_under(folder, 'src')
-                name = 'src' if src in folders else '.'
-            root = folder_under(folder, name)
-            if (root == '' or root in folders) and root not in installed:
-                installed.append(root)
-        first = [r for r in (folder_under(folder, name) for name in first)
-                 if r == '' or r in folders]
-        if first:
-            ahead[folder] = first
-    return installed, ahead
 
 
 def is_none(node):
