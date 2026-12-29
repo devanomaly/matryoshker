@@ -29,39 +29,6 @@ def repo_root():
     return REPO_ROOT
 
 
-@pytest.fixture(scope='session')
-def golden_dir():
-    return GOLDEN_DIR
-
-
-@pytest.fixture(scope='session')
-def config_dir():
-    return CONFIG_DIR
-
-
-@pytest.fixture(scope='session')
-def example_repo():
-    return EXAMPLE_REPO
-
-
-@pytest.fixture(scope='session')
-def example_usecases():
-    return EXAMPLE_USECASES
-
-
-@pytest.fixture(scope='session')
-def viewer_template():
-    return VIEWER_TEMPLATE
-
-
-def node_available():
-    """Whether a real extraction can be run: node on PATH and the extractor's
-    node_modules already installed (npm ci --ignore-scripts in extractor/)."""
-    if shutil.which('node') is None:
-        return False
-    return os.path.isdir(os.path.join(REPO_ROOT, 'extractor', 'node_modules'))
-
-
 def skip_without_node_binary():
     """Skip the current test cleanly when there is no node on PATH.
 
@@ -78,14 +45,3 @@ def skip_without_node():
     skip_without_node_binary()
     if not os.path.isdir(os.path.join(REPO_ROOT, 'extractor', 'node_modules')):
         pytest.skip('extractor/node_modules missing; run "npm ci --ignore-scripts" in extractor/')
-
-
-
-@pytest.fixture(scope='session')
-def require_node():
-    """Fixture form of skip_without_node(), for tests that prefer a fixture."""
-    skip_without_node()
-    return True
-
-
-
