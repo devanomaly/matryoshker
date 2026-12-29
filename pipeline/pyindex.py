@@ -93,7 +93,7 @@ class ClassInfo:
     method the body replaces with another value is in `attrs` alone.
     """
 
-    def __init__(self, name, node, flow=None):
+    def __init__(self, name, node, flow):
         self.name, self.node = name, node
         self.bases = node.bases
         self.methods, self.attrs = {}, {}
@@ -104,7 +104,7 @@ class ClassInfo:
                 for target, value in assignments(stmt):
                     if isinstance(target, ast.Name):
                         self.attrs.setdefault(target.id, []).append(value)
-        end = flow.ends.get(id(node)) if flow is not None else None
+        end = flow.ends.get(id(node))           # None for a class the flow never reached
         for method in list(self.methods) if end is not None else ():
             declared = [d for d in behind(flow, method, end.get(method, ()))[0]
                         if isinstance(d, FUNCTIONS)]
@@ -377,9 +377,8 @@ class Binding:
         self.order, self.node = 0, None
 
 
-OPAQUE = Binding('opaque')
 NOWHERE = frozenset()
-UNKNOWN_NAME = frozenset([OPAQUE])
+UNKNOWN_NAME = frozenset([Binding('opaque')])
 
 
 class Block:
@@ -445,7 +444,6 @@ class Flow:
         args = node.args
         every = args.posonlyargs + args.args + args.kwonlyargs + \
             [a for a in (args.vararg, args.kwarg) if a]
-        body = [node.body] if isinstance(node, ast.Lambda) else node.body
         names = {a.arg for a in every}
         outer = set()
         for child in own_nodes(node):
@@ -465,9 +463,9 @@ class Flow:
                 '__new__', '__init_subclass__', '__class_getitem__') else 'instance'
             env[first[0].arg] = frozenset([Binding('self', (kind, owner))])
         if isinstance(node, ast.Lambda):
-            self._expression(body[0], block, env)
+            self._expression(node.body, block, env)
         else:
-            self._body(body, block, env)
+            self._body(node.body, block, env)
         self._finish(block)
 
     # ------------------------------------------------------------ names
@@ -951,6 +949,11 @@ def decorated(node, *names):
                for d in getattr(node, 'decorator_list', ()))
 
 
+def is_property(node):
+    """Whether a method runs when its name is read."""
+    return decorated(node, 'property', 'cached_property')
+
+
 class PyIndex:
     """The parsed Python modules of one extraction."""
 
@@ -1152,7 +1155,8 @@ class PyIndex:
         return self._agreed(found, path, node, name)
 
     def _agreed(self, entities, path, node, text):
-        """The one thing several answers mean, or None; a disagreement is put on record."""
+        """The one thing several answers mean, or None. A disagreement is put on record
+        under the place it was read at, when `node` gives one."""
         found = {}
         for entity in entities:
             if entity.key not in found or entity.typed:     # the less sure of two that agree
@@ -1248,43 +1252,54 @@ class PyIndex:
         module = self.modules.get(path)
         return module.classes.get(name) if module else None
 
-    def bases(self, path, name):
-        """The direct bases of a class, as entities (external ones included)."""
+    def _parents(self, path, name):
+        """The direct bases of a class, in the order it names them: (path, class) for one
+        the extraction declares and (None, dotted name) for one it does not."""
         info = self.class_info(path, name)
         out = []
         for base in (info.bases if info else ()):
             if isinstance(base, ast.Subscript):     # Generic[T], Repository[Book]
                 base = base.value
             entity = self.resolve_expr(path, base)
-            if entity is not None:
-                out.append(entity)
+            if entity is not None and entity.kind == 'class' and not entity.rest:
+                out.append((entity.path, entity.name))
+            elif entity is not None and (entity.kind == 'external' or entity.rest):
+                out.append((None, '.'.join((entity.name or '',) + entity.rest).strip('.')))
         return out
 
     def mro(self, path, name):
-        """(path, class) in method resolution order: C3, else depth first."""
+        """(path, class) in method resolution order, the classes of the extraction alone.
+
+        The bases declared outside it are left out before the order is worked out, and the
+        answer is kept: this is the order every lookup of the index goes by.
+        """
         key = (path, name)
-        if key in self._mro:
-            return self._mro[key]
-        self._mro[key] = [key]                      # a cycle stops here
-        parents = [(b.path, b.name) for b in self.bases(path, name)
-                   if b.kind == 'class' and not b.rest and (b.path, b.name) != key]
-        merged = c3_merge([list(self.mro(*p)) for p in parents] + [parents])
-        if merged is None:
-            merged = []
-            for parent in parents:
-                merged += [k for k in self.mro(*parent) if k not in merged]
-        self._mro[key] = [key] + [k for k in merged if k != key]
+        if key not in self._mro:
+            self._mro[key] = [key]                      # a cycle stops here
+            parents = [p for p in self._parents(path, name) if p[0] is not None and p != key]
+            merged = linearized([self.mro(*p) for p in parents], parents)
+            self._mro[key] = [key] + [k for k in merged if k != key]
         return self._mro[key]
+
+    def full_mro(self, path, name):
+        """The MRO with the bases declared outside the extraction in their place.
+
+        Those are (None, dotted name); what they inherit from is not known here, so each
+        stands alone. A class already on the way down is not entered again.
+        """
+        def order(owner, around):
+            parents = [p for p in self._parents(*owner) if p not in around]
+            return [owner] + linearized(
+                [order(p, around | {p}) if p[0] is not None else [p] for p in parents], parents)
+        return order((path, name), {(path, name)})
 
     def external_bases(self, path, name):
         """Dotted names of the bases declared outside the extraction, over the MRO."""
         out = []
         for owner in self.mro(path, name):
-            for base in self.bases(*owner):
-                if base.kind == 'external' or base.rest:
-                    dotted = '.'.join((base.name or '',) + base.rest).strip('.')
-                    if dotted and dotted not in out:
-                        out.append(dotted)
+            for at, dotted in self._parents(*owner):
+                if at is None and dotted and dotted not in out:
+                    out.append(dotted)
         return out
 
     def find_method(self, path, name, method, after=None):
@@ -1428,32 +1443,11 @@ class PyIndex:
                 if read:
                     attr, (base, after) = read
                     found = self.find_method(*(base or (path, name)), attr, after)
-                    if found is None or not decorated(self.class_info(*found).methods[attr],
-                                                      'property', 'cached_property'):
+                    if found is None or not is_property(self.class_info(*found).methods[attr]):
                         continue
             if read:
                 out.append(read)
         return out
-
-    def full_mro(self, path, name):
-        """The MRO with the bases declared outside the extraction in their place.
-
-        Those are (None, dotted name); what they inherit from is not known here.
-        """
-        def order(owner, around):
-            parents = []
-            for base in self.bases(*owner):
-                if base.kind == 'class' and not base.rest:
-                    if (base.path, base.name) not in around:
-                        parents.append((base.path, base.name))
-                elif base.kind == 'external' or base.rest:
-                    parents.append((None, '.'.join((base.name or '',) + base.rest).strip('.')))
-            above = [order(p, around | {p}) if p[0] is not None else [p] for p in parents]
-            merged = c3_merge(above + [parents])
-            if merged is None:
-                merged = list(dict.fromkeys(k for one in above for k in one))
-            return [owner] + merged
-        return order((path, name), {(path, name)})
 
     def class_values(self, path, name, attr):
         """The values assigned to a class attribute, by the nearest class of the MRO."""
@@ -1505,7 +1499,7 @@ class PyIndex:
             if owner is not None:
                 here = (entity.path, entity.name)
                 node = self.class_info(*owner).methods[attr]
-                if decorated(node, 'property', 'cached_property'):
+                if is_property(node):
                     typed = node.returns and self._annotation(owner[0], node.returns)
                     return typed or entity.with_rest(attr)
                 return Entity('method', owner[0], owner[1], attr,
@@ -1523,22 +1517,13 @@ class PyIndex:
                 continue
             values = [v for v in info.attrs.get(attr, []) +
                       [value for _, value in info.self_attrs.get(attr, [])] if not is_none(v)]
-            hit = self._one([self.resolve_expr(path, v) for v in values]) if values else None
+            found = [self.resolve_expr(path, v) for v in values]
+            hit = self._agreed(found, path, None, attr) if found and not any(
+                entity is None or entity.rest for entity in found) else None
             hit = self._or_declared(hit, path, info.self_types.get(attr))
             if hit is not None or values:
                 return hit
         return None
-
-    @staticmethod
-    def _one(entities):
-        """The single entity a set of assignments agrees on, or None."""
-        found = {}
-        for entity in entities:
-            if entity is None or entity.rest:
-                return None
-            if entity.key not in found or entity.typed:
-                found[entity.key] = entity
-        return next(iter(found.values())) if len(found) == 1 else None
 
     def _dispatched(self, base, found, path, node):
         """`found`, what an attribute of `base` is, unless the object decides.
@@ -1690,10 +1675,10 @@ def is_none(node):
     return isinstance(node, ast.Constant) and node.value is None
 
 
-def source_text(node, limit=60):
+def source_text(node):
     """An expression as it would be written, cut short: what a report calls it."""
     text = ast.unparse(node)
-    return text if len(text) <= limit else text[:limit - 3] + '...'
+    return text if len(text) <= 60 else text[:57] + '...'
 
 
 def c3_merge(sequences):
@@ -1709,6 +1694,13 @@ def c3_merge(sequences):
         out.append(head)
         sequences = [rest for rest in ([k for k in s if k != head] for s in sequences) if rest]
     return out
+
+
+def linearized(above, parents):
+    """What a class inherits, in order, given its bases and the order of each of them:
+    the C3 merge and, for a hierarchy that has none, each base in turn, depth first."""
+    merged = c3_merge(above + [parents])
+    return merged if merged is not None else list(dict.fromkeys(k for one in above for k in one))
 
 
 class CallCollector:
@@ -1794,13 +1786,7 @@ class CallCollector:
         if entity is not None:
             self._emit(caller, entity, node.lineno, self._unproven(entity), own,
                        self.index.own_read(self.path, func, node.args))
-        if not isinstance(func, ast.Name):
-            # `A().b(x)` and `f(x).c()`: the inner call is a call of its own
-            inner = func
-            while isinstance(inner, ast.Attribute):
-                inner = inner.value
-            if not isinstance(inner, ast.Name):
-                self._statement(inner, caller, owner, inside)
+        self._beneath(func, caller, owner, inside)
         type_test = isinstance(func, ast.Name) and func.id in self.TYPE_TESTS
         for arg in node.args[:1] if type_test and func.id != 'cast' else (
                 node.args[1:] if type_test else node.args):
@@ -1841,12 +1827,15 @@ class CallCollector:
                     self._emit(caller, entity, node.lineno, 'ref', owner if inside else None,
                                self.index.own_read(self.path, node))
                 return
-        if isinstance(node, ast.Attribute):
-            inner = node.value
-            while isinstance(inner, ast.Attribute):
-                inner = inner.value
-            if not isinstance(inner, ast.Name):
-                self._statement(inner, caller, owner, inside)
+        self._beneath(node, caller, owner, inside)
+
+    def _beneath(self, node, caller, owner, inside):
+        """Read what a dotted expression hangs from, unless that is a plain name:
+        in `A().b(x)` and `f(x).c()` the inner call is a call of its own."""
+        while isinstance(node, ast.Attribute):
+            node = node.value
+        if not isinstance(node, ast.Name):
+            self._statement(node, caller, owner, inside)
 
     def _is_alias(self, node):
         held = self.flow.reads.get(id(node), NOWHERE)
@@ -1866,15 +1855,14 @@ class CallCollector:
                 return entity, '.'.join(reversed(names))
         return None, ''
 
-    def _emit(self, caller, entity, line, kind, own, mine=None):
+    def _emit(self, caller, entity, line, kind, own, mine):
         if mine and own and (entity.kind in ('method', 'super')
                              or entity.rest and own == (entity.path, entity.name)):
             # self.go(), super().go(): what runs is the `go` the class of the object finds,
             # so there is one edge per method it may be, each saying for which classes
             attr, start = mine
             for target, classes in self.index.own_targets(own, start, attr).items():
-                if not decorated(self.index.class_info(*target).methods[attr],
-                                 'property', 'cached_property'):
+                if not is_property(self.index.class_info(*target).methods[attr]):
                     self._add(caller, target[0], f'{target[1]}.{attr}', line, kind, '', classes,
                               'super' if any(start) else 'self')
             return
