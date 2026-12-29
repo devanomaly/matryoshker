@@ -12,6 +12,7 @@ Reference: docs/data-contract.md, sections 4 and 5.
 import hashlib
 import json
 import re
+from typing import NamedTuple, Optional
 
 try:
     from _common import norm_path, read_json, warn
@@ -277,43 +278,49 @@ def parse_entry_point(raw, find_file, default_label=''):
             'symbol': symbol or None}, None
 
 
-def citations(uc):
-    """[(kind, citation)] of everything a use-case cites: hops, entry points, frames.
-
-    The status of a frame does not take its citation out: only the whole use-case
-    marked `outdated` is excused, and that is for the caller to say.
-    """
-    return [('hop', raw) for raw in uc['hops']] + \
-        [('entry', raw) for raw in uc['entry_points']] + \
-        [('frame', str(frame.get('hop') or '')) for frame in uc.get('frames') or []
-         if isinstance(frame, dict)]
+class Resolved(NamedTuple):
+    """What one citation of a use-case resolves to (`resolve_use_case`)."""
+    kind: str               # 'hop', 'entry' or 'frame'
+    raw: str                # the citation as written in the registry
+    file: Optional[int]     # index of the file it names; None when it names no file of the map
+    symbol: str             # what it names in that file, a line reference included; '' when
+    #                         it is the whole file
+    why: Optional[str]      # None when it holds: the whole file, or a symbol the file has.
+    #                         Else the sentence that says why not
+    code: Optional[str]     # of BROKEN_CODES, when `why` is proved: no such file, no such
+    #                         symbol, a name that may be several. None when it holds, and
+    #                         when the symbol was only looked for where nothing is proved
+    parsed: Optional[dict]  # the hop or the entry point as the map writes it; None with no file
 
 
 def resolve_use_case(uc, find_file, missing=None):
-    """What each citation of one use-case resolves to, in the order of `citations`.
+    """A Resolved for each citation of one use-case: hops, entry points, frames, in that order.
 
-    The one place that says it, for the map, for --strict and for check.py. Each is
-    {'k': kind, 'c': the citation as written, 'found', 'why'}:
-
-      found  the parsed hop or entry point, or None when it names no file of the map
-      why    None when it holds: the whole file, or a symbol the file has. A Reason when
-             it is proved not to: no such file, no such symbol, a name that may be several.
-             A plain sentence when the symbol was only looked for where nothing is proved.
-
-    `missing(file index, symbol)` is what the caller knows about the code; a Python file
-    is answered by `missing_symbol` for all of them. A citation whose `why` is a Reason
-    has no target: nothing may be drawn from it as if it had one.
+    The one place that says what a citation resolves to, for the map, for --strict and
+    for check.py. `missing(file index, symbol)` is what the caller knows about the code:
+    None when the file has the symbol, a Reason when it is proved not to, a plain
+    sentence when that is only a doubt. A Python file is answered by `missing_symbol`
+    for all of them. A citation that has a `code` has no target: nothing may be drawn
+    from it as if it had one. The status of a frame does not take its citation out: only
+    the whole use-case marked `outdated` is excused, and that is for the caller to say.
     """
+    cited = [('hop', raw) for raw in uc['hops']] + \
+        [('entry', raw) for raw in uc['entry_points']] + \
+        [('frame', str(frame.get('hop') or '')) for frame in uc.get('frames') or []
+         if isinstance(frame, dict)]
     resolved = []
-    for kind, raw in citations(uc):
+    for kind, raw in cited:
         if kind == 'entry':
-            found, why = parse_entry_point(raw, find_file, uc['name'])
+            parsed, why = parse_entry_point(raw, find_file, uc['name'])
         else:
-            found, why = parse_hop(raw, find_file)
-        symbol = found and (found['symbol'] if kind == 'entry' else found['s'])
+            parsed, why = parse_hop(raw, find_file)
+        file, symbol = None, ''
+        if parsed:
+            file, symbol = parsed['i'], parsed['symbol' if kind == 'entry' else 's'] or ''
         if symbol and missing is not None:
-            why = missing(found['i'], symbol)
-        resolved.append({'k': kind, 'c': raw, 'found': found, 'why': why})
+            why = missing(file, symbol)
+        resolved.append(Resolved(kind, raw, file, symbol, why,
+                                 why.code if isinstance(why, Reason) else None, parsed))
     return resolved
 
 
