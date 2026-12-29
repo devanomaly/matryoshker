@@ -26,8 +26,7 @@ import re
 try:
     from _common import kb, norm_path, read_json, warn, warn_python_version, write_text
     from config import load_config
-    from entry_points import (get_parser, merge_entry_points, outside_routes, parser_drops,
-                              reset_parser_drops)
+    from entry_points import get_parser, merge_entry_points
     from pyindex import PyIndex
     from prep_data import add_missing_declarations
     from usecases import (KINDS, Reason, load_usecases, make_file_finder, missing_symbol,
@@ -36,8 +35,7 @@ except ImportError:  # run as a module: python -m pipeline.prep_extra
     from pipeline._common import (kb, norm_path, read_json, warn, warn_python_version,
                                   write_text)
     from pipeline.config import load_config
-    from pipeline.entry_points import (get_parser, merge_entry_points, outside_routes,
-                                       parser_drops, reset_parser_drops)
+    from pipeline.entry_points import get_parser, merge_entry_points
     from pipeline.prep_data import add_missing_declarations
     from pipeline.pyindex import PyIndex
     from pipeline.usecases import (KINDS, Reason, load_usecases, make_file_finder,
@@ -99,21 +97,14 @@ def build_symbols(results):
 
 
 def run_parsers(config, repo_root, class_file, path_index, index=None):
-    """Run the configured route parsers and return their entry points, with file indices.
-
-    What the parsers log (the drops, the routes that lead outside) is of this run alone:
-    nothing an earlier one logged is left, also when there is no parser to run.
-    """
-    reset_parser_drops()
+    """Run the configured route parsers. Returns their entry points, with file indices, the
+    routes that lead outside the map, and how many routes they dropped."""
     parsers = config['entry_points']['parsers'] if config else []
-    if not parsers:
-        return []
-
     declares_files = any(parser['files'] for parser in parsers)
     if declares_files and not repo_root:
         raise SystemExit('--repo: required because entry_points.parsers declares files')
 
-    entry_points = []
+    entry_points, outside, drops = [], [], 0
     for n, entry in enumerate(parsers):
         module = get_parser(entry['name'], '--config')
         files = []
@@ -125,13 +116,12 @@ def run_parsers(config, repo_root, class_file, path_index, index=None):
         options = {k: v for k, v in entry.items() if k not in ('name', 'files')}
         extras = {'index': index, 'repo_root': repo_root} if index is not None and \
             getattr(module, 'USES_INDEX', False) else {}
-        outside = outside_routes()
+        # Each parser counts its places from zero; the ones listed first in the config go first.
         start = max([r[0] for e in entry_points for r in e.get('routes', ())]
                     + [r[0] for r in outside], default=-1) + 1
-        known = len(outside)
-        found = module.parse(files, class_file, options, **extras)
-        for route in outside[known:]:   # the ones this parser added, counted from zero too
-            route[0] += start
+        found, beyond, dropped = module.parse(files, class_file, options, **extras)
+        outside += [[start + at, *rest] for at, *rest in beyond]
+        drops += dropped
         for parsed in found:
             file_index = path_index.get(parsed['path'])
             if file_index is None:      # a parser only returns paths taken from class_file
@@ -153,10 +143,9 @@ def run_parsers(config, repo_root, class_file, path_index, index=None):
             if runs:
                 entry['runs'] = runs
             if parsed.get('routes'):
-                # Each parser counts from zero; the ones listed first in the config go first.
                 entry['routes'] = [[start + at, *rest] for at, *rest in parsed['routes']]
             entry_points.append(entry)
-    return entry_points
+    return entry_points, outside, drops
 
 
 def tagged(entry, one, uc, position):
@@ -329,7 +318,8 @@ def main():
         for class_name in s['classes']:
             class_file.setdefault(class_name, path)
 
-    parsed = run_parsers(config, args.repo, class_file, path_index, index)
+    parsed, outside, parser_drops = run_parsers(config, args.repo, class_file, path_index,
+                                                index)
 
     totals = {'resolved': 0, 'dropped': 0, 'use_cases': 0}
     find_file = make_file_finder(path_index, config['hop_path_prefixes'] if config else ())
@@ -345,7 +335,7 @@ def main():
              f'{len(fallback)} fallback, {merged_away} duplicates merged')
 
     problems = [f'{count} {what}' for count, what in (
-        (totals.get('stale', 0) + parser_drops(), 'citations dropped'),
+        (totals.get('stale', 0) + parser_drops, 'citations dropped'),
         (totals.get('missing', 0), 'cited symbols missing')) if count]
     if args.strict and problems:
         warn('strict: ' + ', '.join(problems))
@@ -361,8 +351,8 @@ def main():
         report_gaps(index)
 
     extra = {'nfiles': len(results), 'entry_points': entry_points, 'calls': calls}
-    if outside_routes():
-        extra['outside_routes'] = outside_routes()
+    if outside:
+        extra['outside_routes'] = outside
     nbytes = write_text(args.out, json.dumps(extra, ensure_ascii=False, separators=(',', ':')))
     print(f'entry_points={len(entry_points)} calls: internal={total_internal} '
           f'cross={total_cross} -> {args.out} ({kb(nbytes)}KB)')

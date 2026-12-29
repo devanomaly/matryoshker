@@ -18,13 +18,14 @@ import shutil
 import subprocess
 import sys
 import warnings
+from collections import namedtuple
 from random import Random
 
 import pytest
 
 from conftest import skip_without_node_binary
 from pipeline import inject, prep_extra
-from pipeline.entry_points import django_drf, merge_entry_points, outside_routes, portable
+from pipeline.entry_points import django_drf, merge_entry_points, portable
 from pipeline.pyindex import PyIndex
 
 FIXTURE = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'fixtures', 'django-urls')
@@ -75,11 +76,17 @@ def index_of(root):
     return PyIndex(root, sorted(paths))
 
 
+# What one run of the parser gives for a project, and the index it read the project from.
+Parsed = namedtuple('Parsed', 'entries index outside drops')
+
+
 def parse(root, files, **options):
     index = index_of(root)
     classes = {c: p for p, m in index.modules.items() for c in m.classes}
-    return django_drf.parse([os.path.join(root, *f.split('/')) for f in files], classes,
-                            options, index=index, repo_root=root), index
+    entries, outside, drops = django_drf.parse(
+        [os.path.join(root, *f.split('/')) for f in files], classes, options, index=index,
+        repo_root=root)
+    return Parsed(entries, index, outside, drops)
 
 
 def table(entries):
@@ -101,7 +108,7 @@ def parsed():
 
 
 def test_every_route_django_serves_is_found_and_no_other(parsed):
-    found = table(parsed[0])
+    found = table(parsed.entries)
     assert DJANGO - found == set(), 'routes Django serves and the parser missed'
     assert found - DJANGO == set(), 'routes the parser made up'
 
@@ -110,7 +117,7 @@ HOMES = {'ArchiveViewSet': 'shop/views.py'}
 
 
 def test_every_entry_is_in_the_file_that_has_it_and_only_once(parsed):
-    entries, index = parsed
+    entries, index = parsed.entries, parsed.index
     for entry in entries:
         name = entry['symbol'].split('.')[0]
         module = index.modules[entry['path']]
@@ -123,32 +130,29 @@ def test_every_entry_is_in_the_file_that_has_it_and_only_once(parsed):
 
 
 def test_no_files_means_the_whole_url_configuration(parsed):
-    assert table(parse(FIXTURE, [])[0]) == table(parsed[0])
+    assert table(parse(FIXTURE, []).entries) == table(parsed.entries)
 
 
 def test_a_listed_app_keeps_only_its_routes_at_their_real_mounts():
-    routes = {route for route, _, _ in table(parse(FIXTURE, ['shop/urls.py'])[0])}
+    routes = {route for route, _, _ in table(parse(FIXTURE, ['shop/urls.py']).entries)}
     assert routes == {'/shop/stock/<int:pk>', '/legacy/stock/<int:pk>', '/shop/picks',
                       '/legacy/picks'}
 
 
 def test_the_mount_django_knows_beats_route_prefix(capsys):
-    entries, _ = parse(FIXTURE, ['project/urls.py'], route_prefix='/api')
+    entries = parse(FIXTURE, ['project/urls.py'], route_prefix='/api').entries
     assert table(entries) == DJANGO
     assert not [e for e in entries if e['label'].startswith('/api/api')]
     assert 'route_prefix "/api" not applied' in capsys.readouterr().err
 
 
 def test_a_route_into_a_dependency_is_reported_and_is_not_a_drop(capsys):
-    from pipeline import entry_points
-    entry_points.reset_parser_drops()
-    parse(FIXTURE, ['project/urls.py'])
-    assert entry_points.parser_drops() == 0
+    assert parse(FIXTURE, ['project/urls.py']).drops == 0
     assert 'lead outside the extraction: /schema/' in capsys.readouterr().err
 
 
 def test_an_inherited_route_says_where_it_is_declared(parsed):
-    by_label = {e['label']: e for e in parsed[0]}
+    by_label = {e['label']: e for e in parsed.entries}
     exported = by_label['GET /api/orders/export/<kind>']
     assert (exported['symbol'], exported['path']) == ('OrderViewSet.export', 'shop/views.py')
     assert (exported['via'], exported['via_path']) == ('ExportMixin.export', 'shop/base.py')
@@ -157,7 +161,7 @@ def test_an_inherited_route_says_where_it_is_declared(parsed):
 
 
 def test_a_view_mounted_twice_is_one_entry_with_both_addresses(parsed):
-    entries, index = parsed
+    entries, index = parsed.entries, parsed.index
     at = {p: i for i, p in enumerate(sorted(index.modules))}
     merged = merge_entry_points([dict(e, i=at[e['path']]) for e in entries], [], [])
     cart = next(e for e in merged if e['symbol'] == 'CartView.get')
@@ -169,7 +173,7 @@ def test_a_route_nothing_mounts_is_kept_under_the_prefix(tmp_path):
     (tmp_path / 'api.py').write_text(
         'from views import Thing\nfrom lib import DefaultRouter\n'
         'api = DefaultRouter()\napi.register("things", Thing)\n', encoding='utf-8')
-    entries, _ = parse(str(tmp_path), ['api.py'], route_prefix='/v1')
+    entries = parse(str(tmp_path), ['api.py'], route_prefix='/v1').entries
     assert [e['label'] for e in entries] == ['/v1/things', 'GET /v1/things']
 
 
@@ -179,7 +183,7 @@ def test_two_files_that_include_each_other_end(tmp_path):
             f'from django.urls import include, path\ndef view(request): pass\n'
             f'urlpatterns = [path("{one}/", view), path("x/", include("{other}"))]\n',
             encoding='utf-8')
-    entries, _ = parse(str(tmp_path), ['a.py', 'b.py'])
+    entries = parse(str(tmp_path), ['a.py', 'b.py']).entries
     assert {e['label'] for e in entries} == {'/a/', '/x/b/'}
 
 
@@ -194,9 +198,9 @@ def test_a_regex_route_reads_like_a_route(pattern, route):
 
 def test_run_parsers_turns_the_declaring_file_into_an_index(parsed):
     config = {'entry_points': {'parsers': [{'name': 'django-drf', 'files': []}]}}
-    index = parsed[1]
+    index = parsed.index
     at = {p: i for i, p in enumerate(sorted(index.modules))}
-    entries = prep_extra.run_parsers(config, FIXTURE, {}, at, index)
+    entries, _, _ = prep_extra.run_parsers(config, FIXTURE, {}, at, index)
     exported = next(e for e in entries if e['symbol'] == 'OrderViewSet.export')
     assert exported['vi'] == at['shop/base.py']
 
@@ -249,7 +253,7 @@ def test_an_inherited_route_lists_what_the_project_runs_for_it(tmp_path):
     """Hooks the framework calls, overrides found from the mounted class, `super()`."""
     for name, text in INHERITED.items():
         (tmp_path / name).write_text(text, encoding='utf-8')
-    entries, index = parse(str(tmp_path), ['urls.py'])
+    entries, index, _, _ = parse(str(tmp_path), ['urls.py'])
     runs = {e['symbol']: {s for _, s in e.get('runs', [])} for e in entries}
     reading = {'Tenant.get_queryset', 'Books.narrow'}
     assert runs == {
@@ -260,7 +264,7 @@ def test_an_inherited_route_lists_what_the_project_runs_for_it(tmp_path):
     config = {'entry_points': {'parsers': [{'name': 'django-drf', 'files': ['urls.py']}]}}
     at = {p: i for i, p in enumerate(sorted(index.modules))}
     merged = merge_entry_points(
-        prep_extra.run_parsers(config, str(tmp_path), {}, at, index), [], [])
+        prep_extra.run_parsers(config, str(tmp_path), {}, at, index)[0], [], [])
     update = next(e for e in merged if e['symbol'] == 'Books.update')
     assert sorted(update['runs']) == [[at['base.py'], 'Tenant.get_queryset'],
                                       [at['views.py'], 'Books.narrow'],
@@ -321,9 +325,9 @@ def test_each_parser_numbers_its_outside_routes_after_the_ones_before(tmp_path):
     index = index_of(str(tmp_path))
     at = {p: i for i, p in enumerate(sorted(index.modules))}
     parser = {'name': 'django-drf', 'files': ['urls.py']}
-    entries = prep_extra.run_parsers({'entry_points': {'parsers': [parser, parser]}},
-                                     str(tmp_path), {}, at, index)
-    assert [r[:2] for r in outside_routes()] == [[0, '/about/'], [3, '/about/']]
+    entries, outside, _ = prep_extra.run_parsers(
+        {'entry_points': {'parsers': [parser, parser]}}, str(tmp_path), {}, at, index)
+    assert [r[:2] for r in outside] == [[0, '/about/'], [3, '/about/']]
     assert [r[0] for e in entries for r in e['routes']] == [2, 5]
 
 
@@ -369,22 +373,28 @@ def test_a_rewritten_pattern_takes_in_python_what_the_pattern_takes():
         assert [bool(re.fullmatch(text, t)) for t in TEXTS] == takes, (pattern, text)
 
 
-def test_a_rewritten_pattern_takes_in_javascript_what_the_pattern_takes():
-    """With no flag and with `u`, the two ways a page may build the expression."""
+def taken_otherwise_in_javascript(rows):
+    """[name, pattern, flags, text] wherever a JavaScript RegExp, built with no flag or with
+    `u`, the two ways a page may build it, takes a text and Python does not, or the reverse.
+    `rows` are (name, pattern, texts, whether Python takes each)."""
     skip_without_node_binary()
     script = '''
 const rows = JSON.parse(require('fs').readFileSync(0, 'utf8')), bad = [];
-for (const [pattern, text, takes, texts] of rows) for (const flags of ['', 'u']) {
+for (const [name, text, texts, takes] of rows) for (const flags of ['', 'u']) {
   const rx = new RegExp('^(?:' + text + ')$', flags);
-  texts.forEach((t, n) => { if (rx.test(t) !== takes[n]) bad.push([pattern, flags, t]); });
+  texts.forEach((t, n) => { if (rx.test(t) !== takes[n]) bad.push([name, text, flags, t]); });
 }
 console.log(JSON.stringify(bad));
 '''
-    done = subprocess.run(['node', '-e', script], capture_output=True, text=True,
-                          encoding='utf-8',
-                          input=json.dumps([row + (TEXTS,) for row in rewritten()]))
+    done = subprocess.run(['node', '-e', script], input=json.dumps(rows), capture_output=True,
+                          text=True, encoding='utf-8')
     assert done.returncode == 0, done.stderr
-    assert json.loads(done.stdout) == []
+    return json.loads(done.stdout)
+
+
+def test_a_rewritten_pattern_takes_in_javascript_what_the_pattern_takes():
+    assert taken_otherwise_in_javascript(
+        [(pattern, text, TEXTS, takes) for pattern, text, takes in rewritten()]) == []
 
 
 @pytest.mark.parametrize('pattern', NOT_PORTABLE)

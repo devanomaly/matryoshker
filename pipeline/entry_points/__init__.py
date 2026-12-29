@@ -6,33 +6,29 @@ three sources (route parsers, use-case declarations, first-hop fallback) which
 `merge_entry_points` merges into one entry per (file, symbol) — keeping the declared
 label, the parser's route and the use-cases involved — and orders.
 
-A parser module exposes `parse(files, class_file, options) -> list[dict]`, where each
-dict is {'label', 'kind', 'path', 'symbol'} and `path` is a file of the extraction, so
+A parser module exposes `parse(files, class_file, options)`, which returns what one run
+found and keeps nothing: `(entries, outside, drops)`. Each entry is a dict
+{'label', 'kind', 'path', 'symbol'} and `path` is a file of the extraction, so
 the caller can always turn it into a file index. A parser never sees or invents file
 indices. It may add `route` (when the label is more than the route), `via` (the class
 that really declares the symbol, when it is inherited), `via_path` (its file), `runs`
 (the (path, symbol) pairs an inherited symbol leads to in the project) and `routes`, a list
 of [place in the framework's order, address, verbs], with the pattern of the address as a
-fourth item when the address does not show all of it. Routes answered by code the map
-does not hold go to `record_outside_routes`, in the same form.
+fourth item when the address does not show all of it. `outside` lists, in the same form,
+the routes answered by code the map does not hold. `drops` is how many routes the parser
+could not map; it reports each on stderr itself, and `--strict` counts them.
 
 Reference: docs/data-contract.md, section 6.
 """
 try:
-    from _common import warn
     from usecases import KINDS
 except ImportError:  # imported as part of the package
-    from pipeline._common import warn
     from pipeline.usecases import KINDS
 
 from . import django_drf
 
 # Registry name -> parser module. A config names parsers by these keys.
 PARSERS = {'django-drf': django_drf}
-
-# Routes a parser could not map, since the last reset_parser_drops(). Parsers report
-# each drop on stderr themselves; the log exists so that --strict can see them.
-_DROPPED = []
 
 
 def get_parser(name, label='--config'):
@@ -42,38 +38,6 @@ def get_parser(name, label='--config'):
         available = ', '.join(sorted(PARSERS))
         raise SystemExit(f'{label}: unknown entry-point parser "{name}"; available: {available}')
     return parser
-
-
-# Routes that code outside the map answers, since the last reset_parser_drops().
-_OUTSIDE = []
-
-
-def reset_parser_drops():
-    """Clear the parser logs (called once before running the parsers)."""
-    _DROPPED.clear()
-    _OUTSIDE.clear()
-
-
-def record_parser_drop(parser, source_file, reason, what):
-    """Report one route a parser could not map, and remember it for --strict."""
-    _DROPPED.append((parser, source_file, reason, what))
-    warn(f'parser {parser} ({source_file}): dropped [{reason}]: {what}')
-
-
-def parser_drops():
-    """How many routes the parsers dropped since the last reset."""
-    return len(_DROPPED)
-
-
-def record_outside_routes(routes):
-    """Remember routes, as `[place, address, verbs]` or with a pattern after them, that
-    take addresses in the framework's order and lead to no file of the map."""
-    _OUTSIDE.extend(routes)
-
-
-def outside_routes():
-    """The routes recorded since the last reset; the caller may renumber their places."""
-    return _OUTSIDE
 
 
 # Where a colliding entry point takes its label and its kind from: a hand-written

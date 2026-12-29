@@ -16,7 +16,7 @@ carries the prefix it is really served under.
 Routes come out in the order Django tries them. One whose address an earlier pattern
 always takes is left out, and so is one that nothing mounts; both are listed on stderr.
 A pattern answered outside the project (a framework view, an installed package) keeps its
-place in that order and goes to `outside_routes`, since it can take an address from a
+place in that order and is returned apart, since it can take an address from a
 route of the map. A route whose address does not show all its pattern demands carries the
 pattern as well (`rx`).
 
@@ -1906,7 +1906,8 @@ def join_methods(entries):
 
 
 def parse(files, class_file, options, index=None, repo_root=None):
-    """Return the entry points of the url modules `files`.
+    """The entry points of the url modules `files`, the routes that lead outside the map,
+    and how many routes were dropped.
 
     `files` are absolute paths, `class_file` maps a top-level class name to the
     repo-relative file that declares it, and `options` is the config entry minus
@@ -1920,7 +1921,6 @@ def parse(files, class_file, options, index=None, repo_root=None):
     for key in options:
         if key not in OPTIONS:
             warn(f'warning: parser {NAME}: unknown option "{key}"')
-    from . import record_outside_routes, record_parser_drop
 
     alone = index is None
     if alone and files:
@@ -1930,7 +1930,7 @@ def parse(files, class_file, options, index=None, repo_root=None):
     roots = root_urlconfs(index) if index is not None else []
     if not listed and not roots:
         warn(f'warning: parser {NAME}: no files to scan; it produced no entry points')
-        return []
+        return [], [], 0
 
     drops = []
     # A class is looked up by its bare name only when there is no index to ask: with one, a
@@ -1973,9 +1973,10 @@ def parse(files, class_file, options, index=None, repo_root=None):
     wanted = set(listed)
     kept = [found.entry for found in alive if not wanted or wanted & set(found.chain)]
     entries = [entry for entry in kept if 'outside' not in entry]
-    record_outside_routes([entry['routes'][0] for entry in kept if 'outside' in entry])
-    for path, reason, what in dict.fromkeys(drops):
-        record_parser_drop(NAME, path, reason, what)
+    outside = [entry['routes'][0] for entry in kept if 'outside' in entry]
+    drops = list(dict.fromkeys(drops))
+    for path, reason, what in drops:
+        warn(f'parser {NAME} ({path}): dropped [{reason}]: {what}')
 
     def tell(found, what):
         if found:
@@ -1993,4 +1994,4 @@ def parse(files, class_file, options, index=None, repo_root=None):
          'say which of them answers first')
     tell([f'{what} ({why})' for what, why in dict.fromkeys(urls.unread)],
          'routes are on the map without their HTTP methods')
-    return join_methods(entries)
+    return join_methods(entries), outside, len(drops)
