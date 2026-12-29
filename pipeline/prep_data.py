@@ -285,9 +285,7 @@ def frame_proof(frame, parent, files, edge_set):
 
 
 def hops_without_frame(hops, frames, files):
-    """Every hop of a use-case that no frame cites, as (raw hop, explanation).
-
-    `hops` are the resolved citations of the hops that name a file.
+    """Every resolved hop of a use-case that no frame cites, as (raw hop, explanation).
 
     Every hop is a frame; not every frame is a hop. A hop matches a frame when both
     cite the same file and the same symbol. The hop may be the coarser of the two: a
