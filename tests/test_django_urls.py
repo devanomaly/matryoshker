@@ -113,9 +113,6 @@ def test_every_route_django_serves_is_found_and_no_other(parsed):
     assert found - DJANGO == set(), 'routes the parser made up'
 
 
-HOMES = {'ArchiveViewSet': 'shop/views.py'}
-
-
 def test_every_entry_is_in_the_file_that_has_it_and_only_once(parsed):
     entries, index = parsed.entries, parsed.index
     for entry in entries:

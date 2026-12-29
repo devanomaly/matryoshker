@@ -31,13 +31,17 @@ SETTINGS = ('SECRET_KEY = "x"\nROOT_URLCONF = "urls"\nALLOWED_HOSTS = ["*"]\n'
             'INSTALLED_APPS = ["django.contrib.contenttypes", "django.contrib.auth", '
             '"rest_framework"]\n')
 
-ASK = '''
+# How a script that asks Django starts: the project of the current folder, loaded for real.
+LOAD = '''
 import json, os, sys
 sys.path.insert(0, os.getcwd())
 sys.dont_write_bytecode = True
 os.environ["DJANGO_SETTINGS_MODULE"] = "settings"
 import django
 django.setup()
+'''
+
+ASK = LOAD + '''
 from django.urls import Resolver404, resolve
 out, here = [], os.getcwd()
 for verb, address in json.load(sys.stdin):
@@ -64,13 +68,7 @@ for verb, address in json.load(sys.stdin):
 print(json.dumps(out))
 '''
 
-RUN = '''
-import json, os, sys
-sys.path.insert(0, os.getcwd())
-sys.dont_write_bytecode = True
-os.environ["DJANGO_SETTINGS_MODULE"] = "settings"
-import django
-django.setup()
+RUN = LOAD + '''
 from django.test import RequestFactory
 from django.urls import resolve
 from django.views import View
@@ -633,13 +631,7 @@ def test_a_browser_reads_the_patterns_of_the_map_like_python(project):
     assert taken_otherwise_in_javascript(rows) == []
 
 
-ORDER = '''
-import json, os, sys
-sys.path.insert(0, os.getcwd())
-sys.dont_write_bytecode = True
-os.environ["DJANGO_SETTINGS_MODULE"] = "settings"
-import django
-django.setup()
+ORDER = LOAD + '''
 from django.urls import get_resolver
 def walk(resolver):
     for item in resolver.url_patterns:
@@ -824,12 +816,8 @@ def test_a_route_runs_the_methods_a_request_executes(tmp_path):
 # named on stdin its bases, and for every method a handler can reach on any of them what
 # that method calls on its object: `self.x(...)`, a property read through `self`, and
 # `super().x(...)`, the same method up the classes included.
-INSPECT = r"""
-import ast, importlib, inspect, json, os, sys, textwrap
-sys.path.insert(0, os.getcwd())
-os.environ["DJANGO_SETTINGS_MODULE"] = "settings"
-import django
-django.setup()
+INSPECT = LOAD + r"""
+import ast, importlib, inspect, textwrap
 HOMES = ["rest_framework." + m for m in ("views", "mixins", "generics", "viewsets")] + [
     "django.views.generic." + m for m in ("base", "detail", "edit", "list")]
 wanted, starts = json.load(sys.stdin)
