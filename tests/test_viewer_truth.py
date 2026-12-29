@@ -33,7 +33,7 @@ import sys
 import pytest
 
 import viewer_node
-from conftest import REPO_ROOT, skip_without_node, skip_without_node_binary
+from conftest import REPO_ROOT, skip_without_node, skip_without_node_binary, write
 from pipeline import prep_extra
 from pipeline.pyindex import PyIndex
 
@@ -101,11 +101,6 @@ for verb, address in json.loads(sys.argv[1]):
                 "answers": f"{view.cls.__name__}.{view.actions[verb.lower()]}"})
 print(json.dumps(out))
 '''
-
-
-def write(root, files):
-    for name, text in files.items():
-        (root / name).write_text(text, encoding='utf-8')
 
 
 def python(root, script, *args):

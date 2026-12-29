@@ -10,9 +10,9 @@ import sys
 
 import pytest
 
+import viewer_node
+from conftest import REPO_ROOT
 from pipeline import check, prep_data, prep_extra
-
-REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 LOANS = '''class Loans:
     def open(self, book):
@@ -780,8 +780,7 @@ def test_each_gate_fails_on_what_it_promises_and_outdated_is_the_way_out_of_all(
 
 def embedded(html):
     with open(html, encoding='utf-8') as fh:
-        return json.loads(re.search(r'<script type="application/json" id="data">(.*?)</script>',
-                                    fh.read(), re.S).group(1))
+        return json.loads(viewer_node.EMBEDDED.search(fh.read()).group(2))
 
 
 def test_the_map_keeps_what_broke_and_is_still_the_map_of_this_registry(repo, published):

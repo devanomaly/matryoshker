@@ -951,7 +951,7 @@ for (const [s0,t0] of IMP){
 
 // reverse index file -> use-cases (join on hops[].i; precision = file level).
 // Hops only, on purpose: frames are derived, and would inflate a curated signal
-// (data-contract 7.4). tests/test_viewer.py pins it.
+// (data-contract 7.4). tests/test_viewer_truth.py pins it.
 const ucByFile = new Map();
 UCS.forEach((u,j)=>{
   for (const h of u.hops){

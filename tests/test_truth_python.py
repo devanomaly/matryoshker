@@ -10,10 +10,10 @@ Reference: docs/data-contract.md, section 8.2.
 import importlib
 import os
 import sys
-import textwrap
 
 import pytest
 
+from conftest import write
 from pipeline import pyindex
 from pipeline.pyindex import PyIndex
 
@@ -22,13 +22,6 @@ def run(): return "run"
 def real(): return "real"
 def other(): return "other"
 '''
-
-
-def write(root, files):
-    for name, text in files.items():
-        path = root / name
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(textwrap.dedent(text), encoding='utf-8')
 
 
 def indexed(root, files, **options):

@@ -21,6 +21,7 @@ import pytest
 pytest.importorskip('django')
 pytest.importorskip('rest_framework')
 
+from conftest import write as write_files  # noqa: E402
 from pipeline.entry_points import django_drf  # noqa: E402
 from pipeline.pyindex import PyIndex  # noqa: E402
 from test_django_urls import parse, taken_otherwise_in_javascript  # noqa: E402
@@ -108,10 +109,7 @@ def ask(root, script, probes):
 
 
 def write(root, files):
-    for name, text in dict({'settings.py': SETTINGS}, **files).items():
-        path = root / name
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(text, encoding='utf-8')
+    write_files(root, dict({'settings.py': SETTINGS}, **files))
 
 
 CONVERTERS = {'int': '[0-9]+', 'slug': '[-a-zA-Z0-9_]+', 'path': '.+',

@@ -9,9 +9,10 @@ import sys
 
 import pytest
 
+from conftest import write
 from pipeline import prep_data, prep_extra, pyroots
 from pipeline.pyindex import PyIndex
-from test_truth_python import indexed, write
+from test_truth_python import indexed
 
 
 @pytest.fixture

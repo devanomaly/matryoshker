@@ -10,6 +10,7 @@ Reference: docs/data-contract.md.
 import os
 import shutil
 import sys
+import textwrap
 
 import pytest
 
@@ -22,6 +23,16 @@ CONFIG_DIR = os.path.join(REPO_ROOT, 'config')
 EXAMPLE_REPO = os.path.join(REPO_ROOT, 'examples', 'sample-drf')
 EXAMPLE_USECASES = os.path.join(EXAMPLE_REPO, 'usecases.json')
 VIEWER_TEMPLATE = os.path.join(REPO_ROOT, 'viewer', 'template.html')
+
+
+
+def write(root, files):
+    """Write {relative path: text} under `root`, folders included. A text may be indented
+    as a whole."""
+    for name, text in files.items():
+        path = root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(textwrap.dedent(text), encoding='utf-8')
 
 
 @pytest.fixture(scope='session')

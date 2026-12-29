@@ -23,7 +23,7 @@ from random import Random
 
 import pytest
 
-from conftest import skip_without_node_binary
+import viewer_node
 from pipeline import inject, prep_extra
 from pipeline.entry_points import django_drf, merge_entry_points, portable
 from pipeline.pyindex import PyIndex
@@ -374,19 +374,13 @@ def taken_otherwise_in_javascript(rows):
     """[name, pattern, flags, text] wherever a JavaScript RegExp, built with no flag or with
     `u`, the two ways a page may build it, takes a text and Python does not, or the reverse.
     `rows` are (name, pattern, texts, whether Python takes each)."""
-    skip_without_node_binary()
-    script = '''
-const rows = JSON.parse(require('fs').readFileSync(0, 'utf8')), bad = [];
+    return viewer_node.node('const rows = %s, bad = [];' % json.dumps(rows) + '''
 for (const [name, text, texts, takes] of rows) for (const flags of ['', 'u']) {
   const rx = new RegExp('^(?:' + text + ')$', flags);
   texts.forEach((t, n) => { if (rx.test(t) !== takes[n]) bad.push([name, text, flags, t]); });
 }
 console.log(JSON.stringify(bad));
-'''
-    done = subprocess.run(['node', '-e', script], input=json.dumps(rows), capture_output=True,
-                          text=True, encoding='utf-8')
-    assert done.returncode == 0, done.stderr
-    return json.loads(done.stdout)
+''')
 
 
 def test_a_rewritten_pattern_takes_in_javascript_what_the_pattern_takes():
