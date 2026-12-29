@@ -412,13 +412,14 @@ def examine(uc, code, find_file):
     problems, cited = [], []
     for one in resolve_use_case(uc, find_file,
                                 lambda i, symbol: code.missing(code.files[i], symbol)):
-        found, why = one['found'], one['why']
-        kind = 'entry point' if one['k'] == 'entry' else one['k']
-        if why is not None and (kind, why, one['c']) not in problems:
-            problems.append((kind, why, one['c']))
-        spot = found and (code.files[found['i']], found.get('symbol', found.get('s')) or '')
-        if why is None and spot not in cited:
-            cited.append(spot)
+        if one.why is None:
+            spot = (code.files[one.file], one.symbol)
+            if spot not in cited:
+                cited.append(spot)
+        else:
+            problem = ('entry point' if one.kind == 'entry' else one.kind, one.why, one.raw)
+            if problem not in problems:
+                problems.append(problem)
     return problems, cited
 
 
@@ -427,7 +428,7 @@ def fingerprints(cited, code):
             for path, symbol in sorted(cited)}
 
 
-def compare_lock(name, now, lock, resolved=True):
+def compare_lock(name, now, lock, resolved):
     """What changed under a verified use-case since it was sealed.
 
     `resolved` says that every citation holds; when one does not, that is the news, and

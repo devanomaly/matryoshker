@@ -30,7 +30,7 @@ try:
                               reset_parser_drops)
     from pyindex import PyIndex
     from prep_data import add_missing_declarations
-    from usecases import (KINDS, Reason, load_usecases, make_file_finder, missing_symbol,
+    from usecases import (KINDS, load_usecases, make_file_finder, missing_symbol,
                           report_citations, report_total, resolve_use_case)
 except ImportError:  # run as a module: python -m pipeline.prep_extra
     from pipeline._common import (kb, norm_path, read_json, warn, warn_python_version,
@@ -40,7 +40,7 @@ except ImportError:  # run as a module: python -m pipeline.prep_extra
                                        parser_drops, reset_parser_drops)
     from pipeline.prep_data import add_missing_declarations
     from pipeline.pyindex import PyIndex
-    from pipeline.usecases import (KINDS, Reason, load_usecases, make_file_finder,
+    from pipeline.usecases import (KINDS, load_usecases, make_file_finder,
                                    missing_symbol, report_citations, report_total,
                                    resolve_use_case)
 
@@ -163,8 +163,8 @@ def tagged(entry, one, uc, position):
     """An entry point with its use-case and, when the symbol of the citation it comes
     from is proved missing, the code of the reason under `broken`."""
     entry.update(uc=uc['name'], ucpos=position)
-    if isinstance(one['why'], Reason):
-        entry['broken'] = one['why'].code
+    if one.code:
+        entry['broken'] = one.code
     return entry
 
 
@@ -180,15 +180,15 @@ def collect_from_usecases(raw_ucs, find_file, totals, missing=None):
     declared, fallback = [], []
     for position, uc in enumerate(raw_ucs):
         resolved = resolve_use_case(uc, find_file, missing)
-        cited = [one for one in resolved if one['k'] == 'entry']
+        cited = [one for one in resolved if one.kind == 'entry']
         # 'uc' and 'ucpos' travel with the entry only as far as the merge, which
         # records the name in 'ucs' — ordered on the registry position, since the
         # merge walks the whole declared list before the fallback one — so the panel
         # can say which use-cases enter here (data-contract 6.2).
-        entries = [tagged(one['found'], one, uc, position) for one in cited if one['found']]
-        dropped = [(one['c'], one['why']) for one in cited if not one['found']]
-        notes = [(one['c'], one['why']) for one in cited
-                 if one['found'] and isinstance(one['why'], Reason)]
+        kept = [one for one in cited if one.file is not None]
+        entries = [tagged(one.parsed, one, uc, position) for one in kept]
+        dropped = [(one.raw, one.why) for one in cited if one.file is None]
+        notes = [(one.raw, one.why) for one in kept if one.code]
 
         totals['resolved'] += len(entries)
         totals['dropped'] += len(dropped)
@@ -200,11 +200,11 @@ def collect_from_usecases(raw_ucs, find_file, totals, missing=None):
         report_citations(uc['name'], 'entry points', len(entries), len(cited), dropped, notes)
 
         declared.extend(entries)
-        first = next((one for one in resolved if one['k'] == 'hop' and one['found']), None)
-        if not entries and first:
-            hop = first['found']
-            fallback.append(tagged({'label': uc['name'], 'kind': 'other', 'i': hop['i'],
-                                    'symbol': hop['s'] or None}, first, uc, position))
+        hop = next((one for one in resolved if one.kind == 'hop' and one.file is not None),
+                   None)
+        if not entries and hop:
+            fallback.append(tagged({'label': uc['name'], 'kind': 'other', 'i': hop.file,
+                                    'symbol': hop.symbol or None}, hop, uc, position))
     return declared, fallback
 
 

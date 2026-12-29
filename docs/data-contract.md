@@ -1370,7 +1370,8 @@ pipeline/
   _common.py           read_json / read_text / write_text / norm_path / warn / warn_python_version / kb
   config.py            load_config(path) -> dict with defaults applied, aliases resolved, deprecations warned
   usecases.py          load_usecases(path) -> list; CITATION & co.; make_file_finder; parse_hop; parse_entry_point;
-                       resolve_use_case(uc, find_file, missing) -> [{"k", "c", "found", "why"}] (5.4);
+                       resolve_use_case(uc, find_file, missing) -> [Resolved(kind, raw, file, symbol, why,
+                       code, parsed)] (5.4);
                        missing_symbol(index, path, symbol); told(uc) -> the digest of 7.4
   pyindex.py           PyIndex(repo_root, paths): imports, declarations, inheritance, calls (8.2)
   gitignore.py         ignore_filter(repo, exclude): what the extractor leaves out, for check.py (10.7)

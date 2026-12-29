@@ -32,18 +32,17 @@ try:
     from _common import kb, norm_path, read_json, warn, warn_python_version, write_text
     from config import load_config
     from pyindex import PyIndex
-    from usecases import (LINE_REF, ROLE_MAX_LEN, STATUSES, Reason, canonical_status,
-                          load_usecases, make_file_finder, missing_symbol, report_citations,
-                          report_total, resolve_use_case, told)
+    from usecases import (LINE_REF, ROLE_MAX_LEN, STATUSES, canonical_status, load_usecases,
+                          make_file_finder, missing_symbol, report_citations, report_total,
+                          resolve_use_case, told)
 except ImportError:  # run as a module: python -m pipeline.prep_data
     from pipeline._common import (kb, norm_path, read_json, warn, warn_python_version,
                                   write_text)
     from pipeline.config import load_config
     from pipeline.pyindex import PyIndex
-    from pipeline.usecases import (LINE_REF, ROLE_MAX_LEN, STATUSES, Reason,
-                                   canonical_status, load_usecases, make_file_finder,
-                                   missing_symbol, report_citations, report_total,
-                                   resolve_use_case, told)
+    from pipeline.usecases import (LINE_REF, ROLE_MAX_LEN, STATUSES, canonical_status,
+                                   load_usecases, make_file_finder, missing_symbol,
+                                   report_citations, report_total, resolve_use_case, told)
 
 # Contract version written into meta; see docs/data-contract.md.
 CONTRACT = 2
@@ -122,9 +121,6 @@ def add_missing_declarations(result, index):
 
 def build_files(es, categorize):
     """Flatten the structural extraction into file records + a path -> index map."""
-    if 'results' not in es:
-        raise SystemExit("--es: JSON has no 'results' key (expected the extract-structure output)")
-
     files, path_index = [], {}
     for result in es['results']:
         path = norm_path(result['path'])
@@ -172,9 +168,9 @@ def unverified_symbol(symbol, record, index=None):
     (usecases.missing_symbol): a proof, so it comes as a Reason, with a code for the map.
     Any other file is answered from the extractor's lists, which prove nothing: 'A.b' asks
     for a class A with a method b; 'X' accepts a class, a function or a method of any
-    class. Line references and empty symbols are not checked.
+    class. Line references are not checked.
     """
-    if not symbol or LINE_REF.match(symbol):
+    if LINE_REF.match(symbol):
         return None
     if index is not None and record['p'] in index.modules:
         return missing_symbol(index, record['p'], symbol)
@@ -289,7 +285,9 @@ def frame_proof(frame, parent, files, edge_set):
 
 
 def hops_without_frame(hops, frames, files):
-    """Every (hop, raw hop) of a use-case that no frame cites, as (raw hop, explanation).
+    """Every hop of a use-case that no frame cites, as (raw hop, explanation).
+
+    `hops` are the resolved citations of the hops that name a file.
 
     Every hop is a frame; not every frame is a hop. A hop matches a frame when both
     cite the same file and the same symbol. The hop may be the coarser of the two: a
@@ -301,11 +299,11 @@ def hops_without_frame(hops, frames, files):
     pairs |= {(i, s.rsplit('.', 1)[0]) for i, s in pairs if '.' in s}
     anywhere = {f['i'] for f in frames}
     missing = []
-    for hop, raw in hops:
-        if (hop['i'], hop['s']) in pairs or (not hop['s'] and hop['i'] in anywhere):
+    for hop in hops:
+        if (hop.file, hop.symbol) in pairs or (not hop.symbol and hop.file in anywhere):
             continue
-        cited = files[hop['i']]['p'] + (':' + hop['s'] if hop['s'] else '')
-        missing.append((raw, f'no frame cites {cited}'))
+        cited = files[hop.file]['p'] + (':' + hop.symbol if hop.symbol else '')
+        missing.append((hop.raw, f'no frame cites {cited}'))
     return missing
 
 
@@ -327,22 +325,21 @@ def build_frames(uc, resolved, files, imports, totals):
 
     name = uc['name']
     frames, citation_of, dropped, notes, bent = [], {}, [], [], {}
-    cited = iter([one for one in resolved if one['k'] == 'frame'])
+    cited = iter([one for one in resolved if one.kind == 'frame'])
     for raw in raw_frames:
         if not isinstance(raw, dict):
             dropped.append((str(raw), 'frame must be an object'))
             continue
         one = next(cited)
-        citation, hop, reason = one['c'], one['found'], one['why']
         frame_id = str(raw.get('id') or '')
         if not frame_id:
-            dropped.append((citation, 'frame without an "id"'))
+            dropped.append((one.raw, 'frame without an "id"'))
             continue
         if frame_id in citation_of:
             warn(f'warning: UC {name}: duplicate frame id "{frame_id}", keeping the first')
             continue
-        if hop is None:
-            dropped.append((citation, reason))
+        if one.file is None:
+            dropped.append((one.raw, one.why))
             continue
         edge, coerced = raw.get('edge') or 'call', False
         if edge not in FRAME_EDGES:
@@ -354,13 +351,13 @@ def build_frames(uc, resolved, files, imports, totals):
             bent[frame_id].append('edge "other" without an edge_note')
         if edge == 'entry' and parent_id:
             bent[frame_id].append('edge "entry" on a frame that has a parent')
-        if LINE_REF.match(hop['s']):
-            bent[frame_id].append(f'line reference "{hop["s"]}" in a frame citation')
-        if reason:
-            notes.append((citation, reason))
-        citation_of[frame_id] = citation
+        if LINE_REF.match(one.symbol):
+            bent[frame_id].append(f'line reference "{one.symbol}" in a frame citation')
+        if one.why:
+            notes.append((one.raw, one.why))
+        citation_of[frame_id] = one.raw
         frames.append({'id': frame_id, 'parent': parent_id,
-                       'e': edge, 'i': hop['i'], 's': hop['s'],
+                       'e': edge, 'i': one.file, 's': one.symbol,
                        'r': str(raw.get('role') or '')[:ROLE_MAX_LEN],
                        'reg': str(raw.get('registry') or ''),
                        'st': status_ceiling(canonical_status(raw.get('status') or uc['status'],
@@ -401,8 +398,9 @@ def build_frames(uc, resolved, files, imports, totals):
         frame['ok'] = frame['proof'] != 'fail'
     frames = [{key: frame[key] for key in FRAME_KEYS} for frame in frames]
 
-    unframed = hops_without_frame([(one['found'], one['c']) for one in resolved
-                                   if one['k'] == 'hop' and one['found']], frames, files)
+    unframed = hops_without_frame([one for one in resolved
+                                   if one.kind == 'hop' and one.file is not None],
+                                  frames, files)
     report_citations(name, 'frames', len(frames), len(frames) + len(dropped), dropped, notes,
                      [('hop without frame', why, raw) for raw, why in unframed])
 
@@ -428,17 +426,17 @@ def build_ucs(raw_ucs, files, find_file, totals, imports=(), index=None):
         before = {key: totals.get(key, 0) for key in STRICT_KEYS}
         resolved = resolve_use_case(
             uc, find_file, lambda i, symbol: unverified_symbol(symbol, files[i], index))
-        cited = [one for one in resolved if one['k'] == 'hop']
-        hops = [one['found'] for one in cited if one['found']]
-        dropped = [(one['c'], one['why']) for one in cited if not one['found']]
+        cited = [one for one in resolved if one.kind == 'hop']
+        kept = [one for one in cited if one.file is not None]
+        hops = [one.parsed for one in kept]
+        dropped = [(one.raw, one.why) for one in cited if one.file is None]
 
         totals['hops'] += len(hops)
         totals['dropped'] += len(dropped)
         if dropped:
             totals['use_cases'] += 1
         report_citations(uc['name'], 'hops', len(hops), len(cited), dropped,
-                         [(one['c'], one['why']) for one in cited
-                          if one['found'] and one['why']])
+                         [(one.raw, one.why) for one in kept if one.why])
 
         record = {'name': uc['name'], 'actor': uc['actor'], 'goal': uc['goal'],
                   'seam': uc['seam_crossing'], 'rules': uc['rules'],
@@ -446,12 +444,12 @@ def build_ucs(raw_ucs, files, find_file, totals, imports=(), index=None):
         frames = build_frames(uc, resolved, files, imports, totals)
         if frames:
             record['frames'] = frames
-        broken = [one for one in resolved if isinstance(one['why'], Reason)]
+        broken = [one for one in resolved if one.code]
         if broken:
-            record['broken'] = [{'k': one['k'], 'c': one['c'], 'why': one['why'].code}
+            record['broken'] = [{'k': one.kind, 'c': one.raw, 'why': one.code}
                                 for one in broken]
         totals['missing'] = totals.get('missing', 0) + len(
-            [one for one in broken if one['found'] and one['k'] != 'entry'])
+            [one for one in broken if one.file is not None and one.kind != 'entry'])
         ucs.append(record)
         if uc['status'] == 'outdated':
             excused = totals.setdefault('excused', {})
