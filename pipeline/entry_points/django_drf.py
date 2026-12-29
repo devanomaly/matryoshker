@@ -523,7 +523,7 @@ class Unread(Exception):
         self.line, self.why = getattr(node, 'lineno', 0), why
 
 
-def members(node, lists, env, maybe, other=None):
+def parts_of(node, lists, env, maybe, other=None):
     """The Parts of a list expression. A list is the same list under every name `lists` has
     for it, and what `+` or `[*...]` makes of it is another; an element written out is one
     Part. An expression that is none of these gives what `other` says, or else one Part of
@@ -997,11 +997,11 @@ class Urls:
                     parts = of(getattr(target, 'value', None))
                     if isinstance(target, ast.Name) and isinstance(stmt, ast.AugAssign):
                         lists.setdefault(target.id, []).extend(
-                            members(stmt.value, lists, env, maybe))
+                            parts_of(stmt.value, lists, env, maybe))
                     elif isinstance(target, ast.Name):
                         old, new = lists.get(target.id), of(stmt.value)
                         if new is None:
-                            new = members(stmt.value, lists, env, maybe)
+                            new = parts_of(stmt.value, lists, env, maybe)
                         elif maybe and old:     # either list: all of that one, as it ends up
                             new = [Part(stmt.value, env, maybe, one=False)]
                         if maybe and old and not all(part in new for part in old):
@@ -1010,7 +1010,7 @@ class Urls:
                             parts[:] = [keep(part, target.id, old) for part in parts]
                         lists[target.id] = new
                     elif isinstance(target, ast.Subscript) and parts is not None:
-                        new = members(stmt.value, lists, env, maybe) if isinstance(
+                        new = parts_of(stmt.value, lists, env, maybe) if isinstance(
                             target.slice, ast.Slice) else [Part(stmt.value, env, maybe)]
                         found = bounds(parts, target.slice)
                         if isinstance(stmt, ast.AugAssign) or found is None \
@@ -1041,7 +1041,7 @@ class Urls:
                 elif func.attr == 'append' and len(args) == 1:
                     parts.append(Part(args[0], env, maybe))
                 elif func.attr == 'extend' and len(args) == 1:
-                    parts.extend(members(args[0], lists, env, maybe))
+                    parts.extend(parts_of(args[0], lists, env, maybe))
                 elif func.attr == 'insert' and len(args) == 2:
                     at, new = spot(parts, args[0]), [Part(args[1], env, maybe)]
                     if at is None:              # tried first: it may be what answers
@@ -1389,9 +1389,9 @@ class Urls:
             return None
 
         def read(value):
-            return members(value, held, env, False, made)
+            return parts_of(value, held, env, False, from_call)
 
-        def made(value):
+        def from_call(value):
             """What a call gives: the urls of a class of the router, a copy of a list, the
             list another function of the project returns."""
             if isinstance(value, ast.Call):

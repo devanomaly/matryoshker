@@ -561,11 +561,11 @@ def addresses(routes):
 
 
 def made_up(found):
-    """(the routes of a map in order, a request for each address made from them with each
-    verb the map names, GET always among them)."""
+    """A request for each address made up from the routes of a map, with each verb the map
+    names and with GET."""
     routes = [route for route, _ in in_order(found.entries, found.outside)]
     verbs = sorted({'GET'} | {verb for route in routes for verb in route[2]})
-    return routes, [(verb, address) for address in addresses(routes) for verb in verbs]
+    return [(verb, address) for address in addresses(routes) for verb in verbs]
 
 
 @pytest.fixture(scope='module')
@@ -587,7 +587,7 @@ def django_says(project):
     @functools.lru_cache(maxsize=None)
     def asked(name):
         root, found = project(name)
-        probes = PROJECTS[name][1] + made_up(found)[1]
+        probes = PROJECTS[name][1] + made_up(found)
         return dict(zip(probes, ask(root, ASK, probes)))
     return asked
 
@@ -600,9 +600,9 @@ def disagreements(found, probes, truth):
 
 @pytest.mark.parametrize('name', PROJECTS)
 def test_the_map_answers_what_django_answers(name, project, django_says):
-    found, probes, truth = project(name)[1], PROJECTS[name][1], django_says(name)
+    (_, found), probes, truth = project(name), PROJECTS[name][1], django_says(name)
     assert disagreements(found, probes, truth) == []
-    if {truth[probe] for probe in probes} == {OUTSIDE}:     # all that is mounted is the framework's
+    if {truth[probe] for probe in probes} == {OUTSIDE}:     # all mounted is the framework's own
         assert found.entries == []
 
 
@@ -611,8 +611,8 @@ def test_the_map_and_django_agree_on_every_address_made_from_its_routes(name, pr
                                                                         django_says):
     """The other direction, refusals included: an address made up from a route goes where
     Django sends it, and one the pattern refuses goes nowhere, or to the next route."""
-    found = project(name)[1]
-    probes = made_up(found)[1]
+    _, found = project(name)
+    probes = made_up(found)
     assert probes
     assert disagreements(found, probes, django_says(name)) == []
 
@@ -623,7 +623,8 @@ def test_a_browser_reads_the_patterns_of_the_map_like_python(project):
     that matches an address against a pattern says what Django says."""
     rows = []
     for name in PROJECTS:
-        routes = made_up(project(name)[1])[0]
+        _, found = project(name)
+        routes = [route for route, _ in in_order(found.entries, found.outside)]
         texts = [address[1:] for address in addresses(routes)]
         rows += [(name, route[3], texts, [bool(re.fullmatch(route[3], t)) for t in texts])
                  for route in routes if route[3:] and route[3]]
