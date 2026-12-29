@@ -7,12 +7,14 @@ ceiling and every edge kind but `on_commit` (which has its own parametrized case
 below), so these tests assert on a build of real code rather than on hand-written
 index arithmetic.
 
-One test needs `node` (it re-runs the extractor to prove the committed extraction is
-still what the extractor emits, and that the function-body import really is invisible
-to it); every other test is pure Python.
+One test re-runs the extractor to prove the committed extraction is still what the
+extractor emits, and that the function-body import really is invisible to it; three read
+what the viewer holds for frames under `node`; every other test is pure Python.
 
 Reference: docs/data-contract.md, sections 4.4, 5.5, 7.4, 10.3 and 11.
 """
+import contextlib
+import io
 import json
 import os
 import re
@@ -21,7 +23,8 @@ import sys
 
 import pytest
 
-from conftest import REPO_ROOT, skip_without_node, skip_without_node_binary
+import viewer_node
+from conftest import REPO_ROOT, skip_without_node
 
 from pipeline import prep_data, usecases
 from pipeline.usecases import ROLE_MAX_LEN
@@ -53,14 +56,6 @@ def extraction():
     return files, imports, usecases.make_file_finder(path_index, config['hop_path_prefixes'])
 
 
-def index_of(files, path):
-    """Index of `path` in the extraction, so a test never hardcodes a number."""
-    for n, record in enumerate(files):
-        if record['p'] == path:
-            return n
-    raise AssertionError(f'{path} is not in the fixture extraction')
-
-
 def build(extraction, registry_path):
     """Run the pipeline over one registry file; returns (ucs, totals)."""
     files, imports, find_file = extraction
@@ -70,8 +65,17 @@ def build(extraction, registry_path):
     return ucs, totals
 
 
-def write_registry(tmp_path, entries, name='usecases.json'):
-    path = tmp_path / name
+@pytest.fixture(scope='module')
+def committed(extraction):
+    """The committed registry, built once: (ucs, totals, what the build wrote on stderr)."""
+    stderr = io.StringIO()
+    with contextlib.redirect_stderr(stderr):
+        ucs, totals = build(extraction, USECASES)
+    return ucs, totals, stderr.getvalue()
+
+
+def write_registry(tmp_path, entries):
+    path = tmp_path / 'usecases.json'
     path.write_text(json.dumps(entries), encoding='utf-8')
     return str(path)
 
@@ -93,9 +97,9 @@ def by_id(frames):
 # the fixture registry, built end to end
 # ---------------------------------------------------------------------------
 
-def test_every_fixture_frame_resolves_to_the_file_it_cites(extraction):
+def test_every_fixture_frame_resolves_to_the_file_it_cites(extraction, committed):
     files, _, _ = extraction
-    ucs, _ = build(extraction, USECASES)
+    ucs, _, _ = committed
     cited = [files[f['i']]['p'] for f in frames_of(ucs)]
     assert cited == ['orders/api/views.py', 'orders/common/mixins.py',
                      'orders/services/checkout.py', 'orders/services/checkout.py',
@@ -104,15 +108,15 @@ def test_every_fixture_frame_resolves_to_the_file_it_cites(extraction):
                      'orders/api/views.py']
 
 
-def test_a_frame_emits_exactly_the_fourteen_contract_keys(extraction):
-    ucs, _ = build(extraction, USECASES)
+def test_a_frame_emits_exactly_the_fourteen_contract_keys(committed):
+    ucs, _, _ = committed
     for frame in frames_of(ucs):
         assert tuple(frame) == prep_data.FRAME_KEYS, (
             'a frame emits exactly the keys of data-contract 7.4, in that order')
 
 
-def test_depth_comes_from_the_parent_chain_and_a_worker_reopens_at_zero(extraction):
-    ucs, _ = build(extraction, USECASES)
+def test_depth_comes_from_the_parent_chain_and_a_worker_reopens_at_zero(committed):
+    ucs, _, _ = committed
     depths = {f['id']: f['d'] for f in frames_of(ucs)}
     assert depths == {'S1': 0, 'S2': 1, 'S3': 1, 'S4': 2, 'S5': 2, 'S6': 2,
                       'S7': 0, 'S8': 1, 'S9': 0}, (
@@ -120,25 +124,30 @@ def test_depth_comes_from_the_parent_chain_and_a_worker_reopens_at_zero(extracti
         'and S8 is one call deeper than S7')
 
 
-def test_the_five_proof_states_all_appear_in_the_fixture(extraction):
-    ucs, _ = build(extraction, USECASES)
-    proofs = {f['id']: f['proof'] for f in frames_of(ucs)}
-    assert proofs == {'S1': 'entry',        # no parent
-                      'S2': 'import',       # views.py imports mixins.py
-                      'S3': 'import',
-                      'S4': 'same_file',    # both in checkout.py
-                      'S5': 'import',
-                      'S6': 'import',
-                      'S7': 'fail',         # worker picked up by job name: nothing static ties it
-                      'S8': 'fail',         # a plain call with no import edge
-                      'S9': 'unprovable'}   # an inbound call: no oracle in the pipeline
+def test_the_fixture_reaches_every_proof_state_and_every_edge_kind_but_on_commit(committed):
+    ucs, _, _ = committed
+    proofs = {f['id']: (f['e'], f['proof']) for f in frames_of(ucs)}
+    assert proofs == {'S1': ('entry', 'entry'),         # no parent
+                      'S2': ('call', 'import'),         # views.py imports mixins.py
+                      'S3': ('call', 'import'),
+                      'S4': ('call', 'same_file'),      # both in checkout.py
+                      'S5': ('other', 'import'),
+                      'S6': ('queue', 'import'),        # the publisher imports the queue module
+                      'S7': ('worker', 'fail'),         # picked up by job name: nothing static ties it
+                      'S8': ('call', 'fail'),           # a plain call with no import edge
+                      'S9': ('inbound', 'unprovable')}  # no oracle in the pipeline
+    assert {proof for _, proof in proofs.values()} == set(prep_data.FRAME_PROOFS), (
+        'the fixture reaches every declared state, so an undeclared one would show here')
+    assert {edge for edge, _ in proofs.values()} == set(prep_data.FRAME_EDGES) - {'on_commit'}, (
+        'on_commit has its own case: '
+        'test_a_queue_or_on_commit_edge_the_publisher_does_not_import_fails')
     oks = {f['id']: f['ok'] for f in frames_of(ucs)}
     assert oks['S7'] is False and oks['S8'] is False
     assert all(ok for fid, ok in oks.items() if fid not in ('S7', 'S8'))
 
 
-def test_the_failing_frame_names_both_files_in_its_reason(extraction):
-    ucs, _ = build(extraction, USECASES)
+def test_the_failing_frame_names_both_files_in_its_reason(committed):
+    ucs, _, _ = committed
     failing = by_id(frames_of(ucs))['S8']
     assert failing['why'] == ('orders/tasks/notify.py does not import '
                               'orders/models/order.py in the import graph')
@@ -148,6 +157,8 @@ def test_the_failing_frame_names_both_files_in_its_reason(extraction):
 # proof by edge kind: a publisher names the task it publishes
 # ---------------------------------------------------------------------------
 
+VIEW = 'orders/api/views.py:CheckoutView'
+SERVICE = 'orders/services/checkout.py:CheckoutService.place'
 NOTIFY = 'orders/tasks/notify.py:send_receipt'
 ORDER = 'orders/models/order.py:Order.mark_paid'
 
@@ -186,13 +197,6 @@ def test_a_worker_frame_in_the_publisher_file_is_proven_by_the_file(extraction, 
     assert frame['proof'] == 'same_file'
 
 
-def test_a_queue_edge_the_publisher_imports_is_proven_by_the_graph(extraction, tmp_path):
-    frame = proof_of(extraction, tmp_path, 'queue',
-                     parent='orders/services/checkout.py:CheckoutService.place',
-                     child='orders/common/queue.py:enqueue')
-    assert frame['proof'] == 'import'
-
-
 @pytest.mark.parametrize('edge', ['inbound', 'other'])
 def test_only_inbound_and_other_edges_are_unprovable(extraction, tmp_path, edge):
     frame = proof_of(extraction, tmp_path, edge)
@@ -200,8 +204,8 @@ def test_only_inbound_and_other_edges_are_unprovable(extraction, tmp_path, edge)
     assert frame['ok'] is True
 
 
-def test_an_other_edge_keeps_its_note_and_a_mock_reason_keeps_its_prefix(extraction):
-    ucs, _ = build(extraction, USECASES)
+def test_an_other_edge_keeps_its_note_and_a_mock_reason_keeps_its_prefix(committed):
+    ucs, _, _ = committed
     gateway = by_id(frames_of(ucs))['S5']
     assert gateway['e'] == 'other'
     assert gateway['en'].startswith('into the payment provider')
@@ -210,28 +214,26 @@ def test_an_other_edge_keeps_its_note_and_a_mock_reason_keeps_its_prefix(extract
     assert gateway['st'] in usecases.STATUSES
 
 
-def test_a_registry_without_frames_emits_no_frames_key(extraction):
-    ucs, _ = build(extraction, USECASES)
+def test_a_registry_without_frames_emits_no_frames_key(committed):
+    ucs, _, _ = committed
     assert 'frames' not in ucs[WITHOUT_FRAMES], (
-        'frames is optional: a use-case that declares none must be byte for byte '
-        'what it was before frames existed')
+        'frames is optional: a use-case that declares none carries no such key')
     assert 'frames' in ucs[WITH_FRAMES]
 
 
-def test_the_fixture_registry_reports_nothing_on_stderr(extraction, capsys):
-    build(extraction, USECASES)
-    assert capsys.readouterr().err == '', (
+def test_the_fixture_registry_reports_nothing_on_stderr(committed):
+    assert committed[2] == '', (
         'the committed fixture must build clean: every hop is a frame, every citation '
-        'resolves and every symbol is declared')
+        'resolves, every symbol is declared and no rule of 4.4 is bent')
 
 
 # ---------------------------------------------------------------------------
 # status ceiling
 # ---------------------------------------------------------------------------
 
-def test_a_frame_never_outranks_its_use_case_even_through_an_alias(extraction, tmp_path):
+def test_a_frame_never_outranks_its_use_case_even_through_an_alias(extraction, committed, tmp_path):
     """The fixture's S4 asks for `verificado-agente` under an `inferred` use-case."""
-    ucs, _ = build(extraction, USECASES)
+    ucs, _, _ = committed
     assert by_id(frames_of(ucs))['S4']['st'] == 'inferred'
 
     registry = write_registry(tmp_path, one_uc(
@@ -245,14 +247,14 @@ def test_a_frame_never_outranks_its_use_case_even_through_an_alias(extraction, t
         'human-verified through its v1 alias is still capped at the use-case status')
 
 
-def test_a_frame_below_the_use_case_keeps_its_own_status(extraction):
-    ucs, _ = build(extraction, USECASES)
+def test_a_frame_below_the_use_case_keeps_its_own_status(committed):
+    ucs, _, _ = committed
     assert by_id(frames_of(ucs))['S8']['st'] == 'outdated', (
         'the ceiling only ever lowers a status')
 
 
-def test_a_frame_without_a_status_inherits_the_use_case(extraction):
-    ucs, _ = build(extraction, USECASES)
+def test_a_frame_without_a_status_inherits_the_use_case(committed):
+    ucs, _, _ = committed
     assert by_id(frames_of(ucs))['S1']['st'] == ucs[WITH_FRAMES]['status'] == 'inferred'
 
 
@@ -287,15 +289,6 @@ def test_dropping_a_frame_cascades_to_its_whole_subtree(extraction, tmp_path, ca
     assert '  dropped [parent "B" not in frames]: orders/models/order.py:Order' in err
     assert '  dropped [parent "C" not in frames]: orders/models/order.py:Order.total' in err
     assert totals['frames_dropped'] == 3
-
-
-def test_a_frame_pointing_at_a_parent_that_never_existed_is_dropped(extraction, tmp_path, capsys):
-    registry = write_registry(tmp_path, one_uc(frames=[
-        {'id': 'A', 'parent': None, 'edge': 'entry', 'hop': 'orders/api/views.py:CheckoutView'},
-        {'id': 'B', 'parent': 'TYPO', 'edge': 'call', 'hop': 'orders/models/order.py:Order'}]))
-    ucs, _ = build(extraction, registry)
-    assert [f['id'] for f in frames_of(ucs)] == ['A']
-    assert 'dropped [parent "TYPO" not in frames]' in capsys.readouterr().err
 
 
 def test_an_unknown_edge_warns_and_becomes_other_instead_of_a_false_red(
@@ -340,19 +333,6 @@ def test_a_frame_with_an_undeclared_symbol_is_kept_and_warned_like_a_hop(
 # ---------------------------------------------------------------------------
 # the invariant: every hop is a frame
 # ---------------------------------------------------------------------------
-
-def test_a_hop_with_no_frame_is_reported(extraction, tmp_path, capsys):
-    registry = write_registry(tmp_path, one_uc(
-        hops=['orders/api/views.py:CheckoutView — enters',
-              'orders/models/order.py:Order.mark_paid — never made it into the stack'],
-        frames=[{'id': 'A', 'parent': None, 'edge': 'entry',
-                 'hop': 'orders/api/views.py:CheckoutView'}]))
-    _, totals = build(extraction, registry)
-    err = capsys.readouterr().err
-    assert ('  hop without frame [no frame cites orders/models/order.py:Order.mark_paid]: '
-            'orders/models/order.py:Order.mark_paid — never made it into the stack') in err
-    assert totals['unframed_hops'] == 1
-
 
 def test_a_hop_without_a_symbol_matches_any_frame_of_its_file(extraction, tmp_path, capsys):
     registry = write_registry(tmp_path, one_uc(
@@ -401,33 +381,20 @@ def test_a_hop_citing_a_method_is_not_matched_by_a_frame_citing_only_its_class(
             'orders/services/checkout.py:CheckoutService.place]') in capsys.readouterr().err
 
 
-def test_a_frame_that_is_not_a_hop_is_never_reported(extraction, capsys):
-    """Not every frame is a hop: that asymmetry is the point of the feature."""
-    ucs, totals = build(extraction, USECASES)
+def test_only_the_hops_of_a_use_case_with_frames_need_a_frame(committed):
+    """Not every frame is a hop: that asymmetry is the point of the feature. And a use-case
+    that declares no frames at all is not held to the invariant."""
+    ucs, totals, _ = committed
     hop_pairs = {(h['i'], h['s']) for h in ucs[WITH_FRAMES]['hops']}
-    registry_only = [f['id'] for f in frames_of(ucs) if (f['i'], f['s']) not in hop_pairs]
-    assert registry_only, 'the fixture must carry frames the flat registry never lists'
+    assert [f['id'] for f in frames_of(ucs) if (f['i'], f['s']) not in hop_pairs], (
+        'the fixture must carry frames the flat registry never lists')
+    assert len(ucs[WITHOUT_FRAMES]['hops']) == 3, 'and a use-case with hops and no frames'
     assert totals['unframed_hops'] == 0
-    assert 'hop without frame' not in capsys.readouterr().err
-
-
-def test_use_cases_without_frames_are_not_subject_to_the_invariant(extraction, capsys):
-    _, totals = build(extraction, USECASES)
-    assert totals['unframed_hops'] == 0, (
-        'the second fixture use-case has three hops and no frames at all')
-    assert 'frames resolved' not in capsys.readouterr().err
 
 
 # ---------------------------------------------------------------------------
-# what the evidence review asked the suite to pin (PR #17 review, 2026-09)
+# values at the edge of what a frame may hold
 # ---------------------------------------------------------------------------
-
-def test_the_fixture_exercises_every_edge_kind_but_on_commit():
-    edges = {frame.get('edge', 'call') for frame in read(USECASES)[WITH_FRAMES]['frames']}
-    assert edges == set(prep_data.FRAME_EDGES) - {'on_commit'}, (
-        'the module docstring promises exactly this; on_commit is covered by '
-        'test_a_queue_or_on_commit_edge_the_publisher_does_not_import_fails')
-
 
 def test_a_role_longer_than_the_limit_is_truncated(extraction, tmp_path):
     registry = write_registry(tmp_path, one_uc(frames=[
@@ -460,31 +427,18 @@ def test_a_non_object_item_and_a_frame_without_an_id_are_dropped_and_counted(
     assert 'dropped [frame without an "id"]: ' + SERVICE in err
 
 
-def test_a_worker_frame_inside_a_parent_cycle_is_dropped_with_it(extraction, tmp_path, capsys):
-    """Reopening the depth does not exempt a worker from needing a rooted chain."""
-    registry = write_registry(tmp_path, one_uc(frames=[
-        {'id': 'R', 'parent': None, 'edge': 'entry', 'hop': VIEW},
-        {'id': 'A', 'parent': 'B', 'edge': 'call', 'hop': VIEW},
-        {'id': 'B', 'parent': 'A', 'edge': 'worker', 'hop': SERVICE}]))
-    ucs, totals = build(extraction, registry)
-    assert [f['id'] for f in frames_of(ucs)] == ['R']
-    assert totals['frames_dropped'] == 2
-    assert 'dropped [parent chain of "B" never reaches a root]' in capsys.readouterr().err
-
-
 # ---------------------------------------------------------------------------
 # a stack must reach a root
 # ---------------------------------------------------------------------------
 
-VIEW = 'orders/api/views.py:CheckoutView'
-SERVICE = 'orders/services/checkout.py:CheckoutService.place'
-
-
-def test_a_parent_cycle_is_dropped_because_it_never_reaches_a_root(extraction, tmp_path, capsys):
+@pytest.mark.parametrize('edge', ['call', 'worker'])
+def test_a_parent_cycle_is_dropped_because_it_never_reaches_a_root(extraction, tmp_path, capsys, edge):
+    """Also with a worker in it: reopening the depth does not exempt a frame from needing a
+    rooted chain."""
     registry = write_registry(tmp_path, one_uc(frames=[
         {'id': 'R', 'parent': None, 'edge': 'entry', 'hop': VIEW},
         {'id': 'A', 'parent': 'B', 'edge': 'call', 'hop': VIEW},
-        {'id': 'B', 'parent': 'A', 'edge': 'call', 'hop': SERVICE}]))
+        {'id': 'B', 'parent': 'A', 'edge': edge, 'hop': SERVICE}]))
     ucs, totals = build(extraction, registry)
     assert [f['id'] for f in frames_of(ucs)] == ['R'], 'the rooted frame survives, the cycle does not'
     assert totals['frames_dropped'] == 2
@@ -502,9 +456,9 @@ def test_a_frame_that_is_its_own_parent_is_dropped(extraction, tmp_path, capsys)
     assert 'dropped [parent chain of "A" never reaches a root]' in capsys.readouterr().err
 
 
-def test_a_worker_frame_is_still_a_frame_of_its_parents_stack(extraction):
+def test_a_worker_frame_is_still_a_frame_of_its_parents_stack(committed):
     """Reopening the depth is not the same as being a root: S7 hangs off S6."""
-    ucs, totals = build(extraction, USECASES)
+    ucs, totals, _ = committed
     assert by_id(frames_of(ucs))['S7']['parent'] == 'S6'
     assert totals['frames_dropped'] == 0
 
@@ -562,28 +516,18 @@ def test_a_dropped_frame_is_not_warned_about(extraction, tmp_path, capsys):
     assert 'warning:' not in stderr
 
 
-def test_the_committed_fixture_triggers_none_of_those_warnings(extraction, capsys):
-    build(extraction, USECASES)
-    assert 'warning:' not in capsys.readouterr().err
-
-
 # ---------------------------------------------------------------------------
 # one vocabulary, several places: the copies are compared, not trusted
 # ---------------------------------------------------------------------------
 
 CONTRACT = os.path.join(REPO_ROOT, 'docs', 'data-contract.md')
 SCHEMA = os.path.join(REPO_ROOT, 'schemas', 'usecases.schema.json')
-TEMPLATE = os.path.join(REPO_ROOT, 'viewer', 'template.html')
-
-
-def text_of(path):
-    with open(path, encoding='utf-8') as fh:
-        return fh.read()
 
 
 def contract_slice(start, end):
     """The contract text between two anchors, failing with the anchor's name."""
-    text = text_of(CONTRACT)
+    with open(CONTRACT, encoding='utf-8') as fh:
+        text = fh.read()
     begin = text.find(start)
     assert begin >= 0, f'anchor not found in docs/data-contract.md: {start!r}'
     stop = text.find(end, begin + len(start))
@@ -593,13 +537,6 @@ def contract_slice(start, end):
 
 # First cell of a table row holding one backticked word, padding tolerated.
 ROW_KEY = re.compile(r'^\|\s*`(\w+)`\s*\|', re.M)
-
-
-def js_object_keys(name):
-    """The keys of the top-level `const <name> = {...};` literal of the viewer."""
-    match = re.search(r'const %s = \{(.*?)\};' % name, text_of(TEMPLATE), re.S)
-    assert match, f'const {name} not found in viewer/template.html'
-    return re.findall(r"['\"]?(\w+)['\"]?\s*:\s*[\['\"]", match.group(1))
 
 
 def test_the_contract_key_table_lists_exactly_the_emitted_keys():
@@ -618,12 +555,6 @@ def test_the_contract_proof_table_lists_exactly_the_proof_states():
     assert len(prep_data.FRAME_PROOFS) == 5, 'the contract says "five proof states"'
 
 
-def test_the_fixture_reaches_exactly_the_declared_proof_states(extraction):
-    ucs, _ = build(extraction, USECASES)
-    assert {f['proof'] for f in frames_of(ucs)} == set(prep_data.FRAME_PROOFS), (
-        'the fixture reaches every declared state, so an undeclared one would show here')
-
-
 def test_the_contract_names_exactly_the_edge_kinds():
     paragraph = contract_slice('**Edge kinds.**', '`worker` and `inbound` reopen')
     # `kind` (what it means): the gloss may start on the next line after a rewrap
@@ -636,16 +567,15 @@ def test_the_schema_edge_enum_is_the_pipeline_edge_list():
 
 
 def test_the_viewer_tables_cover_every_edge_and_every_proof():
-    assert set(js_object_keys('STACK_GLYPH')) == set(prep_data.FRAME_EDGES)
-    assert set(js_object_keys('STACK_PROOF')) == set(prep_data.FRAME_PROOFS)
+    glyph, proof, edge = viewer_node.node(viewer_node.block('stack view') + (
+        'process.stdout.write(JSON.stringify([STACK_GLYPH, STACK_PROOF, STACK_EDGE]));'))
+    assert set(glyph) == set(prep_data.FRAME_EDGES)
+    assert set(proof) == set(prep_data.FRAME_PROOFS)
     # entry and call draw no kind label and `other` shows its note; the rest need a string
-    labelled = set(prep_data.FRAME_EDGES) - {'entry', 'call', 'other'}
-    assert set(js_object_keys('STACK_EDGE')) == labelled
-    html = text_of(TEMPLATE)
-    for proof in prep_data.FRAME_PROOFS:
-        assert f"'flow.stack.proof.{proof}'" in html
-    for edge in labelled:
-        assert f"'flow.stack.edge.{edge}'" in html
+    assert set(edge) == set(prep_data.FRAME_EDGES) - {'entry', 'call', 'other'}
+    named = list(edge.values()) + [key for _mark, key, _color in proof.values()]
+    assert [key for key in named if key not in viewer_node.ui_strings()['en']] == [], (
+        'the tables name UI strings that do not exist')
 
 
 # ---------------------------------------------------------------------------
@@ -701,46 +631,26 @@ def test_a_python_symbol_that_is_not_there_is_kept_only_when_the_source_proves_i
     assert len(ucs[0]['hops']) == 2 and len(ucs[0]['frames']) == 1, 'the symbol drops nothing'
 
 
-def test_the_fixture_registry_has_nothing_broken(extraction):
-    ucs, _ = build(extraction, USECASES)
-    assert not any('broken' in uc for uc in ucs)
-
-
 def test_the_contract_lists_exactly_the_reasons_a_citation_breaks_for():
     table = contract_slice('#### `ucs[].broken`', '#### `ucs[].frames`')
     assert tuple(ROW_KEY.findall(table)[3:]) == usecases.BROKEN_CODES
-    html = text_of(TEMPLATE)
     for key in ('hop', 'frame', 'entry') + usecases.BROKEN_CODES:
-        assert html.count(f"'detail.broken.{key}':") == 2, f'{key}: one string per language'
+        assert all(f'detail.broken.{key}' in strings
+                   for strings in viewer_node.ui_strings().values()), f'{key}: one string per language'
 
 
 @pytest.mark.parametrize('lang, kind, reason', [
     ('en', 'entry point', 'the file is not on this map'),
     ('pt-BR', 'ponto de entrada', 'o arquivo não está neste mapa'),
 ])
-def test_the_panel_shows_what_broke_as_text_with_the_reason_and_no_link(
-        tmp_path, lang, kind, reason):
-    skip_without_node_binary()
-    html = text_of(TEMPLATE)
-
-    def lifted(start, end):
-        return html[html.index(start):html.index(end, html.index(start)) + len(end)]
+def test_the_panel_shows_what_broke_as_text_with_the_reason_and_no_link(lang, kind, reason):
     broken = [{'k': 'entry', 'c': 'GET /x (a/<b>gone</b>.py:Run)', 'why': 'no_file'},
               {'k': 'hop', 'c': 'a/b.py:Run.go — "runs"', 'why': 'no_symbol'}]
-    script = tmp_path / 'broken.js'
-    script.write_text('\n'.join([
-        'const META = {lang: %s};' % json.dumps(lang),
-        lifted('const UI_STRINGS = {', '\n};\n'),
-        'const LANG = META.lang;',
-        lifted('function t(key, vars){', '\n}\n'),
-        lifted('function esc(s){', '\n'),
-        lifted('function brokenRows(u){', '\n}\n'),
+    shown, nothing = viewer_node.node('\n'.join([
+        viewer_node.table('UI_STRINGS'), f'const LANG = {json.dumps(lang)};',
+        viewer_node.function('t'), viewer_node.function('esc'), viewer_node.function('brokenRows'),
         'console.log(JSON.stringify([brokenRows({broken: %s}), brokenRows({hops: []})]));'
-        % json.dumps(broken)]), encoding='utf-8')
-    done = subprocess.run(['node', str(script)], capture_output=True, text=True,
-                          encoding='utf-8')
-    assert done.returncode == 0, done.stderr
-    shown, nothing = json.loads(done.stdout)
+        % json.dumps(broken)]))
     assert nothing == ''
     assert 'GET /x (a/&lt;b&gt;gone&lt;/b&gt;.py:Run)' in shown and '<b>' not in shown
     assert f'{kind} · {reason}' in shown and '(2)' in shown
@@ -764,10 +674,16 @@ def run_prep_data(out, ucs_path, strict=True):
     return subprocess.run(command, capture_output=True, text=True, encoding='utf-8', env=env)
 
 
-def test_strict_is_green_on_the_committed_fixture(tmp_path):
+def test_strict_is_green_on_the_committed_fixture_and_a_failing_proof_is_no_gate(tmp_path):
+    """`fail` is drawn red and never affects --strict: the registry often cannot fix
+    it (the committed fixture carries two on purpose: a worker picked up by name and a
+    function-body import), so gating on it would make an honest registry unbuildable
+    (data-contract 7.4, 10.3)."""
     result = run_prep_data(tmp_path / 'data.json', USECASES)
     assert result.returncode == 0, result.stderr
     assert ' frames=9 ' in result.stdout
+    data = read(str(tmp_path / 'data.json'))
+    assert [f['id'] for f in data['ucs'][WITH_FRAMES]['frames'] if f['proof'] == 'fail'] == ['S7', 'S8']
 
 
 def test_strict_exits_three_on_a_hop_with_no_frame(tmp_path):
@@ -778,7 +694,8 @@ def test_strict_exits_three_on_a_hop_with_no_frame(tmp_path):
                  'hop': 'orders/api/views.py:CheckoutView'}]))
     result = run_prep_data(tmp_path / 'data.json', registry)
     assert result.returncode == prep_data.STRICT_EXIT
-    assert 'hop without frame [no frame cites orders/models/order.py:Order.mark_paid]' in result.stderr
+    assert ('  hop without frame [no frame cites orders/models/order.py:Order.mark_paid]: '
+            'orders/models/order.py:Order.mark_paid — never made it into the stack') in result.stderr
     assert 'strict: 1 hops without a frame' in result.stderr
 
 
@@ -789,15 +706,6 @@ def test_strict_exits_three_on_a_dropped_frame(tmp_path):
     result = run_prep_data(tmp_path / 'data.json', registry)
     assert result.returncode == prep_data.STRICT_EXIT
     assert 'strict: 1 frames dropped' in result.stderr
-
-
-def test_strict_exits_three_on_a_parent_cycle(tmp_path):
-    registry = write_registry(tmp_path, one_uc(frames=[
-        {'id': 'A', 'parent': 'B', 'edge': 'call', 'hop': VIEW},
-        {'id': 'B', 'parent': 'A', 'edge': 'call', 'hop': SERVICE}]))
-    result = run_prep_data(tmp_path / 'data.json', registry)
-    assert result.returncode == prep_data.STRICT_EXIT
-    assert 'strict: 2 frames dropped' in result.stderr
 
 
 @pytest.mark.parametrize('bad', [1, 2.5, 'abc', {}])
@@ -818,17 +726,6 @@ def test_strict_joins_every_reason_it_has(tmp_path):
     result = run_prep_data(tmp_path / 'data.json', registry)
     assert result.returncode == prep_data.STRICT_EXIT
     assert 'strict: 1 frames dropped, 1 hops without a frame' in result.stderr
-
-
-def test_a_failing_proof_is_a_finding_not_a_gate(tmp_path):
-    """`fail` is drawn red and never affects --strict: the registry often cannot fix
-    it (the committed fixture carries two on purpose: a worker picked up by name and a
-    function-body import), so gating on it would make an honest registry unbuildable
-    (data-contract 7.4, 10.3)."""
-    result = run_prep_data(tmp_path / 'data.json', USECASES)
-    assert result.returncode == 0, result.stderr
-    data = read(str(tmp_path / 'data.json'))
-    assert [f['id'] for f in data['ucs'][WITH_FRAMES]['frames'] if f['proof'] == 'fail'] == ['S7', 'S8']
 
 
 def test_without_strict_the_same_registry_exits_zero(tmp_path):
