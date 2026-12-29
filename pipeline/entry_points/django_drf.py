@@ -16,7 +16,7 @@ carries the prefix it is really served under.
 Routes come out in the order Django tries them. One whose address an earlier pattern
 always takes is left out, and so is one that nothing mounts; both are listed on stderr.
 A pattern answered outside the project (a framework view, an installed package) keeps its
-place in that order and is returned apart, since it can take an address from a
+place in that order and goes to `outside_routes`, since it can take an address from a
 route of the map. A route whose address does not show all its pattern demands carries the
 pattern as well (`rx`).
 
