@@ -10,6 +10,10 @@ request: once with the functions of the page run under node, and once in headles
 typing in the search box and reading the screen. The last one needs Playwright, which the
 suite does not: it is skipped without it.
 
+The same browser, on the same page, shows what no function of the viewer computes alone and
+only a reader's clicks bring about: which selection Flow draws, under which files a use-case
+is listed, where a stack sits once the window changes, and whether the entry points show.
+
 In both, whole relations are compared, not names: a tree draws a function on an object of
 some class under the file that called it, and that has to be a call that happened, with
 that class, from that file; every function called from another file has to be drawn; and
@@ -17,7 +21,7 @@ every call that happened has to be in `Called by` for the class it happened on. 
 scenario runs every call the map can show (the Django project), `Called by` may list
 nothing else.
 
-Reference: docs/data-contract.md, sections 8, 13.4 and 13.7.
+Reference: docs/data-contract.md, sections 7.4, 8, 13.3 to 13.5 and 13.7.
 """
 import ast
 import json
@@ -29,7 +33,7 @@ import sys
 import pytest
 
 import viewer_node
-from conftest import REPO_ROOT, skip_without_node, skip_without_node_binary
+from conftest import REPO_ROOT, skip_without_node, skip_without_node_binary, write
 from pipeline import prep_extra
 from pipeline.pyindex import PyIndex
 
@@ -97,11 +101,6 @@ for verb, address in json.loads(sys.argv[1]):
                 "answers": f"{view.cls.__name__}.{view.actions[verb.lower()]}"})
 print(json.dumps(out))
 '''
-
-
-def write(root, files):
-    for name, text in files.items():
-        (root / name).write_text(text, encoding='utf-8')
 
 
 def python(root, script, *args):
@@ -478,7 +477,7 @@ def test_a_tree_draws_what_python_runs_for_the_class_of_the_object(name, tmp_pat
                       'f': [[f['name'], 1, 2] for f in functions]})
         inside, across = prep_extra.indexed_calls(index, path, order)
         edges[order[path]] = {'n': inside, 'x': across}
-    said = viewer_node.node(tmp_path, f'''const FILES = {json.dumps(files)}, CALLS = {json.dumps(edges)}, DEPTH = 9, KIDS = 99;
+    said = viewer_node.node(f'''const FILES = {json.dumps(files)}, CALLS = {json.dumps(edges)}, DEPTH = 9, KIDS = 99;
 {core_of()}{READ}
 const entry = {{i: {order["app.py"]}, symbol: {json.dumps(root)}}};
 process.stdout.write(JSON.stringify({{callers, boxes: read(entryStarts(INDEX, entry)), tree: readTree(entry)}}));''')
@@ -594,9 +593,6 @@ REQUESTS = [('GET', '/d/', 'D.list', {'good'}), ('GET', '/sub/', 'Sub.list', {'g
             ('GET', '/b/', 'B.list', {'bad'})]
 
 
-DATA = re.compile(r'(<script type="application/json" id="data">)(.*?)(</script>)', re.S)
-
-
 @pytest.fixture(scope='module')
 def site(tmp_path_factory):
     """The project, what each request ran in it, and its map as one HTML page."""
@@ -619,8 +615,8 @@ def site(tmp_path_factory):
         capture_output=True, text=True, encoding='utf-8')
     assert built.returncode == 0, built.stderr
     page = (out / 'map.html').read_text(encoding='utf-8')
-    data = json.loads(DATA.search(page).group(2))
-    return {'page': page, 'ran': ran, 'classes': classes, 'folder': out,
+    data = json.loads(viewer_node.EMBEDDED.search(page).group(2))
+    return {'page': page, 'ran': ran, 'classes': classes,
             'all': [call for one in ran for call in one['calls']],
             'runs': {entry['symbol']: {(data['files'][at]['p'], symbol) for at, symbol in entry.get('runs', ())}
                      for entry in data['entry_points']}}
@@ -631,8 +627,8 @@ def test_the_page_opens_what_answered_and_draws_what_ran(site, request_at):
     """The functions of the built page, under node, on the data embedded in that page."""
     verb, address, answers, _ = REQUESTS[request_at]
     page = site['page']
-    depth, kids = re.search(r'const TREE_DEPTH = (\d+), TREE_KIDS = (\d+)', page).groups()
-    said = viewer_node.node(site['folder'], f'''const DATA = {DATA.search(page).group(2)}, FILES = DATA.files, CALLS = DATA.calls;
+    depth, kids = re.search(r'const TREE_DEPTH\s*=\s*(\d+),\s*TREE_KIDS\s*=\s*(\d+)', page).groups()
+    said = viewer_node.node(f'''const DATA = {viewer_node.EMBEDDED.search(page).group(2)}, FILES = DATA.files, CALLS = DATA.calls;
 const DEPTH = {depth}, KIDS = {kids};
 {core_of(page)}{READ}
 const hit = rankSearch(searchEntries(FILES, DATA.entry_points, DATA.ucs, i => false, DATA.outside_routes), {json.dumps(f"{verb} {address}")})[0];
@@ -709,6 +705,18 @@ def opened(browser, html, errors):
     return page
 
 
+def changed(html, change):
+    """The map with its embedded data changed in place by `change`."""
+    data = viewer_node.EMBEDDED.search(html)
+    embedded = json.loads(data.group(2))
+    change(embedded)
+    return html.replace(data.group(2), json.dumps(embedded).replace('<', '\\u003c'))
+
+
+def file_at(embedded, path):
+    return [f['p'] for f in embedded['files']].index(path)
+
+
 def on_screen(seen, classes):
     """What BROWSE read, as `compare` takes it. A box says its file, then its symbols: a
     method says the class of its object after its name when that is not its own class,
@@ -780,19 +788,17 @@ TYPE = '''([text, keys]) => {
 
 
 def test_the_browser_says_where_an_address_goes_before_it_opens_anything(site, browser):
-    data = DATA.search(site['page'])
-    embedded = json.loads(data.group(2))
-    tools = [f['p'] for f in embedded['files']].index('tools.py')
-    embedded['entry_points'] += [{'label': label, 'kind': 'http', 'i': tools, 'symbol': symbol,
-                                  'route': routes[0][1], 'ucs': [], 'routes': routes}
-                                 for label, symbol, routes in RULES]
-    # a citation of a name the file does not have, as the pipeline marks it
-    embedded['entry_points'].append({'label': 'Wipes the disk', 'kind': 'other', 'i': tools,
-                                     'symbol': 'gone', 'route': None, 'ucs': [], 'broken': 'no_symbol'})
-    embedded['outside_routes'] = [[92, '/same/', []]]
-    html = site['page'].replace(data.group(2), json.dumps(embedded).replace('<', '\\u003c'))
+    def more_routes(embedded):
+        tools = file_at(embedded, 'tools.py')
+        embedded['entry_points'] += [{'label': label, 'kind': 'http', 'i': tools, 'symbol': symbol,
+                                      'route': routes[0][1], 'ucs': [], 'routes': routes}
+                                     for label, symbol, routes in RULES]
+        # a citation of a name the file does not have, as the pipeline marks it
+        embedded['entry_points'].append({'label': 'Wipes the disk', 'kind': 'other', 'i': tools,
+                                         'symbol': 'gone', 'route': None, 'ucs': [], 'broken': 'no_symbol'})
+        embedded['outside_routes'] = [[92, '/same/', []]]
     errors = []
-    page = opened(browser, html, errors)
+    page = opened(browser, changed(site['page'], more_routes), errors)
 
     def typed(text, *keys):
         return page.evaluate(TYPE, [text, list(keys)])
@@ -830,5 +836,130 @@ def test_the_browser_says_where_an_address_goes_before_it_opens_anything(site, b
         'gone', 'the file does not declare this name', 0)
     assert broken['drawn'][1:] == ['the file does not declare this name']
     assert typed('/obj/42/', 'Enter')['boxes'] == 1
+    page.close()
+    assert errors == []
+
+
+# ---------------------------------------------------------------- selections, as a reader makes them
+
+STORY = 'Reader lists what is there'
+EMBEDDED = "() => JSON.parse(document.getElementById('data').textContent)"
+
+
+def with_stories(embedded):
+    """Two use-cases as the pipeline writes them (data-contract 7.4). The only hop of the
+    second is in basex.py, and its stack goes on into tools.py, which no hop cites."""
+    frame = {'e': 'call', 'r': '', 'reg': '', 'st': 'inferred', 'en': '', 'sr': '', 'why': '', 'ok': True}
+    base, tools = file_at(embedded, 'basex.py'), file_at(embedded, 'tools.py')
+    story = {'actor': 'Reader', 'goal': '', 'seam': False, 'rules': [], 'status': 'inferred'}
+    embedded['ucs'] = [
+        dict(story, name='Reader borrows', hops=[{'i': file_at(embedded, 'mount.py'), 's': 'Sub.go', 'r': 'lends'}]),
+        dict(story, name=STORY, hops=[{'i': base, 's': 'Base.list', 'r': 'answers'}], frames=[
+            dict(frame, id='S1', parent=None, e='entry', i=base, s='Base.list', d=0, proof='entry'),
+            dict(frame, id='S2', parent='S1', i=tools, s='bad', d=1, proof='import')])]
+
+
+CHOOSE_STORY = '#uclist .uc[data-j="1"]'
+
+
+@pytest.fixture
+def stories(site, browser):
+    """The map of the site with those use-cases, in a tab, drawn as a map of its files: what
+    these tests read is that drawing. No error of the page goes unseen."""
+    errors = []
+    page = opened(browser, changed(site['page'], with_stories), errors)
+    page.click('#lmap')
+    page.click('#bpac')
+    yield page
+    page.close()
+    assert errors == []
+
+
+def test_the_browser_draws_in_flow_the_selection_made_last(stories):
+    """A use-case, an entry point and a call tree may be chosen one over the other. Flow draws
+    the one chosen last, falls back on what is left when that one is cleared, and has its
+    crumb for as long as there is something to draw (data-contract 13.4)."""
+    page = stories
+    first = int(page.get_attribute('#eplist .ep >> nth=0', 'data-ep'))
+    entry = page.evaluate(EMBEDDED)['entry_points'][first]['label']
+
+    def title():
+        return page.text_content('#world .classhdr')
+    assert not page.is_visible('#bflow')
+    page.click('#eplist .ep >> nth=0')
+    page.click('#bflow')
+    assert entry in title()
+    # the use-case over the entry point, which stays chosen
+    page.click(CHOOSE_STORY)
+    assert title() == STORY and page.is_visible('#bep')
+    # a call tree opened from a symbol over the use-case; the entry point makes way for it
+    page.fill('#search', 'plain')
+    page.press('#search', 'Enter')
+    page.click('#dbody [data-tree="sym"]')
+    assert 'tools.py · plain' in title() and not page.is_visible('#bep')
+    # the tree is cleared: the use-case is what is left
+    page.click('#btree')
+    assert title() == STORY
+    # the entry point over the use-case, which stays chosen
+    page.click('#eplist .ep >> nth=0')
+    assert entry in title() and page.is_visible('#ucclear')
+    # cleared one by one, down to nothing to draw
+    page.click('#bep')
+    assert title() == STORY and page.is_visible('#bflow')
+    page.click('#ucclear')
+    assert STORY not in title() and not page.is_visible('#bflow')
+    assert page.locator('#world g[data-i]').count() == 0
+
+
+def test_the_browser_lists_a_use_case_under_the_files_of_its_hops_only(stories):
+    """`Use-cases passing here` is curated: the stack of a use-case adds no file to it. While
+    a use-case is chosen, the panel of any file opens with the way back to it, the only one
+    there is from a file that is only in its stack (data-contract 7.4, 13.5)."""
+    page = stories
+    embedded = page.evaluate(EMBEDDED)
+
+    def panel(path):
+        """The use-cases the panel of a file links to, and whether its first line holds one."""
+        page.click(f'#world .node[data-i="{file_at(embedded, path)}"]')
+        return page.evaluate("""() => { const body = document.getElementById('dbody');
+            return [[...body.querySelectorAll('[data-setuc]')].map(a => a.textContent),
+                    !!body.firstElementChild.querySelector('[data-setuc]')]; }""")
+    assert panel('tools.py') == [[], False]
+    assert panel('basex.py') == [[STORY], False]
+    page.click(CHOOSE_STORY)
+    assert panel('basex.py') == [[STORY, STORY], True]
+    assert panel('tools.py') == [[STORY], True]
+    assert page.text_content('#dbody > :first-child') == f'Use-case: {STORY}'
+    page.click('#dbody [data-setuc]')
+    assert (page.text_content('#dtitle'), page.text_content('#dbody strong')) == ('Use-case', STORY)
+
+
+def test_the_browser_keeps_a_stack_under_the_crumbs_when_the_window_changes(stories):
+    """A stack is read from the top: every fit pins its top under the crumbs instead of
+    centring it, a change of the window included (data-contract 13.5)."""
+    page = stories
+    page.click(CHOOSE_STORY)
+    page.click('#bflow')
+    page.click('#world [data-stacktoggle]')
+
+    def top():
+        return page.evaluate("""() => { const world = document.getElementById('world');
+            const at = world.transform.baseVal.consolidate().matrix;
+            return Math.round(world.getBBox().y * at.d + at.f); }""")
+    assert top() == 56
+    page.set_viewport_size({'width': 1000, 'height': 500})
+    page.wait_for_function('() => window.innerHeight === 500')
+    assert top() == 56
+
+
+def test_the_browser_opens_the_entry_points_and_has_no_panel_for_none(site, browser):
+    """A map with entry points shows them open; one with none has no header, no filter and
+    no list (data-contract 13.3)."""
+    errors = []
+    page = opened(browser, site['page'], errors)
+    assert page.is_visible('#ephdr:not(.closed)') and page.is_visible('#eplist .ep')
+    page.close()
+    page = opened(browser, changed(site['page'], lambda embedded: embedded.update(entry_points=[])), errors)
+    assert not any(page.is_visible(part) for part in ('#ephdr', '#epfilter', '#eplist'))
     page.close()
     assert errors == []

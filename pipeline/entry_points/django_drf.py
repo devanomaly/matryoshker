@@ -495,9 +495,11 @@ DRF_ROUTERS = {SIMPLE_ROUTER, 'rest_framework.routers.DefaultRouter'}
 STANDARD, ROOT = 'standard routes', 'root view'
 
 # One member of a url list: the expression, the loop names around it, whether a condition
-# decides if it is there, whether it is exactly one element, and (line, why) of the
-# statement that left its place unknown, if one did.
-Part = namedtuple('Part', 'node env maybe one loose', defaults=(False, True, None))
+# decides if it is there, whether it is exactly one element, (line, why) of the statement
+# that left its place unknown, if one did, and whether the REST framework adds a format
+# suffix to it, as a `DefaultRouter` does to what its `get_urls` gives.
+Part = namedtuple('Part', 'node env maybe one loose suffix',
+                  defaults=(False, True, None, False))
 # In the names of a Part: {name: the list it meant where the part was written}, for a name
 # that got another list since. `urlpatterns = [path('v2/', include(urlpatterns))] +
 # urlpatterns` includes the old list.
@@ -521,12 +523,31 @@ class Unread(Exception):
         self.line, self.why = getattr(node, 'lineno', 0), why
 
 
+def parts_of(node, lists, env, maybe, other=None):
+    """The Parts of a list expression. A list is the same list under every name `lists` has
+    for it, and what `+` or `[*...]` makes of it is another; an element written out is one
+    Part. An expression that is none of these gives what `other` says, or else one Part of
+    unknown length, to be read when the list is walked."""
+    def read(node):
+        if isinstance(node, ast.Name) and node.id in lists:
+            return lists[node.id]
+        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+            return read(node.left) + read(node.right)
+        if isinstance(node, (ast.List, ast.Tuple)):
+            return [part for e in node.elts for part in (
+                read(e.value) if isinstance(e, ast.Starred) else [Part(e, env, maybe)])]
+        return other(node) if other else [Part(node, env, maybe, one=False)]
+    return read(node)
+
+
 def position(parts, index):
     """Where `list.insert(index, ...)` puts an element among `parts`, or None when the
-    source does not say: the count runs over a part of unknown length."""
+    source does not say: `index` is None, or the count runs over a part of unknown length."""
     def sure(some):
         return all(part.one and not part.maybe for part in some)
 
+    if index is None:
+        return None
     if index >= 0:
         if len(parts) >= index and sure(parts[:index]):
             return index
@@ -910,18 +931,6 @@ class Urls:
         def of(node):
             return lists.get(node.id) if isinstance(node, ast.Name) else None
 
-        def expand(node, env, maybe):
-            """The members an expression gives, in a list of its own."""
-            if of(node) is not None:
-                return list(of(node))
-            if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
-                return expand(node.left, env, maybe) + expand(node.right, env, maybe)
-            if isinstance(node, (ast.List, ast.Tuple)):
-                return [part for e in node.elts for part in (
-                    expand(e.value, env, maybe) if isinstance(e, ast.Starred)
-                    else [Part(e, env, maybe)])]
-            return [Part(node, env, maybe, one=False)]
-
         def keep(part, name, old):
             """A part written before a name gets another list means the old one by it."""
             said = part.env.get(HELD, {})
@@ -951,14 +960,13 @@ class Urls:
 
         def spot(parts, node):
             """The place an index expression names, None when the source does not say."""
-            index = integer(self._constant(path, node)[1])
-            return None if index is None else position(parts, index)
+            return position(parts, integer(self._constant(path, node)[1]))
 
         def bounds(parts, node):
             """(start, end) of what `list[node]` names among the parts, or None."""
             if not isinstance(node, ast.Slice):
                 index = integer(self._constant(path, node)[1])
-                at = None if index is None else position(parts, index)
+                at = position(parts, index)
                 # an element that is there: the count stops short of the end
                 if at is None or at >= len(parts) or index < -len(parts) \
                         or not parts[at].one or parts[at].maybe:
@@ -988,11 +996,12 @@ class Urls:
                 for target in stmt.targets if isinstance(stmt, ast.Assign) else [stmt.target]:
                     parts = of(getattr(target, 'value', None))
                     if isinstance(target, ast.Name) and isinstance(stmt, ast.AugAssign):
-                        lists.setdefault(target.id, []).extend(expand(stmt.value, env, maybe))
+                        lists.setdefault(target.id, []).extend(
+                            parts_of(stmt.value, lists, env, maybe))
                     elif isinstance(target, ast.Name):
                         old, new = lists.get(target.id), of(stmt.value)
                         if new is None:
-                            new = expand(stmt.value, env, maybe)
+                            new = parts_of(stmt.value, lists, env, maybe)
                         elif maybe and old:     # either list: all of that one, as it ends up
                             new = [Part(stmt.value, env, maybe, one=False)]
                         if maybe and old and not all(part in new for part in old):
@@ -1001,7 +1010,7 @@ class Urls:
                             parts[:] = [keep(part, target.id, old) for part in parts]
                         lists[target.id] = new
                     elif isinstance(target, ast.Subscript) and parts is not None:
-                        new = expand(stmt.value, env, maybe) if isinstance(
+                        new = parts_of(stmt.value, lists, env, maybe) if isinstance(
                             target.slice, ast.Slice) else [Part(stmt.value, env, maybe)]
                         found = bounds(parts, target.slice)
                         if isinstance(stmt, ast.AugAssign) or found is None \
@@ -1032,7 +1041,7 @@ class Urls:
                 elif func.attr == 'append' and len(args) == 1:
                     parts.append(Part(args[0], env, maybe))
                 elif func.attr == 'extend' and len(args) == 1:
-                    parts.extend(expand(args[0], env, maybe))
+                    parts.extend(parts_of(args[0], lists, env, maybe))
                 elif func.attr == 'insert' and len(args) == 2:
                     at, new = spot(parts, args[0]), [Part(args[1], env, maybe)]
                     if at is None:              # tried first: it may be what answers
@@ -1134,8 +1143,8 @@ class Urls:
                     raise
                 made = None                     # it is given patterns: they are read below
             if made is not None:
-                for node, names, _ in made:
-                    self._part(entity.path, Part(node, names), mount, chain + (entity.path,))
+                for part in made:
+                    self._part(entity.path, part, mount, chain + (entity.path,))
                 return True
         elif entity is not None and entity.kind != 'external':
             return False
@@ -1341,7 +1350,7 @@ class Urls:
         return kind, found
 
     def _returned(self, path, function, router=None, owner=None, depth=0):
-        """[(expression, loop names, with a format suffix?)] of the list a function returns.
+        """The Parts of the list a function returns.
 
         Reads a body that builds one list in a straight line: literals, `+`, `+=`, `.append`,
         `.extend`, `.insert`, a call to another such function of the project. With `router`,
@@ -1380,16 +1389,11 @@ class Urls:
             return None
 
         def read(value):
-            if isinstance(value, ast.Name) and value.id in held:
-                return held[value.id]           # the list itself: `a = b` is one list, two names
-            if isinstance(value, (ast.List, ast.Tuple)):
-                out = []
-                for item in value.elts:
-                    out += read(item.value) if isinstance(item, ast.Starred) \
-                        else [(item, env, False)]
-                return out
-            if isinstance(value, ast.BinOp) and isinstance(value.op, ast.Add):
-                return read(value.left) + read(value.right)
+            return parts_of(value, held, env, False, from_call)
+
+        def from_call(value):
+            """What a call gives: the urls of a class of the router, a copy of a list, the
+            list another function of the project returns."""
             if isinstance(value, ast.Call):
                 found = base_urls(value)
                 if found is not None:
@@ -1410,14 +1414,6 @@ class Urls:
                     return self._returned(named.path, self.index.function_node(named),
                                           depth=depth + 1)
             raise Unread(value, 'a value that is not a list of patterns the source shows')
-
-        def place(sequence, node):
-            index = integer(node)
-            parts = [Part(n, e, one=n not in (STANDARD, ROOT)) for n, e, _ in sequence]
-            at = None if index is None else position(parts, index)
-            if at is None:
-                raise Unread(node, 'an insert at a place the source does not say')
-            return at
 
         for stmt in function.body:
             if isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Constant) \
@@ -1442,11 +1438,14 @@ class Urls:
                                                              ('insert', 2)):
                 sequence = held[call.func.value.id]
                 if call.func.attr == 'append':
-                    sequence.append((call.args[0], env, False))
+                    sequence.append(Part(call.args[0], env))
                 elif call.func.attr == 'extend':
                     sequence += read(call.args[0])
                 else:
-                    sequence.insert(place(sequence, call.args[0]), (call.args[1], env, False))
+                    at = position(sequence, integer(call.args[0]))
+                    if at is None:
+                        raise Unread(call.args[0], 'an insert at a place the source does not say')
+                    sequence.insert(at, Part(call.args[1], env))
             else:
                 raise Unread(stmt, 'a statement that is not followed')
         raise Unread(function, 'a function that returns no list')
@@ -1459,7 +1458,7 @@ class Urls:
         for owner in order:
             if owner[0] is None:
                 if owner[1] == SIMPLE_ROUTER:
-                    return [(STANDARD, None, False)]
+                    return [Part(STANDARD, None, one=False)]
                 if owner[1] not in DRF_ROUTERS:
                     raise Unread(at, f'the get_urls of {owner[1]}, which is not in the '
                                      'extraction')
@@ -1469,8 +1468,8 @@ class Urls:
                          if o[0] is None or set(self.index.external_bases(*o)) & DRF_ROUTERS]
                 found = self._router_urls(kind, later + [(None, SIMPLE_ROUTER)], at, depth)
                 root, suffix = self._default_router(kind)
-                found = found + [(ROOT, None, False)] if root else found
-                return [(node, env, suffix or had) for node, env, had in found]
+                found = found + [Part(ROOT, None, one=False)] if root else found
+                return [part._replace(suffix=suffix or part.suffix) for part in found]
             info = self.index.class_info(*owner)
             if info and 'get_urls' in info.methods:
                 return self._returned(owner[0], info.methods['get_urls'], kind, owner, depth)
@@ -1520,15 +1519,15 @@ class Urls:
             return
         self._open.append(router)
         try:
-            for node, env, suffix in urls:
-                under = prefix._replace(suffix=prefix.suffix or suffix)
-                if node is STANDARD:
+            for part in urls:
+                under = prefix._replace(suffix=prefix.suffix or part.suffix)
+                if part.node is STANDARD:
                     self._standard(router, under, chain, seen)
-                elif node is ROOT:
+                elif part.node is ROOT:
                     self._root_view(under, chain)
                 else:
-                    where = env[''].path
-                    self._part(where, Part(node, env), under, chain + (where,))
+                    where = part.env[''].path
+                    self._part(where, part, under, chain + (where,))
         finally:
             self._open.pop()
 
@@ -1906,7 +1905,8 @@ def join_methods(entries):
 
 
 def parse(files, class_file, options, index=None, repo_root=None):
-    """Return the entry points of the url modules `files`.
+    """The entry points of the url modules `files`, the routes that lead outside the map,
+    and how many routes were dropped.
 
     `files` are absolute paths, `class_file` maps a top-level class name to the
     repo-relative file that declares it, and `options` is the config entry minus
@@ -1920,7 +1920,6 @@ def parse(files, class_file, options, index=None, repo_root=None):
     for key in options:
         if key not in OPTIONS:
             warn(f'warning: parser {NAME}: unknown option "{key}"')
-    from . import record_outside_routes, record_parser_drop
 
     alone = index is None
     if alone and files:
@@ -1930,7 +1929,7 @@ def parse(files, class_file, options, index=None, repo_root=None):
     roots = root_urlconfs(index) if index is not None else []
     if not listed and not roots:
         warn(f'warning: parser {NAME}: no files to scan; it produced no entry points')
-        return []
+        return [], [], 0
 
     drops = []
     # A class is looked up by its bare name only when there is no index to ask: with one, a
@@ -1973,9 +1972,10 @@ def parse(files, class_file, options, index=None, repo_root=None):
     wanted = set(listed)
     kept = [found.entry for found in alive if not wanted or wanted & set(found.chain)]
     entries = [entry for entry in kept if 'outside' not in entry]
-    record_outside_routes([entry['routes'][0] for entry in kept if 'outside' in entry])
-    for path, reason, what in dict.fromkeys(drops):
-        record_parser_drop(NAME, path, reason, what)
+    outside = [entry['routes'][0] for entry in kept if 'outside' in entry]
+    drops = list(dict.fromkeys(drops))
+    for path, reason, what in drops:
+        warn(f'parser {NAME} ({path}): dropped [{reason}]: {what}')
 
     def tell(found, what):
         if found:
@@ -1993,4 +1993,4 @@ def parse(files, class_file, options, index=None, repo_root=None):
          'say which of them answers first')
     tell([f'{what} ({why})' for what, why in dict.fromkeys(urls.unread)],
          'routes are on the map without their HTTP methods')
-    return join_methods(entries)
+    return join_methods(entries), outside, len(drops)

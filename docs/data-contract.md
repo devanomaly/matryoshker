@@ -716,7 +716,7 @@ Package `pipeline/entry_points/`:
 
 ```
 pipeline/entry_points/__init__.py   PARSERS = {'django-drf': django_drf}; get_parser(name); merge_entry_points(...)
-pipeline/entry_points/django_drf.py parse(files, class_file, options, index=None, repo_root=None) -> list[dict]
+pipeline/entry_points/django_drf.py parse(files, class_file, options, index=None, repo_root=None) -> (entries, outside, drops)
 pipeline/entry_points/portable.py   rewrite(pattern, whole=False): a Python pattern as text JavaScript reads alike (6.5)
 ```
 
@@ -732,7 +732,8 @@ pipeline/entry_points/portable.py   rewrite(pattern, whole=False): a Python patt
     the first file in extraction order wins.
   - `options`: the config entry minus `name` and `files`. A parser MUST ignore options
     it does not know and print `warning: parser <name>: unknown option "<key>"`.
-  - returns a list of `{"label": str, "kind": str, "path": str, "symbol": str|None}`
+  - returns `(entries, outside, drops)`, all of that run and of no other. `entries` is a
+    list of `{"label": str, "kind": str, "path": str, "symbol": str|None}`
     where `path` is a value taken from `class_file` (so it always maps to an index).
     `prep_extra.py` turns `path` into `i`. A parser never sees or invents file indices.
     `kind` MUST be one of `KINDS` (6.1); `prep_extra.py` validates it and, for anything
@@ -743,11 +744,11 @@ pipeline/entry_points/portable.py   rewrite(pattern, whole=False): a Python patt
     route), `via`, `via_path` (a path, turned into `vi`), `runs` (`(path, symbol)`
     pairs, whose paths are turned into indices) and `routes`, whose places a parser counts
     from zero; `prep_extra.py` moves them after the places of the parsers before it.
-  - routes that code outside the extraction answers are handed to
-    `record_outside_routes(routes)`, in the form of `routes` and counted with them. They
-    become `outside_routes` (section 8).
+  - `outside` lists the routes that code outside the extraction answers, in the form of
+    `routes` and counted with them. They become `outside_routes` (section 8).
   - a parser reports what it could not map as
-    `parser <name> (<file>): dropped [<reason>]: <what>` on stderr and continues.
+    `parser <name> (<file>): dropped [<reason>]: <what>` on stderr and continues; `drops`
+    is how many it reported.
 
 A module that sets `USES_INDEX = True` also receives `index` (the `PyIndex` of the
 extraction, section 8.2) and `repo_root` as keyword arguments. One that does not is called
@@ -1370,9 +1371,13 @@ pipeline/
   _common.py           read_json / read_text / write_text / norm_path / warn / warn_python_version / kb
   config.py            load_config(path) -> dict with defaults applied, aliases resolved, deprecations warned
   usecases.py          load_usecases(path) -> list; CITATION & co.; make_file_finder; parse_hop; parse_entry_point;
-                       resolve_use_case(uc, find_file, missing) -> [{"k", "c", "found", "why"}] (5.4);
+                       resolve_use_case(uc, find_file, missing) -> [Resolved(kind, raw, file, symbol, why,
+                       code, parsed)] (5.4);
                        missing_symbol(index, path, symbol); told(uc) -> the digest of 7.4
   pyindex.py           PyIndex(repo_root, paths): imports, declarations, inheritance, calls (8.2)
+  pyflow.py            Flow(tree): the bindings each name of one file may have where it is read (8.2)
+  pyroots.py           the folders an import may start from: the layout, packaging metadata, pytest (8.2)
+  pyframeworks.py      what a framework adds about who runs a function: task queues, `on_commit` (8.2)
   gitignore.py         ignore_filter(repo, exclude): what the extractor leaves out, for check.py (10.7)
   entry_points/
     __init__.py        PARSERS, get_parser(name), merge_entry_points(parsed, declared, fallback) -> list

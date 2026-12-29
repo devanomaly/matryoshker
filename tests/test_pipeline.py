@@ -65,21 +65,6 @@ def test_categorizer_disabled_test_marker():
 # File finder (usecases.make_file_finder) — data-contract section 5.3
 # ---------------------------------------------------------------------------
 
-def test_find_file_exact_match():
-    find_file = usecases.make_file_finder({'src/a.py': 0, 'src/b.py': 1})
-    assert find_file('src/a.py') == (0, None)
-
-
-def test_find_file_configured_prefix():
-    find_file = usecases.make_file_finder({'src/app/a.py': 0}, hop_path_prefixes=['src/app'])
-    assert find_file('a.py') == (0, None)
-
-
-def test_find_file_configured_prefix_multiple_tried_in_order():
-    find_file = usecases.make_file_finder({'lib/a.py': 0}, hop_path_prefixes=['src/', 'lib/'])
-    assert find_file('a.py') == (0, None)
-
-
 def test_find_file_a_bare_name_is_a_file_at_the_root_and_no_other():
     find_file = usecases.make_file_finder({'pkg/deep/nested/x.py': 3, 'y.py': 4})
     assert find_file('y.py') == (4, None)
@@ -97,7 +82,9 @@ def test_find_file_a_bare_name_is_a_file_at_the_root_and_no_other():
 ])
 def test_find_file_a_path_that_a_prefix_makes_two_files_is_none_of_them(
         paths, prefixes, reason):
-    """Else deleting the first would hand every citation of it over to the second."""
+    """Else deleting the first would hand every citation of it over to the second. A path
+    written in full is that file, and with one file left a prefix leads to it: the first
+    of them or a later one, written with or without its "/"."""
     find_file = usecases.make_file_finder({p: n for n, p in enumerate(paths)}, prefixes)
     assert find_file('a.py') == (None, reason)
     assert find_file('a.py')[1].code == 'ambiguous_file'
@@ -144,15 +131,18 @@ def test_find_file_a_bare_name_several_files_have_names_none_of_them():
     assert find_file('x.py') == (None, 'file not found in the extraction')
 
 
+# A finder over the one file most citations below name.
+ONE_FILE = usecases.make_file_finder({'src/a.py': 0})
+
+
 @pytest.mark.parametrize('raw, code', [
     ('no citation here', 'no_citation'),
     ('/src/a.py:run', 'leading_slash'),
     ('src/gone.py:run', 'no_file'),
 ])
 def test_every_reason_a_citation_is_dropped_for_has_a_code(raw, code):
-    find_file = usecases.make_file_finder({'src/a.py': 0})
     for parse in (usecases.parse_hop, usecases.parse_entry_point):
-        found, reason = parse(raw, find_file)
+        found, reason = parse(raw, ONE_FILE)
         assert found is None and reason.code == code and code in usecases.BROKEN_CODES
 
 
@@ -167,62 +157,37 @@ def test_find_file_not_found():
 # Hop citation grammar — data-contract section 5.1 / 5.3
 # ---------------------------------------------------------------------------
 
-def test_parse_hop_em_dash_separator():
-    find_file = usecases.make_file_finder({'src/a.py': 0})
-    hop, reason = usecases.parse_hop('src/a.py:Foo.bar — validates the payload', find_file)
+@pytest.mark.parametrize('separator', [' — ', ' – ', ' - ', ' '],
+                         ids=['em dash', 'en dash', 'hyphen', 'none'])
+def test_parse_hop_the_role_follows_a_separator_or_none(separator):
+    """With no separator the whole remainder after the citation is the role
+    (data-contract 5.3, a superset of the v1 grammar). A role without a prefix gives no `k`."""
+    hop, reason = usecases.parse_hop(f'src/a.py:Foo.bar{separator}validates the payload',
+                                     ONE_FILE)
     assert reason is None
     assert hop == {'i': 0, 's': 'Foo.bar', 'r': 'validates the payload'}
 
 
-def test_parse_hop_en_dash_separator():
-    find_file = usecases.make_file_finder({'src/a.py': 0})
-    hop, reason = usecases.parse_hop('src/a.py:Foo.bar – validates the payload', find_file)
-    assert reason is None
-    assert hop['r'] == 'validates the payload'
-
-
-def test_parse_hop_hyphen_separator():
-    find_file = usecases.make_file_finder({'src/a.py': 0})
-    hop, reason = usecases.parse_hop('src/a.py:Foo.bar - validates the payload', find_file)
-    assert reason is None
-    assert hop['r'] == 'validates the payload'
-
-
 def test_parse_hop_role_truncated_at_140_chars():
-    find_file = usecases.make_file_finder({'src/a.py': 0})
-    long_role = 'x' * 200
-    hop, reason = usecases.parse_hop(f'src/a.py:Foo.bar — {long_role}', find_file)
+    hop, reason = usecases.parse_hop(f'src/a.py:Foo.bar — {"x" * 200}', ONE_FILE)
     assert reason is None
-    assert len(hop['r']) == 140
     assert hop['r'] == 'x' * 140
 
 
-def test_parse_hop_no_separator_keeps_role():
-    # No separator at all: the whole remainder after the citation is the role
-    # (data-contract 5.3, a superset of the v1 grammar).
-    find_file = usecases.make_file_finder({'src/a.py': 0})
-    hop, reason = usecases.parse_hop('src/a.py:Foo.bar validates the payload', find_file)
-    assert reason is None
-    assert hop['r'] == 'validates the payload'
-
-
 def test_parse_hop_no_citation_is_dropped():
-    find_file = usecases.make_file_finder({'src/a.py': 0})
-    hop, reason = usecases.parse_hop('nothing that looks like a file here', find_file)
+    hop, reason = usecases.parse_hop('nothing that looks like a file here', ONE_FILE)
     assert hop is None
     assert reason == 'no file citation'
 
 
 def test_parse_hop_line_reference_symbol():
-    find_file = usecases.make_file_finder({'src/a.py': 0})
-    hop, reason = usecases.parse_hop('src/a.py:120-145 — the whole block', find_file)
+    hop, reason = usecases.parse_hop('src/a.py:120-145 — the whole block', ONE_FILE)
     assert reason is None
     assert hop['s'] == '120-145'
 
 
 def test_parse_hop_parens_stripped_from_symbol():
-    find_file = usecases.make_file_finder({'src/a.py': 0})
-    hop, reason = usecases.parse_hop('src/a.py:bar() — role', find_file)
+    hop, reason = usecases.parse_hop('src/a.py:bar() — role', ONE_FILE)
     assert reason is None
     assert hop['s'] == 'bar'
 
@@ -289,6 +254,13 @@ def test_parse_entry_point_label_falls_back_to_text_then_name():
 # Use-case key aliases (PT -> EN) and status aliases — data-contract section 4
 # ---------------------------------------------------------------------------
 
+def _written(tmp_path, value):
+    """The path of a registry or a config written for one test."""
+    path = tmp_path / 'input.json'
+    path.write_text(json.dumps(value), encoding='utf-8')
+    return str(path)
+
+
 def test_load_usecases_pt_aliases_mapped_to_canonical_keys(tmp_path):
     # The v1 keys are deliberately Portuguese (that is what the aliases exist for);
     # the values are English like the rest of the suite.
@@ -300,10 +272,7 @@ def test_load_usecases_pt_aliases_mapped_to_canonical_keys(tmp_path):
         'hops': [],
         'status': 'inferido',
     }]
-    path = tmp_path / 'usecases.json'
-    path.write_text(json.dumps(raw), encoding='utf-8')
-
-    ucs = usecases.load_usecases(str(path))
+    ucs = usecases.load_usecases(_written(tmp_path, raw))
     assert len(ucs) == 1
     uc = ucs[0]
     assert uc['name'] == 'Actor does something'
@@ -315,20 +284,13 @@ def test_load_usecases_pt_aliases_mapped_to_canonical_keys(tmp_path):
 
 def test_load_usecases_canonical_key_wins_when_both_present(tmp_path):
     raw = [{'nome': 'old name', 'name': 'new name', 'hops': []}]
-    path = tmp_path / 'usecases.json'
-    path.write_text(json.dumps(raw), encoding='utf-8')
-
-    ucs = usecases.load_usecases(str(path))
-    assert ucs[0]['name'] == 'new name'
+    assert usecases.load_usecases(_written(tmp_path, raw))[0]['name'] == 'new name'
 
 
 def test_load_usecases_requires_unique_name(tmp_path):
     raw = [{'name': 'dup', 'hops': []}, {'name': 'dup', 'hops': []}]
-    path = tmp_path / 'usecases.json'
-    path.write_text(json.dumps(raw), encoding='utf-8')
-
     with pytest.raises(SystemExit, match='duplicate use-case name'):
-        usecases.load_usecases(str(path))
+        usecases.load_usecases(_written(tmp_path, raw))
 
 
 @pytest.mark.parametrize('alias, canonical', [
@@ -370,7 +332,7 @@ def test_django_drf_router_register(tmp_path):
     urls.write_text("router.register('books', BookViewSet)\n", encoding='utf-8')
     class_file = {'BookViewSet': 'src/api/views.py'}
 
-    entries = django_drf.parse([str(urls)], class_file, {})
+    entries, _, _ = django_drf.parse([str(urls)], class_file, {})
     assert entries == [{'label': '/books', 'kind': 'http', 'path': 'src/api/views.py',
                         'symbol': 'BookViewSet', 'routes': [[0, '/books', []]]}]
 
@@ -380,7 +342,7 @@ def test_django_drf_path_as_view(tmp_path):
     urls.write_text("path('health/', HealthView.as_view())\n", encoding='utf-8')
     class_file = {'HealthView': 'src/api/health.py'}
 
-    entries = django_drf.parse([str(urls)], class_file, {})
+    entries, _, _ = django_drf.parse([str(urls)], class_file, {})
     assert entries == [{'label': '/health/', 'kind': 'http', 'path': 'src/api/health.py',
                         'symbol': 'HealthView', 'routes': [[0, '/health/', []]]}]
 
@@ -390,7 +352,7 @@ def test_django_drf_route_prefix_prepended(tmp_path):
     urls.write_text("router.register('books', BookViewSet)\n", encoding='utf-8')
     class_file = {'BookViewSet': 'src/api/views.py'}
 
-    entries = django_drf.parse([str(urls)], class_file, {'route_prefix': '/v1'})
+    entries, _, _ = django_drf.parse([str(urls)], class_file, {'route_prefix': '/v1'})
     assert entries[0]['label'] == '/v1/books'
 
 
@@ -402,7 +364,7 @@ def test_django_drf_ignore_views_skips_silently(tmp_path):
         encoding='utf-8')
     class_file = {'SpectacularSchemaView': 'src/api/schema.py', 'BookViewSet': 'src/api/views.py'}
 
-    entries = django_drf.parse([str(urls)], class_file, {'ignore_views': ['Spectacular']})
+    entries, _, _ = django_drf.parse([str(urls)], class_file, {'ignore_views': ['Spectacular']})
     assert [e['symbol'] for e in entries] == ['BookViewSet']
 
 
@@ -410,7 +372,7 @@ def test_django_drf_view_not_in_extraction_is_dropped(tmp_path, capsys):
     urls = tmp_path / 'urls.py'
     urls.write_text("router.register('books', BookViewSet)\n", encoding='utf-8')
 
-    entries = django_drf.parse([str(urls)], {}, {})
+    entries, _, _ = django_drf.parse([str(urls)], {}, {})
     assert entries == []
     captured = capsys.readouterr()
     assert 'dropped [view class not found in the extraction]' in captured.err
@@ -435,7 +397,8 @@ class _FakeParserModule:
         self.kind = kind
 
     def parse(self, files, class_file, options):
-        return [{'label': 'made up', 'kind': self.kind, 'path': 'src/x.py', 'symbol': 'X'}]
+        return ([{'label': 'made up', 'kind': self.kind, 'path': 'src/x.py', 'symbol': 'X'}],
+                [[0, '/about/', []]], 1)
 
 
 def _run_fake_parser(monkeypatch, kind):
@@ -445,23 +408,21 @@ def _run_fake_parser(monkeypatch, kind):
 
 
 def test_run_parsers_unknown_kind_warns_and_falls_back_to_other(monkeypatch, capsys):
-    entries = _run_fake_parser(monkeypatch, 'webhook')
+    entries, _, _ = _run_fake_parser(monkeypatch, 'webhook')
     captured = capsys.readouterr()
     assert 'parser fake: unknown kind "webhook", using "other"' in captured.err
     assert entries == [{'label': 'made up', 'kind': 'other', 'i': 7, 'symbol': 'X'}]
 
 
 def test_run_parsers_known_kind_passes_through(monkeypatch, capsys):
-    entries = _run_fake_parser(monkeypatch, 'cron')
+    entries, _, _ = _run_fake_parser(monkeypatch, 'cron')
     assert 'unknown kind' not in capsys.readouterr().err
     assert entries[0]['kind'] == 'cron'
 
 
-def test_a_run_with_no_parser_leaves_nothing_of_the_run_before(capsys):
-    entry_points_pkg.record_parser_drop('fake', 'urls.py', 'no view', '/x/')
-    entry_points_pkg.record_outside_routes([[0, '/about/', []]])
-    assert prep_extra.run_parsers(None, None, {}, {}) == []
-    assert (entry_points_pkg.parser_drops(), entry_points_pkg.outside_routes()) == (0, [])
+def test_a_run_with_no_parser_leaves_nothing_of_the_run_before(monkeypatch):
+    assert _run_fake_parser(monkeypatch, 'cron')[1:] == ([[0, '/about/', []]], 1)
+    assert prep_extra.run_parsers(None, None, {}, {}) == ([], [], 0)
 
 
 # ---------------------------------------------------------------------------
@@ -638,7 +599,7 @@ def _results_and_symbols():
     results = {
         'a.py': {
             'classes': [{'name': 'A', 'methods': ['run']}],
-            'functions': [{'name': 'helper'}],
+            'functions': [{'name': 'helper'}, {'name': 'len'}],
             'exports': [{'name': 'A'}, {'name': 'helper'}],
             'callGraph': [
                 {'caller': 'A.run', 'callee': 'self.helper()', 'lineNumber': 10},
@@ -658,22 +619,14 @@ def _results_and_symbols():
     return results, symbols
 
 
-def test_build_calls_internal_and_self_dot():
+def test_build_calls_internal_and_self_dot_and_never_a_builtin_name():
+    """`len(items)` is no edge, even to a function of the file that has that name."""
     results, symbols = _results_and_symbols()
     path_index = {'a.py': 0, 'b.py': 1}
     imported = {'a.py': [], 'b.py': []}
     calls, internal, cross = prep_extra.build_calls(results, symbols, imported, path_index)
     assert internal == 1
     assert calls[0]['n'] == [['A.run', 'helper', 10]]
-
-
-def test_build_calls_skips_builtins():
-    results, symbols = _results_and_symbols()
-    path_index = {'a.py': 0, 'b.py': 1}
-    imported = {'a.py': [], 'b.py': []}
-    calls, _, _ = prep_extra.build_calls(results, symbols, imported, path_index)
-    callees = [c[1] for c in calls.get(0, {}).get('n', [])]
-    assert 'len' not in callees
 
 
 def test_build_calls_cross_file_tries_up_to_three_identifiers():
@@ -691,51 +644,35 @@ def test_build_calls_cross_file_tries_up_to_three_identifiers():
 
 def test_load_config_unknown_parser_name(tmp_path):
     raw = {'repo': 'x', 'entry_points': {'parsers': [{'name': 'no-such-parser'}]}}
-    path = tmp_path / 'config.json'
-    path.write_text(json.dumps(raw), encoding='utf-8')
-
     with pytest.raises(SystemExit, match='unknown entry-point parser "no-such-parser"'):
-        config_mod.load_config(str(path))
+        config_mod.load_config(_written(tmp_path, raw))
 
 
 def test_load_config_malformed_rules_not_a_pair(tmp_path):
     raw = {'repo': 'x', 'rules': [['only-a-prefix']]}
-    path = tmp_path / 'config.json'
-    path.write_text(json.dumps(raw), encoding='utf-8')
-
     with pytest.raises(SystemExit, match=r'rules\[0\] must be a \[prefix, category\] pair'):
-        config_mod.load_config(str(path))
+        config_mod.load_config(_written(tmp_path, raw))
 
 
 def test_load_config_malformed_rules_empty_prefix(tmp_path):
     raw = {'repo': 'x', 'rules': [['', 'cat']]}
-    path = tmp_path / 'config.json'
-    path.write_text(json.dumps(raw), encoding='utf-8')
-
     with pytest.raises(SystemExit, match='the prefix cannot be empty'):
-        config_mod.load_config(str(path))
+        config_mod.load_config(_written(tmp_path, raw))
 
 
 def test_load_config_requires_repo(tmp_path):
-    path = tmp_path / 'config.json'
-    path.write_text(json.dumps({}), encoding='utf-8')
     with pytest.raises(SystemExit, match='"repo" is required'):
-        config_mod.load_config(str(path))
+        config_mod.load_config(_written(tmp_path, {}))
 
 
 def test_load_config_date_alias(tmp_path):
     raw = {'repo': 'x', 'data': '2026-01-01'}
-    path = tmp_path / 'config.json'
-    path.write_text(json.dumps(raw), encoding='utf-8')
-    config = config_mod.load_config(str(path))
-    assert config['date'] == '2026-01-01'
+    assert config_mod.load_config(_written(tmp_path, raw))['date'] == '2026-01-01'
 
 
 def test_load_config_deprecated_urls_files_warns_and_maps(tmp_path, capsys):
     raw = {'repo': 'x', 'urls_files': ['src/urls.py']}
-    path = tmp_path / 'config.json'
-    path.write_text(json.dumps(raw), encoding='utf-8')
-    config = config_mod.load_config(str(path))
+    config = config_mod.load_config(_written(tmp_path, raw))
     assert config['entry_points']['parsers'] == [
         {'name': 'django-drf', 'files': ['src/urls.py'], 'route_prefix': '', 'ignore_views': []}]
     assert 'deprecated' in capsys.readouterr().err
@@ -786,76 +723,36 @@ FIXTURE_UCS = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                            'fixtures', 'branching-usecases.json')
 
 
-def _branching_finder():
-    """A file finder over the seven paths cited by the branching fixture.
-
-    Built from the fixture itself rather than from the golden extraction, which
-    contains no `ingest/` files at all.
-    """
-    raw = json.load(open(FIXTURE_UCS, encoding='utf-8'))
-    paths, seen = [], set()
-    for hop in raw[0]['hops']:
-        path = hop.split(':', 1)[0].strip()
-        if path not in seen:
-            seen.add(path)
-            paths.append(path)
-    path_index = {p: n for n, p in enumerate(paths)}
-    return raw, usecases.make_file_finder(path_index)
-
-
-def test_branching_fixture_cites_seven_distinct_files():
-    raw, _ = _branching_finder()
-    assert len(raw[0]['hops']) == 10
-    assert len({h.split(':', 1)[0] for h in raw[0]['hops']}) == 7
-
-
-def test_parse_hop_derives_k_for_every_fixture_hop():
-    raw, find_file = _branching_finder()
-    kinds = []
-    for line in raw[0]['hops']:
-        hop, reason = usecases.parse_hop(line, find_file)
-        assert hop is not None, reason
-        kinds.append(hop.get('k'))
-    assert kinds == [None, 'branch', 'branch', 'branch', None,
-                     'branch', 'branch', None, 'branch', 'branch']
-
-
-def test_parse_hop_omits_k_when_the_role_has_no_prefix():
-    find_file = usecases.make_file_finder({'a/b.py': 0})
-    hop, _ = usecases.parse_hop('a/b.py:f — plain role, no prefix', find_file)
-    assert 'k' not in hop
-
-
 @pytest.mark.parametrize('prefix,expected', [
-    ('branch:', 'branch'), ('Branch:', 'branch'), ('BRANCH:', 'branch'),
-    ('ramo:', 'branch'), ('Ramo:', 'branch'), ('RAMO:', 'branch'),
-    ('seam:', 'seam'), ('Seam:', 'seam'), ('SEAM:', 'seam'),
-    ('costura:', 'seam'), ('Costura:', 'seam'), ('COSTURA:', 'seam'),
+    ('branch:', 'branch'), ('Branch:', 'branch'),
+    ('ramo:', 'branch'), ('RAMO:', 'branch'),
+    ('seam:', 'seam'), ('SEAM:', 'seam'),
+    ('costura:', 'seam'), ('Costura:', 'seam'),
 ])
 def test_parse_hop_recognizes_both_languages_case_insensitively(prefix, expected):
-    find_file = usecases.make_file_finder({'a/b.py': 0})
-    hop, _ = usecases.parse_hop(f'a/b.py:f — {prefix} does something', find_file)
+    hop, _ = usecases.parse_hop(f'src/a.py:f — {prefix} does something', ONE_FILE)
     assert hop['k'] == expected
 
 
 def test_parse_hop_keeps_the_prefix_inside_r():
-    find_file = usecases.make_file_finder({'a/b.py': 0})
-    hop, _ = usecases.parse_hop('a/b.py:f — branch: layout A, best-effort', find_file)
+    hop, _ = usecases.parse_hop('src/a.py:f — branch: layout A, best-effort', ONE_FILE)
     assert hop['r'] == 'branch: layout A, best-effort'
     assert hop['k'] == 'branch'
 
 
 def test_parse_hop_ignores_a_prefix_word_that_is_not_at_the_start():
-    find_file = usecases.make_file_finder({'a/b.py': 0})
-    hop, _ = usecases.parse_hop('a/b.py:f — picks the branch: left or right', find_file)
+    hop, _ = usecases.parse_hop('src/a.py:f — picks the branch: left or right', ONE_FILE)
     assert 'k' not in hop
 
 
 def test_build_ucs_carries_k_through_to_the_viewer_shape():
-    raw, find_file = _branching_finder()
-    files = [{'p': 'ingest/x.py', 'c': [], 'f': []}] * 7
-    ucs = prep_data.build_ucs(usecases.load_usecases(FIXTURE_UCS), files, find_file,
-                              {'hops': 0, 'dropped': 0, 'use_cases': 0})
-    assert [h.get('k') for h in ucs[0]['hops']] == [
+    """Every hop of the branching fixture, with the kind its role prefix gives it. The
+    files are the ones the fixture cites: the golden extraction has no `ingest/` at all."""
+    ucs = usecases.load_usecases(FIXTURE_UCS)
+    paths = list(dict.fromkeys(hop.split(':', 1)[0].strip() for hop in ucs[0]['hops']))
+    find_file = usecases.make_file_finder({path: n for n, path in enumerate(paths)})
+    built = prep_data.build_ucs(ucs, [{'p': path, 'c': [], 'f': []} for path in paths],
+                                find_file, {'hops': 0, 'dropped': 0, 'use_cases': 0})
+    assert [h.get('k') for h in built[0]['hops']] == [
         None, 'branch', 'branch', 'branch', None, 'branch', 'branch', None,
         'branch', 'branch']

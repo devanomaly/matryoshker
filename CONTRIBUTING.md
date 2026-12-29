@@ -237,9 +237,9 @@ including what each kind of mistake prints.
 ### Adding an entry-point parser
 
 1. Add a module `pipeline/entry_points/<name>.py` exporting
-   `parse(files, class_file, options) -> list[dict]` (see `docs/data-contract.md`,
-   section 6.3, for the exact contract: what `files`, `class_file` and `options` are, and
-   the shape of each returned `{"label", "kind", "path", "symbol"}`).
+   `parse(files, class_file, options) -> (entries, outside, drops)` (see
+   `docs/data-contract.md`, section 6.3, for the exact contract: what `files`, `class_file`
+   and `options` are, and the shape of each returned `{"label", "kind", "path", "symbol"}`).
 2. Register it in `pipeline/entry_points/__init__.py`'s `PARSERS` dict.
 3. Have the parser ignore options it does not recognize, with a
    `warning: parser <name>: unknown option "<key>"` on stderr, and report what it could

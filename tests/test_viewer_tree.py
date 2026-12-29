@@ -22,9 +22,9 @@ const targets = (graph, id) => graph.links(id).map(l => l.to);
 
 
 @pytest.fixture(scope='module')
-def run(tmp_path_factory):
-    folder, code = tmp_path_factory.mktemp('tree'), '\n'.join(map(viewer_node.block, BLOCKS)) + SETUP
-    return lambda expression: viewer_node.node(folder, f'{code}process.stdout.write(JSON.stringify({expression}));')
+def run():
+    code = '\n'.join(map(viewer_node.block, BLOCKS)) + SETUP
+    return lambda expression: viewer_node.node(f'{code}process.stdout.write(JSON.stringify({expression}));')
 
 
 def test_every_link_is_drawn_or_counted(run):

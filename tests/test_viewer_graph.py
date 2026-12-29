@@ -42,22 +42,23 @@ UCS = [{'name': 'Sessão de empréstimo', 'actor': 'Member', 'hops': [{'i': 1, '
 
 
 @pytest.fixture(scope='module')
-def run(tmp_path_factory):
-    core, folder = viewer_node.block('graph core'), tmp_path_factory.mktemp('graph')
+def run():
+    core = viewer_node.block('graph core')
 
     def call(expression):
-        return viewer_node.node(folder, (
+        return viewer_node.node(
             f'const FILES={json.dumps(FILES)}, CALLS={json.dumps(CALLS)}, '
             f'EPS={json.dumps(EPS)}, UCS={json.dumps(UCS)};\n{core}'
             'const INDEX = indexCalls(FILES, CALLS);\n'
             "const ENTRIES = searchEntries(FILES, EPS, UCS, i => FILES[i].p.startsWith('tests/'));\n"
             "const names = q => rankSearch(ENTRIES, q).filter(e => e.k !== 'note').map(e => e.label);\n"
-            f'process.stdout.write(JSON.stringify({expression}));\n'))
+            f'process.stdout.write(JSON.stringify({expression}));\n')
     return call
 
 
 def test_both_ends_of_a_call_show_it(run):
-    """Each edge of CALLS, once under the caller's calls and once under the callee's callers."""
+    """Each edge of CALLS, once under the caller's calls and once under the callee's callers,
+    a method the edge names bare (`_check`, `send`) under the name of its class."""
     edges = [[0, 'BookView.list', 2, 'BaseView.list'],
              [0, 'BookView.borrow', 1, 'LoanService.open'],
              [1, 'LoanService.open', 1, 'LoanService._check'],
@@ -80,27 +81,10 @@ def test_callers_in_other_files_are_listed_with_what_the_edge_is(run):
         (0, 'BookView.borrow', 'ref'), (4, 'LoanServiceTest.test_open', None)]
 
 
-def test_a_bare_method_name_is_shown_with_its_class(run):
-    calls = run("relations(INDEX, 1, 'LoanService.open').calls")
-    assert [c['s'] for c in calls] == ['LoanService._check']
-
-
 def test_a_class_answers_for_its_methods_and_not_for_calls_inside_itself(run):
     found = run("relations(INDEX, 1, 'LoanService')")
     assert [c['s'] for c in found['calls']] == ['Mailer.send']
     assert len(found['callers']) == 2
-
-
-TREE = '''(ep => { const walk = n => [FILES[n.fi].p, n.syms, n.kids.map(walk)];
-  return walk(buildCallTree(INDEX, entryStarts(INDEX, ep), 6, 8)); })(EPS[%d])'''
-
-
-def test_two_methods_of_one_view_have_different_trees(run):
-    assert run(TREE % 0) == ['api/views.py', ['BookView.list'],
-                             [['core/base.py', ['BaseView.list'], []]]]
-    # `borrow` only mentions LoanService.open, so nothing is followed through it.
-    assert run(TREE % 1) == ['api/views.py', ['BookView.borrow'], [
-        ['core/loans.py', ['LoanService.open'], []]]]
 
 
 # A small project as {file: (classes, functions, edges out of it)}, edges as in `calls`.

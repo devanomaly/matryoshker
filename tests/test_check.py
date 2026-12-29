@@ -10,9 +10,9 @@ import sys
 
 import pytest
 
+import viewer_node
+from conftest import REPO_ROOT
 from pipeline import check, prep_data, prep_extra
-
-REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 LOANS = '''class Loans:
     def open(self, book):
@@ -32,14 +32,17 @@ def desk():
 '''
 
 
-@pytest.fixture
-def repo(tmp_path):
-    root = tmp_path / 'repo'
+def new_repo(root):
     (root / 'docs/matryoshker').mkdir(parents=True)
     (root / 'app').mkdir()
     (root / 'app/loans.py').write_text(LOANS, encoding='utf-8')
     (root / 'app/page.vue').write_text('<script>const openDesk = 1</script>', encoding='utf-8')
     return root
+
+
+@pytest.fixture
+def repo(tmp_path):
+    return new_repo(tmp_path / 'repo')
 
 
 def register(repo, status='human-verified', **changes):
@@ -48,6 +51,23 @@ def register(repo, status='human-verified', **changes):
     uc.update(changes)
     (repo / 'docs/matryoshker/usecases.json').write_text(
         json.dumps([uc]), encoding='utf-8')
+
+
+CONFIG = {'repo': 'demo', 'commit': '', 'date': '', 'categories': [
+    {'id': 'app', 'name': 'App', 'layer': 0, 'color': '#888888'}],
+    'rules': [], 'default_category': 'app'}
+
+
+def configure(repo, **more):
+    """A config where the check looks for one: beside the registry."""
+    (repo / 'docs/matryoshker/config.json').write_text(
+        json.dumps(dict(CONFIG, **more)), encoding='utf-8')
+
+
+def seal_of(repo, citation):
+    """What the lock file holds for one citation of the registered use-case."""
+    lock = json.loads((repo / 'docs/matryoshker/usecases.lock.json').read_text('utf-8'))
+    return lock['use_cases']['UC-01 Lend'][citation]
 
 
 def run(repo, *args):
@@ -66,14 +86,18 @@ def test_a_registry_that_matches_the_code_passes(repo, capsys):
     assert '1 use-cases, 5 citations, all current' in capsys.readouterr().out
 
 
-@pytest.mark.parametrize('citation, why', [
-    ('app/gone.py:Loans.open', 'file not found'),
-    ('app/loans.py:Loans.close', 'Loans.close not declared'),
-    ('app/loans.py:Desk', 'Desk not declared'),
-    ('app/page.vue:closeDesk', 'closeDesk does not appear'),
+@pytest.mark.parametrize('status, citation, why', [
+    ('hypothesis', 'app/gone.py:Loans.open', 'file not found'),
+    ('hypothesis', 'app/loans.py:Loans.close', 'Loans.close not declared'),
+    ('hypothesis', 'app/loans.py:Desk', 'Desk not declared'),
+    ('hypothesis', 'app/page.vue:closeDesk', 'closeDesk does not appear'),
+    ('inferred', 'app/gone.py:Loans.open', 'file not found'),
+    ('agent-verified', 'app/gone.py:Loans.open', 'file not found'),
+    ('human-verified', 'app/gone.py:Loans.open', 'file not found'),
 ])
-@pytest.mark.parametrize('status', ['human-verified', 'agent-verified', 'inferred', 'hypothesis'])
-def test_a_citation_the_code_no_longer_has_fails(repo, capsys, citation, why, status):
+def test_a_citation_the_code_no_longer_has_fails(repo, capsys, status, citation, why):
+    """Each way of not being there, and each status but `outdated`: the status takes no
+    part in what is looked for, so the two are not multiplied."""
     register(repo, status, hops=['app/loans.py:desk', citation])
     assert run(repo) == check.STALE_EXIT
     assert why in capsys.readouterr().err
@@ -93,15 +117,15 @@ def test_outdated_is_the_way_out_and_is_reported(repo, capsys):
     assert '1 use-cases marked outdated and not checked' in capsys.readouterr().out
 
 
-ACTIVE = ['human-verified', 'agent-verified', 'inferred', 'hypothesis']
 OUTDATED_FRAME = [{'id': 'F1', 'edge': 'entry', 'hop': 'app/loans.py:Loans.open'},
                   {'id': 'F2', 'parent': 'F1', 'edge': 'call', 'hop': 'app/gone.py:x',
                    'status': 'outdated'}]
 
 
-@pytest.mark.parametrize('status', ACTIVE)
+@pytest.mark.parametrize('status', ['human-verified', 'hypothesis'])
 def test_an_outdated_frame_does_not_excuse_its_citation(repo, capsys, status):
-    """Only the whole use-case marked outdated is left out."""
+    """Only the whole use-case marked outdated is left out: not under a status that is
+    sealed, nor under one that is not."""
     register(repo, status, frames=OUTDATED_FRAME)
     assert run(repo) == check.STALE_EXIT
     assert 'frame [file not found in the extraction]: app/gone.py:x' in capsys.readouterr().err
@@ -457,11 +481,9 @@ def test_a_method_cited_by_its_bare_name_is_sealed_with_its_class(repo, capsys):
     (repo / 'app/loans.py').write_text(
         'class B:\n    @staticmethod\n    def run():\n        return 1\n', encoding='utf-8')
     assert run(repo) == check.STALE_EXIT
-    lock = json.loads((repo / 'docs/matryoshker/usecases.lock.json').read_text('utf-8'))
-    assert '@' not in lock['use_cases']['UC-01 Lend']['app/loans.py:run']
+    assert '@' not in seal_of(repo, 'app/loans.py:run')
     sealed(repo, A_RUN)
-    lock = json.loads((repo / 'docs/matryoshker/usecases.lock.json').read_text('utf-8'))
-    assert lock['use_cases']['UC-01 Lend']['app/loans.py:run'].endswith('@app/loans.py:A.run')
+    assert seal_of(repo, 'app/loans.py:run').endswith('@app/loans.py:A.run')
 
 
 def test_a_bare_name_that_several_classes_declare_is_ambiguous(repo, capsys):
@@ -483,8 +505,7 @@ def test_a_deleted_override_lets_the_inherited_method_through(repo, capsys):
     (repo / 'app/loans.py').write_text(child, encoding='utf-8')
     register(repo, hops=['app/loans.py:A.run'])
     assert run(repo, '--seal') == 0
-    lock = json.loads((repo / 'docs/matryoshker/usecases.lock.json').read_text('utf-8'))
-    assert lock['use_cases']['UC-01 Lend']['app/loans.py:A.run'].endswith('@app/base.py:Base.run')
+    assert seal_of(repo, 'app/loans.py:A.run').endswith('@app/base.py:Base.run')
     edit(repo, 'return 1', 'return 2')              # the override Python no longer has
     assert run(repo) == 0
     (repo / 'app/base.py').write_text(BASE.replace('return 0', 'return 9'), encoding='utf-8')
@@ -606,9 +627,7 @@ def test_a_prefix_never_hands_a_citation_over_to_another_file(repo, capsys):
     """With a prefix a path may be two files. Then it is none, before one of them goes."""
     for path in ('desk.py', 'app/desk.py'):
         (repo / path).write_text(f'def run():\n    return "{path}"\n', encoding='utf-8')
-    (repo / 'docs/matryoshker/config.json').write_text(json.dumps(
-        {'repo': 'd', 'categories': [{'id': 'a', 'name': 'A', 'layer': 0, 'color': '#888888'}],
-         'rules': [], 'default_category': 'a', 'hop_path_prefixes': ['app']}), encoding='utf-8')
+    configure(repo, hop_path_prefixes=['app'])
     register(repo, 'inferred', hops=['desk.py:run'])
     assert run(repo) == check.STALE_EXIT
     assert 'ambiguous path with hop_path_prefixes: desk.py and app/desk.py exist' \
@@ -671,46 +690,57 @@ def test_the_check_leaves_out_what_the_extractor_leaves_out(tmp_path):
 # The published map
 # ---------------------------------------------------------------------------
 
-@pytest.fixture
-def extraction(repo, tmp_path):
+def extraction(repo, tmp):
     """What the two build steps that read the registry are given: an extraction of the
     one Python file, a config, the registry and the repository."""
     es = {'results': [{'path': 'app/loans.py', 'language': 'python', 'fileCategory': 'code',
                        'totalLines': 15}]}
-    config = {'repo': 'demo', 'commit': '', 'date': '', 'categories': [
-        {'id': 'app', 'name': 'App', 'layer': 0, 'color': '#888888'}],
-        'rules': [], 'default_category': 'app'}
-    for name, value in (('es', es), ('im', {'importMap': {}}), ('config', config)):
-        (tmp_path / f'{name}.json').write_text(json.dumps(value), encoding='utf-8')
-    return ['--es', str(tmp_path / 'es.json'), '--imports', str(tmp_path / 'im.json'),
-            '--config', str(tmp_path / 'config.json'), '--ucs',
+    for name, value in (('es', es), ('im', {'importMap': {}}), ('config', CONFIG)):
+        (tmp / f'{name}.json').write_text(json.dumps(value), encoding='utf-8')
+    return ['--es', str(tmp / 'es.json'), '--imports', str(tmp / 'im.json'),
+            '--config', str(tmp / 'config.json'), '--ucs',
             str(repo / 'docs/matryoshker/usecases.json'), '--repo', str(repo)]
 
 
-@pytest.fixture
-def published(extraction, tmp_path):
+def build_map(repo, tmp):
     """Builds the map of the registry as it stands, with the scripts of the pipeline."""
-    def build():
-        def step(script, out, *args):
-            done = subprocess.run([sys.executable, os.path.join(REPO_ROOT, 'pipeline', script),
-                                   *args, '--out', str(tmp_path / out)],
-                                  capture_output=True, text=True, encoding='utf-8')
-            assert done.returncode == 0, done.stderr
-        step('prep_data.py', 'data.json', *extraction)
-        step('prep_extra.py', 'extra.json', *extraction)
-        step('inject.py', 'map.html', '--data', str(tmp_path / 'data.json'), '--extra',
-             str(tmp_path / 'extra.json'), '--template',
-             os.path.join(REPO_ROOT, 'viewer/template.html'))
-        return str(tmp_path / 'map.html')
-    return build
+    def step(script, out, *args):
+        done = subprocess.run([sys.executable, os.path.join(REPO_ROOT, 'pipeline', script),
+                               *args, '--out', str(tmp / out)],
+                              capture_output=True, text=True, encoding='utf-8')
+        assert done.returncode == 0, done.stderr
+    given = extraction(repo, tmp)
+    step('prep_data.py', 'data.json', *given)
+    step('prep_extra.py', 'extra.json', *given)
+    step('inject.py', 'map.html', '--data', str(tmp / 'data.json'), '--extra',
+         str(tmp / 'extra.json'), '--template',
+         os.path.join(REPO_ROOT, 'viewer/template.html'))
+    return str(tmp / 'map.html')
 
 
 @pytest.fixture
-def strict(extraction, tmp_path, monkeypatch):
+def published(repo, tmp_path):
+    return lambda: build_map(repo, tmp_path)
+
+
+@pytest.fixture(scope='module')
+def full_map(tmp_path_factory):
+    """The map of a registry that says FULL, built once. What --html compares is what the
+    registry said, so the map of one repository answers for another that says the same."""
+    tmp = tmp_path_factory.mktemp('full')
+    repo = new_repo(tmp / 'repo')
+    register(repo, **FULL)
+    return build_map(repo, tmp)
+
+
+@pytest.fixture
+def strict(repo, tmp_path, monkeypatch):
     """The exit codes of (prep_data.py --strict, prep_extra.py --strict): the two build
     steps that read the registry, each run alone."""
+    given = extraction(repo, tmp_path)
+
     def step(script):
-        monkeypatch.setattr(sys, 'argv', [script.__name__, *extraction, '--strict', '--out',
+        monkeypatch.setattr(sys, 'argv', [script.__name__, *given, '--strict', '--out',
                                           str(tmp_path / 'strict.json')])
         try:
             script.main()
@@ -750,8 +780,7 @@ def test_each_gate_fails_on_what_it_promises_and_outdated_is_the_way_out_of_all(
 
 def embedded(html):
     with open(html, encoding='utf-8') as fh:
-        return json.loads(re.search(r'<script type="application/json" id="data">(.*?)</script>',
-                                    fh.read(), re.S).group(1))
+        return json.loads(viewer_node.EMBEDDED.search(fh.read()).group(2))
 
 
 def test_the_map_keeps_what_broke_and_is_still_the_map_of_this_registry(repo, published):
@@ -789,9 +818,8 @@ def test_the_map_keeps_what_broke_and_is_still_the_map_of_this_registry(repo, pu
         assert [e.get('broken') for e in embedded(published())['entry_points']] == [broken]
 
 
-def test_a_use_case_with_nothing_broken_has_no_such_key(repo, published):
-    register(repo, **FULL)
-    assert 'broken' not in embedded(published())['ucs'][0]
+def test_a_use_case_with_nothing_broken_has_no_such_key(full_map):
+    assert 'broken' not in embedded(full_map)['ucs'][0]
 
 
 FULL = {'goal': 'lend', 'rules': ['one each'], 'seam_crossing': False,
@@ -813,12 +841,11 @@ FULL = {'goal': 'lend', 'rules': ['one each'], 'seam_crossing': False,
     {'entry_points': ['http: PUT /loans (app/loans.py:Loans)']},
     {'entry_points': ['cli: POST /loans (app/loans.py:Loans)']},
 ], ids=lambda change: next(iter(change)))
-def test_a_map_built_from_another_registry_fails(repo, published, capsys, change):
+def test_a_map_built_from_another_registry_fails(repo, full_map, capsys, change):
     register(repo, **FULL)
-    html = published()
-    assert run(repo, '--html', html) == 0
+    assert run(repo, '--html', full_map) == 0
     register(repo, **dict(FULL, **change))
-    assert run(repo, '--html', html) == check.STALE_EXIT
+    assert run(repo, '--html', full_map) == check.STALE_EXIT
     assert 'Rebuild the map' in capsys.readouterr().err
 
 
@@ -835,11 +862,16 @@ def git(repo, *args):
     assert done.returncode == 0, done.stderr
 
 
+def track(repo):
+    """Makes the folder a git repository that has every file there in its index."""
+    git(repo, 'init', '-q')
+    git(repo, 'add', '-A')
+
+
 @needs_git
 def test_in_a_git_repository_an_untracked_file_does_not_count(repo):
     register(repo, hops=['app/loans.py:desk', 'app/new.py:x'])
-    git(repo, 'init', '-q')
-    git(repo, 'add', '-A')
+    track(repo)
     (repo / 'app/new.py').write_text('def x(): pass\n', encoding='utf-8')
     assert run(repo) == check.STALE_EXIT
     git(repo, 'add', '-A')
@@ -851,12 +883,9 @@ def test_in_a_git_repository_an_untracked_file_does_not_count(repo):
 def test_a_registry_or_a_lock_git_does_not_have_is_refused(tmp_path, repo, name):
     """Elsewhere the commit would come without it, and the check would answer otherwise."""
     register(repo)
-    (repo / 'docs/matryoshker/config.json').write_text(json.dumps(
-        {'repo': 'd', 'categories': [{'id': 'a', 'name': 'A', 'layer': 0, 'color': '#888888'}],
-         'rules': [], 'default_category': 'a'}), encoding='utf-8')
+    configure(repo)
     run(repo, '--seal')
-    git(repo, 'init', '-q')
-    git(repo, 'add', '-A')
+    track(repo)
     assert run(repo) == 0
     git(repo, 'rm', '-q', '--cached', f'docs/matryoshker/{name}')
     assert 'not tracked by git' in str(run(repo))
@@ -882,8 +911,7 @@ def test_a_link_is_not_a_file_of_the_repository(repo, tmp_path):
     except OSError:
         pytest.skip('this system does not let the test create a link')
     register(repo, hops=['app/linked.py:key'])
-    git(repo, 'init', '-q')
-    git(repo, 'add', '-A')
+    track(repo)
     assert run(repo) == check.STALE_EXIT
     # A folder that becomes a link after its files were committed.
     register(repo, hops=['lib/secret.py:key'])
@@ -932,8 +960,7 @@ def test_the_hook_and_the_action_answer_the_same(tmp_path, repo, where):
     root = tmp_path / 'work'
     shutil.copytree(repo, root / where)
     register(root / where)
-    git(root, 'init', '-q')
-    git(root, 'add', '-A')
+    track(root)
     flags, inputs = ([], {}) if where == '.' else (['--repo', where], {'repo': where})
 
     def both(*more, **extra):
@@ -987,8 +1014,7 @@ LOCAL = {                        # exclusion files and folders a commit would no
 def test_an_exclusion_file_git_does_not_have_changes_no_answer(tmp_path, repo, local):
     """The commit is checked the same in the work tree it was made in and anywhere else."""
     register(repo, 'inferred', hops=['app/loans.py:desk'])
-    git(repo, 'init', '-q')
-    git(repo, 'add', '-A')
+    track(repo)
     for path, text in LOCAL[local].items():
         (repo / path).parent.mkdir(exist_ok=True)
         (repo / path).write_text(text, encoding='utf-8')
@@ -1009,8 +1035,7 @@ def test_the_data_folder_is_the_one_git_has(tmp_path, repo):
     register(repo, 'inferred', hops=['app/loans.py:desk'])
     (repo / '.ua').mkdir()
     (repo / '.ua/.understandignore').write_text('app/\n', encoding='utf-8')
-    git(repo, 'init', '-q')
-    git(repo, 'add', '-A')
+    track(repo)
     (repo / '.understand-anything').mkdir()
     (repo / '.understand-anything/graph.json').write_text('{}', encoding='utf-8')
     assert (committing(repo), action(clean_checkout(repo, tmp_path / 'clean'))) == (3, 3)
@@ -1036,8 +1061,7 @@ def test_an_exclusion_file_behind_a_link_is_not_applied(tmp_path, repo, capsys, 
     assert run(repo) == 0                            # outside git
     assert f'check: {name} is a symbolic link, or behind one, so it is not applied' \
         in capsys.readouterr().err
-    git(repo, 'init', '-q')
-    git(repo, 'add', '-A')
+    track(repo)
     assert run(repo) == 0
     assert f'check: {name} is ' in capsys.readouterr().err
     if os.name == 'posix':
@@ -1055,8 +1079,7 @@ def test_outside_git_an_exclusion_file_is_applied(repo, capsys):
 @pytest.mark.skipif(os.name != 'posix', reason='the action and the hook run in a POSIX shell')
 def test_a_file_the_commit_takes_out_is_gone_for_the_hook_and_for_the_action(tmp_path, repo):
     register(repo, 'inferred', hops=['app/loans.py:desk'])
-    git(repo, 'init', '-q')
-    git(repo, 'add', '-A')
+    track(repo)
     assert (committing(repo), action(clean_checkout(repo, tmp_path / 'clean'))) == (0, 0)
     git(repo, 'rm', '-q', '--cached', 'app/loans.py')        # still on the disk
     assert (committing(repo), action(clean_checkout(repo, tmp_path / 'clean'))) == (3, 3)
@@ -1069,8 +1092,7 @@ def test_pre_commit_itself_runs_the_hook_of_this_checkout(tmp_path, repo):
     if not os.path.exists(os.path.join(REPO_ROOT, '.git')):
         pytest.skip('this copy of the repository is not a git checkout')
     register(repo, 'inferred', hops=['app/loans.py:desk'])
-    git(repo, 'init', '-q')
-    git(repo, 'add', '-A')
+    track(repo)
     git(repo, 'commit', '-q', '-m', 'one')
     (repo / '.understandignore').write_text('app/\n', encoding='utf-8')
 
@@ -1100,8 +1122,7 @@ def test_packaging_metadata_git_does_not_have_changes_no_answer(repo):
     (repo / 'app/child.py').write_text('from kit.base import Base\n\n\nclass Child(Base):\n'
                                        '    pass\n', encoding='utf-8')
     register(repo, hops=['app/child.py:Child.run'])
-    git(repo, 'init', '-q')
-    git(repo, 'add', '-A')
+    track(repo)
     assert run(repo) == check.STALE_EXIT
     (repo / 'lib/pyproject.toml').write_text(
         '[build-system]\nrequires = ["setuptools"]\n\n[project]\nname = "kit"\n', encoding='utf-8')
