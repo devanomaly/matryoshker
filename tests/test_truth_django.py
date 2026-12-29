@@ -10,6 +10,7 @@ parser cannot follow is said.
 
 Needs requirements-test.txt; skipped without it. Reference: docs/data-contract.md, 6.4, 6.5.
 """
+import functools
 import json
 import re
 import subprocess
@@ -20,11 +21,9 @@ import pytest
 pytest.importorskip('django')
 pytest.importorskip('rest_framework')
 
-from conftest import skip_without_node_binary  # noqa: E402
-from pipeline.entry_points import (django_drf, outside_routes, parser_drops,  # noqa: E402
-                                   reset_parser_drops)
+from pipeline.entry_points import django_drf  # noqa: E402
 from pipeline.pyindex import PyIndex  # noqa: E402
-from test_django_urls import parse  # noqa: E402
+from test_django_urls import parse, taken_otherwise_in_javascript  # noqa: E402
 
 OUTSIDE = 'outside'           # what the map says of a route no file of the project answers
 
@@ -32,13 +31,17 @@ SETTINGS = ('SECRET_KEY = "x"\nROOT_URLCONF = "urls"\nALLOWED_HOSTS = ["*"]\n'
             'INSTALLED_APPS = ["django.contrib.contenttypes", "django.contrib.auth", '
             '"rest_framework"]\n')
 
-ASK = '''
+# How a script that asks Django starts: the project of the current folder, loaded for real.
+LOAD = '''
 import json, os, sys
 sys.path.insert(0, os.getcwd())
 sys.dont_write_bytecode = True
 os.environ["DJANGO_SETTINGS_MODULE"] = "settings"
 import django
 django.setup()
+'''
+
+ASK = LOAD + '''
 from django.urls import Resolver404, resolve
 out, here = [], os.getcwd()
 for verb, address in json.load(sys.stdin):
@@ -65,13 +68,7 @@ for verb, address in json.load(sys.stdin):
 print(json.dumps(out))
 '''
 
-RUN = '''
-import json, os, sys
-sys.path.insert(0, os.getcwd())
-sys.dont_write_bytecode = True
-os.environ["DJANGO_SETTINGS_MODULE"] = "settings"
-import django
-django.setup()
+RUN = LOAD + '''
 from django.test import RequestFactory
 from django.urls import resolve
 from django.views import View
@@ -539,20 +536,6 @@ urlpatterns = [
 }
 
 
-@pytest.mark.parametrize('name', PROJECTS)
-def test_the_map_answers_what_django_answers(name, tmp_path):
-    files, probes = PROJECTS[name]
-    write(tmp_path, dict({'views.py': VIEWS}, **files))
-    reset_parser_drops()
-    entries, _ = parse(str(tmp_path), ['urls.py'])
-    outside = list(outside_routes())
-    truth = ask(tmp_path, ASK, probes)
-    said = [answer(entries, *p, outside) for p in probes]
-    assert [(p, s) for p, s, real in zip(probes, said, truth) if not agree(s, real)] == [], truth
-    if set(truth) == {OUTSIDE}:     # everything mounted is the framework's own
-        assert entries == []
-
-
 # What an address is made of where a route has a parameter: values a pattern takes and
 # values it refuses, so that a route that says less than its pattern is caught.
 VALUES = ('7', 'new', 'a.b', 'a-b_1', 'Z', '\u00e9', '\u0663', 'a/b', '', ' ', '4.5',
@@ -577,61 +560,79 @@ def addresses(routes):
     return list(dict.fromkeys(a for a in made if a.startswith('/')))
 
 
+def made_up(found):
+    """A request for each address made up from the routes of a map, with each verb the map
+    names and with GET."""
+    routes = [route for route, _ in in_order(found.entries, found.outside)]
+    verbs = sorted({'GET'} | {verb for route in routes for verb in route[2]})
+    return [(verb, address) for address in addresses(routes) for verb in verbs]
+
+
+@pytest.fixture(scope='module')
+def project(tmp_path_factory):
+    """`project(name)`: (the folder one of PROJECTS is written in, what the parser reads
+    there). Each is written and read once, by whichever test asks first."""
+    @functools.lru_cache(maxsize=None)
+    def prepared(name):
+        root = tmp_path_factory.mktemp('project')
+        write(root, dict({'views.py': VIEWS}, **PROJECTS[name][0]))
+        return root, parse(str(root), ['urls.py'])
+    return prepared
+
+
+@pytest.fixture(scope='module')
+def django_says(project):
+    """`django_says(name)`: {(verb, address): what Django answers} for the requests written
+    for a project and for the ones made up from its map, asked in one start of Django."""
+    @functools.lru_cache(maxsize=None)
+    def asked(name):
+        root, found = project(name)
+        probes = PROJECTS[name][1] + made_up(found)
+        return dict(zip(probes, ask(root, ASK, probes)))
+    return asked
+
+
+def disagreements(found, probes, truth):
+    """(request, what the map says, what Django says) wherever the first is not the second."""
+    said = [answer(found.entries, *probe, found.outside) for probe in probes]
+    return [(p, s, truth[p]) for p, s in zip(probes, said) if not agree(s, truth[p])]
+
+
 @pytest.mark.parametrize('name', PROJECTS)
-def test_the_map_and_django_agree_on_every_address_made_from_its_routes(name, tmp_path):
+def test_the_map_answers_what_django_answers(name, project, django_says):
+    (_, found), probes, truth = project(name), PROJECTS[name][1], django_says(name)
+    assert disagreements(found, probes, truth) == []
+    if {truth[probe] for probe in probes} == {OUTSIDE}:     # all mounted is the framework's own
+        assert found.entries == []
+
+
+@pytest.mark.parametrize('name', PROJECTS)
+def test_the_map_and_django_agree_on_every_address_made_from_its_routes(name, project,
+                                                                        django_says):
     """The other direction, refusals included: an address made up from a route goes where
     Django sends it, and one the pattern refuses goes nowhere, or to the next route."""
-    files, _ = PROJECTS[name]
-    write(tmp_path, dict({'views.py': VIEWS}, **files))
-    reset_parser_drops()
-    entries, _ = parse(str(tmp_path), ['urls.py'])
-    outside = list(outside_routes())
-    routes = [route for route, _ in in_order(entries, outside)]
-    verbs = sorted({'GET'} | {verb for route in routes for verb in route[2]})
-    probes = [(verb, address) for address in addresses(routes) for verb in verbs]
+    _, found = project(name)
+    probes = made_up(found)
     assert probes
-    truth = ask(tmp_path, ASK, probes)
-    said = [answer(entries, *p, outside) for p in probes]
-    assert [(p, s, real) for p, s, real in zip(probes, said, truth) if not agree(s, real)] == []
+    assert disagreements(found, probes, django_says(name)) == []
 
 
-def test_a_browser_reads_the_patterns_of_the_map_like_python(tmp_path):
+def test_a_browser_reads_the_patterns_of_the_map_like_python(project):
     """Every pattern the map carries, on the addresses made from its routes: JavaScript,
     with no flag and with `u`, takes the ones Python takes. With the test above, a page
     that matches an address against a pattern says what Django says."""
-    skip_without_node_binary()
     rows = []
-    for name, (files, _) in PROJECTS.items():
-        root = tmp_path / str(len(rows))
-        write(root, dict({'views.py': VIEWS}, **files))
-        reset_parser_drops()
-        entries, _ = parse(str(root), ['urls.py'])
-        routes = [route for route, _ in in_order(entries, list(outside_routes()))]
+    for name in PROJECTS:
+        _, found = project(name)
+        routes = [route for route, _ in in_order(found.entries, found.outside)]
         texts = [address[1:] for address in addresses(routes)]
         rows += [(name, route[3], texts, [bool(re.fullmatch(route[3], t)) for t in texts])
                  for route in routes if route[3:] and route[3]]
     assert len(rows) > 50
-    script = '''
-const rows = JSON.parse(require('fs').readFileSync(0, 'utf8')), bad = [];
-for (const [name, text, texts, takes] of rows) for (const flags of ['', 'u']) {
-  const rx = new RegExp('^(?:' + text + ')$', flags);
-  texts.forEach((t, n) => { if (rx.test(t) !== takes[n]) bad.push([name, text, flags, t]); });
-}
-console.log(JSON.stringify(bad));
-'''
-    done = subprocess.run(['node', '-e', script], input=json.dumps(rows), capture_output=True,
-                          text=True, encoding='utf-8')
-    assert done.returncode == 0, done.stderr
-    assert json.loads(done.stdout) == []
+    assert taken_otherwise_in_javascript(rows) == []
 
 
-ORDER = '''
-import json, os, sys
-sys.path.insert(0, os.getcwd())
-sys.dont_write_bytecode = True
-os.environ["DJANGO_SETTINGS_MODULE"] = "settings"
-import django
-django.setup()
+ORDER = LOAD + '''
 from django.urls import get_resolver
 def walk(resolver):
     for item in resolver.url_patterns:
@@ -646,18 +647,16 @@ print(json.dumps(list(walk(get_resolver()))))
 '''
 
 
-def test_the_routes_of_a_router_come_in_the_order_the_router_gives_them(tmp_path):
+def test_the_routes_of_a_router_come_in_the_order_the_router_gives_them(project):
     """Pattern by pattern, as Django holds them: the list route, the extra actions by name,
     the detail route, the detail actions, for a lookup by regex and for one by converter."""
-    files, _ = PROJECTS['extra actions in the order of their names']
-    write(tmp_path, dict({'views.py': VIEWS}, **files))
-    entries, _ = parse(str(tmp_path), ['urls.py'])
+    root, found = project('extra actions in the order of their names')
     said = []
-    for route, symbol in in_order(entries):
+    for route, symbol in in_order(found.entries):
         if not said or said[-1][0] != (route[1], route[3:]):
             said.append(((route[1], route[3:]), []))
         said[-1][1].extend([verb, symbol] for verb in route[2] or [''])
-    assert [sorted(pairs) for _, pairs in said] == ask(tmp_path, ORDER, [])
+    assert [sorted(pairs) for _, pairs in said] == ask(root, ORDER, [])
 
 
 HOOKS = {'views.py': '''
@@ -802,7 +801,7 @@ def test_a_route_runs_the_methods_a_request_executes(tmp_path):
     """`runs` names the very declarations a request executes: file, class and line, so a
     method of the same name in another class or file is not taken for it."""
     write(tmp_path, HOOKS)
-    entries, index = parse(str(tmp_path), ['urls.py'])
+    entries, index, _, _ = parse(str(tmp_path), ['urls.py'])
     gets = [(e, r[1]) for e in entries for r in e['routes'] if 'GET' in r[2]]
     assert len(gets) == 7
     ran = ask(tmp_path, RUN, [('GET', route) for _, route in gets])
@@ -818,12 +817,8 @@ def test_a_route_runs_the_methods_a_request_executes(tmp_path):
 # named on stdin its bases, and for every method a handler can reach on any of them what
 # that method calls on its object: `self.x(...)`, a property read through `self`, and
 # `super().x(...)`, the same method up the classes included.
-INSPECT = r"""
-import ast, importlib, inspect, json, os, sys, textwrap
-sys.path.insert(0, os.getcwd())
-os.environ["DJANGO_SETTINGS_MODULE"] = "settings"
-import django
-django.setup()
+INSPECT = LOAD + r"""
+import ast, importlib, inspect, textwrap
 HOMES = ["rest_framework." + m for m in ("views", "mixins", "generics", "viewsets")] + [
     "django.views.generic." + m for m in ("base", "detail", "edit", "list")]
 wanted, starts = json.load(sys.stdin)
@@ -912,7 +907,6 @@ def test_the_framework_table_matches_the_framework(tmp_path):
 
 
 def test_what_is_left_out_is_said(tmp_path, capsys):
-    reset_parser_drops()
     write(tmp_path, {'views.py': VIEWS, 'urls.py': ROUTER + PATHS + '''
 def verbs(): return ["post"]
 class Odd(SimpleRouter):
@@ -922,7 +916,7 @@ odd.register("odd", views.Books, basename="o")
 draft = [path("draft/", views.plain)]
 urlpatterns = odd.urls + [path("x/", views.First.as_view()), path("x/", views.plain)]
 '''})
-    entries, _ = parse(str(tmp_path), ['urls.py'])
+    entries = parse(str(tmp_path), ['urls.py']).entries
     assert [e['label'] for e in entries] == ['/x/', 'GET /x/']
     said = capsys.readouterr().err
     assert 'Odd redefines routes' in said
@@ -1007,28 +1001,26 @@ urlpatterns = router.urls''' + AFTER,
 def test_what_is_not_followed_is_a_drop_that_keeps_its_place(name, tmp_path, capsys):
     text, mount, told = UNREAD[name]
     write(tmp_path, {'views.py': VIEWS, 'leaf.py': LEAF, 'urls.py': text})
-    reset_parser_drops()
-    entries, _ = parse(str(tmp_path), ['urls.py'])
+    entries, _, outside, drops = parse(str(tmp_path), ['urls.py'])
     said = capsys.readouterr().err
-    assert parser_drops() == 1 and told in said, said
+    assert drops == 1 and told in said, said
     assert 'never answer' not in said and 'lead outside' not in said
     # no route is made up for it, and the one after it is still there, in its place
     assert [(e['symbol'], e['routes']) for e in entries] == [('plain', [[2, '/x/', []]])]
-    assert outside_routes() == [[0, mount, [], ''], [1, mount + '<path:rest>', [], '']]
-    assert answer(entries, 'GET', '/x/', outside_routes()) == (
+    assert outside == [[0, mount, [], ''], [1, mount + '<path:rest>', [], '']]
+    assert answer(entries, 'GET', '/x/', outside) == (
         '? outside | plain' if mount == '/' else 'plain')
-    assert answer(entries, 'GET', mount + 'leaf/', outside_routes()) == '? outside | None'
+    assert answer(entries, 'GET', mount + 'leaf/', outside) == '? outside | None'
 
 
 def test_an_include_of_an_installed_package_is_not_a_drop(tmp_path, capsys):
     write(tmp_path, {'views.py': VIEWS, 'urls.py': PATHS + '''
 urlpatterns = [path("m/", include("gone.urls"))]''' + AFTER})
-    reset_parser_drops()
-    entries, _ = parse(str(tmp_path), ['urls.py'])
-    assert parser_drops() == 0
+    entries, _, outside, drops = parse(str(tmp_path), ['urls.py'])
+    assert drops == 0
     assert '1 routes lead outside the extraction: /m/ (gone.urls)' in capsys.readouterr().err
     assert [e['symbol'] for e in entries] == ['plain']
-    assert outside_routes() == [[0, '/m/', [], ''], [1, '/m/<path:rest>', [], '']]
+    assert outside == [[0, '/m/', [], ''], [1, '/m/<path:rest>', [], '']]
 
 
 def test_a_place_the_source_does_not_give_is_said_and_takes_no_route(tmp_path, capsys):
@@ -1039,8 +1031,7 @@ import os
 urlpatterns = [path("items/<slug:pk>/", views.First.as_view())]
 urlpatterns.insert(int(os.environ.get("AT", 0)), path("items/new/", views.push))
 '''})
-    reset_parser_drops()
-    entries, _ = parse(str(tmp_path), ['urls.py'])
+    entries = parse(str(tmp_path), ['urls.py']).entries
     said = capsys.readouterr().err
     assert 'urls.py:6 (`insert` at a place the source does not say)' in said
     assert 'never answer' not in said
@@ -1062,18 +1053,16 @@ urlpatterns = [path("x/", views.plain), path("x/", views.First.as_view())]
 same = urlpatterns
 grow(same)
 '''})
-    reset_parser_drops()
-    entries, _ = parse(str(tmp_path), ['urls.py'])
+    entries, _, outside, drops = parse(str(tmp_path), ['urls.py'])
     said = capsys.readouterr().err
-    assert parser_drops() == 1 and 'never answer' not in said
+    assert drops == 1 and 'never answer' not in said
     assert ('dropped [a statement that may change the list and is not followed (line 7)]: '
             '/ line 7: grow(same)') in said
-    assert outside_routes() == [[0, '/', [], ''], [1, '/<path:rest>', [], '']]
+    assert outside == [[0, '/', [], ''], [1, '/<path:rest>', [], '']]
     assert [(e['symbol'], e['routes']) for e in entries] == [
         ('plain', [[2, '/x/', [], '']]), ('First', [[3, '/x/', [], '']]),
         ('First.get', [[4, '/x/', ['GET'], '']])]
-    assert answer(entries, 'GET', '/x/', outside_routes()) == (
-        '? outside | plain | First.get | None')
+    assert answer(entries, 'GET', '/x/', outside) == '? outside | plain | First.get | None'
     assert ask(tmp_path, ASK, [('GET', '/x/'), ('POST', '/x/')]) == ['405', 'push']
 
 
@@ -1099,31 +1088,28 @@ router = SimpleRouter()
 router.register("reports", views.Reports, basename="r")
 urlpatterns = router.urls
 '''})
-    reset_parser_drops()
-    entries, _ = parse(str(tmp_path), ['urls.py'])
+    entries, _, outside, drops = parse(str(tmp_path), ['urls.py'])
     said = capsys.readouterr().err
-    assert parser_drops() == 1 and 'Reports.report: an action whose `detail` is not a ' \
+    assert drops == 1 and 'Reports.report: an action whose `detail` is not a ' \
         'literal]: /reports/ line ' in said
     assert [e['symbol'] for e in entries] == [
         'Reports', 'Reports.list', 'Reports.retrieve', 'Reports.summary']
-    assert outside_routes() == [[2, '/reports/', [], ''], [3, '/reports/<path:rest>', [], '']]
+    assert outside == [[2, '/reports/', [], ''], [3, '/reports/<path:rest>', [], '']]
     probes = [('GET', '/reports/'), ('GET', '/reports/report/'), ('GET', '/reports/3/report/'),
               ('GET', '/reports/3/summary/')]
-    assert [answer(entries, *probe, outside_routes()) for probe in probes] == [
+    assert [answer(entries, *probe, outside) for probe in probes] == [
         'Reports.list', '? outside | Reports.retrieve', '? outside | None',
         '? outside | Reports.summary']
     assert ask(tmp_path, ASK, probes) == [
         'Reports.list', 'Reports.retrieve', 'Reports.report', 'Reports.summary']
 
 
-def test_a_pattern_with_no_form_for_the_browser_says_so(tmp_path):
+def test_a_pattern_with_no_form_for_the_browser_says_so(project):
     """`\\w` is any letter of any alphabet: the route is on the map with an empty pattern,
     and the map names it as a candidate without saying it takes the address. So is the
     route of a converter whose `to_python` may refuse what its pattern takes; one that
     gives back what it is given keeps its pattern."""
-    files, _ = PROJECTS['patterns that accept less than their address shows']
-    write(tmp_path, dict({'views.py': VIEWS}, **files))
-    entries, _ = parse(str(tmp_path), ['urls.py'])
+    entries = project('patterns that accept less than their address shows')[1].entries
     patterns = {r[1]: r[3] for e in entries for r in e['routes'] if r[3:]}
     assert patterns['/word/<w>/'] == '' and patterns['/n/<number:pk>/'] == ''
     assert patterns['/y/<year:y>/'] == 'y/[0-9]{4}/'
@@ -1134,4 +1120,4 @@ def test_a_pattern_with_no_form_for_the_browser_says_so(tmp_path):
 def test_a_registry_that_is_no_router_is_left_alone(tmp_path):
     write(tmp_path, {'views.py': VIEWS, 'urls.py': PATHS + 'urlpatterns = []\n',
                      'plugins.py': 'registry = []\nregistry.extend([1])\nregistry.register(2)\n'})
-    assert parse(str(tmp_path), ['urls.py'])[0] == []
+    assert parse(str(tmp_path), ['urls.py']).entries == []
