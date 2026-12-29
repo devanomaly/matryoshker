@@ -10,6 +10,7 @@ Reference: docs/data-contract.md, section 8.2.
 import importlib
 import os
 import sys
+import textwrap
 
 import pytest
 
@@ -27,7 +28,13 @@ def write(root, files):
     for name, text in files.items():
         path = root / name
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(text, encoding='utf-8')
+        path.write_text(textwrap.dedent(text), encoding='utf-8')
+
+
+def indexed(root, files, **options):
+    """The PyIndex of {path: source}, once written under `root`."""
+    write(root, files)
+    return PyIndex(str(root), list(files), **options)
 
 
 def executed(root, caller, monkeypatch):
@@ -432,11 +439,9 @@ class Heir(Lone):
 def test_the_index_draws_what_python_calls(name, tmp_path, monkeypatch):
     case = dict(CASES[name])
     silent = case.pop('silent', False)      # decided at run time: the index draws nothing
-    files = dict({'tools.py': TOOLS, 'shapes.py': SHAPES}, **case)
-    write(tmp_path, files)
+    index = indexed(tmp_path, dict({'tools.py': TOOLS, 'shapes.py': SHAPES}, **case))
     truth = executed(tmp_path, 'go', monkeypatch)
     assert truth, 'the case calls nothing: it proves nothing'
-    index = PyIndex(str(tmp_path), list(files))
     assert drawn(index, 'go') == (set() if silent else truth)
 
 
@@ -465,9 +470,8 @@ def test_a_method_is_looked_up_where_the_code_and_the_object_say(
     """`super()`, `super(Class, self)` and `Base.go(self)` each start somewhere else in the
     MRO of the object. The edges that hold for its class, and what `runs` lists, are what
     Python ran; a `super` whose class is not in the source is on record instead."""
-    files = {'app.py': DIAMOND + f'\ndef go():\n    return {made}().{method}()\n'}
-    write(tmp_path, files)
-    index = PyIndex(str(tmp_path), list(files))
+    index = indexed(tmp_path, {
+        'app.py': DIAMOND + f'\ndef go():\n    return {made}().{method}()\n'})
     assert executed(tmp_path, method, monkeypatch) == {
         ('app.py', 'go', first_line(index, 'app.py', target, 'go'))}
     said = [symbol for source, _, symbol, _, extra in said_to_run(index, 'app.py')
@@ -482,16 +486,14 @@ def test_a_method_is_looked_up_where_the_code_and_the_object_say(
 
 
 def test_a_name_set_to_none_stops_the_search_for_an_inherited_method(tmp_path):
-    files = {'app.py': '''
+    index = indexed(tmp_path, {'app.py': '''
 class A:
     def go(self): pass
 class B(A):
     go = None
 class C(B):
     def work(self): return self.go()
-'''}
-    write(tmp_path, files)
-    index = PyIndex(str(tmp_path), list(files))
+'''})
     assert index.find_method('app.py', 'C', 'go') is None
     assert [e for e in index.calls('app.py') if e[2] == 'A.go'] == []
 
@@ -697,9 +699,7 @@ def test_a_name_with_two_meanings_makes_no_edge_and_is_reported(name, tmp_path, 
     """The call has no edge, the report names the candidates, and what Python then ran
     and the index does not draw is one of them."""
     text, read, targets = UNDECIDED[name]
-    files = {'app.py': text, 'tools.py': TOOLS, 'shapes.py': SHAPES}
-    write(tmp_path, files)
-    index = PyIndex(str(tmp_path), list(files))
+    index = indexed(tmp_path, {'app.py': text, 'tools.py': TOOLS, 'shapes.py': SHAPES})
     candidates = set().union(*(declared(index, target) for target in targets))
     shown = drawn(index, 'go')
     assert not shown & candidates
@@ -715,35 +715,35 @@ def test_a_name_with_two_meanings_makes_no_edge_and_is_reported(name, tmp_path, 
     'from tools import run, real\ndef use():\n    kept = run\n    def swap():\n'
     '        nonlocal kept\n        kept = real\n    swap()\n    kept()\n',
     'from tools import run\nfrom somewhere_else import *\ndef use():\n    run()\n',
-    'def use(run):\n    run()\n',
+    'from tools import run\ndef use(run):\n    run()\n',
     'def use():\n    with open("x") as run:\n        run()\n',
 ])
 def test_a_name_someone_else_may_change_makes_no_edge(text, tmp_path):
-    files = {'app.py': text, 'tools.py': TOOLS}
-    write(tmp_path, files)
-    index = PyIndex(str(tmp_path), list(files))
+    index = indexed(tmp_path, {'app.py': text, 'tools.py': TOOLS})
     assert said_to_run(index, 'app.py', 'use') == []
+
+
+@pytest.fixture
+def one_call(tmp_path):
+    """(index, what it draws for `go`, its own `calls`) of a project with a single call,
+    for the checks of this file to be run on an index that was made to lie."""
+    index = indexed(tmp_path, {'app.py': 'from tools import run\ndef go():\n    run()\n',
+                               'tools.py': TOOLS})
+    return index, drawn(index, 'go'), index.calls
 
 
 @pytest.mark.parametrize('extra', [{}, {'via': ['wrong']}, {'on': ['Wrong']},
                                    {'via': ['wrong'], 'on': ['Wrong']}])
-def test_a_made_up_edge_fails_the_comparisons_whatever_it_carries(extra, tmp_path, monkeypatch):
-    """The checks of this file, run on an index that was made to lie."""
-    files = {'app.py': 'from tools import run\ndef go():\n    run()\n', 'tools.py': TOOLS}
-    write(tmp_path, files)
-    index = PyIndex(str(tmp_path), list(files))
-    honest, real = drawn(index, 'go'), index.calls
+def test_a_made_up_edge_fails_the_comparisons_whatever_it_carries(extra, one_call, monkeypatch):
+    index, honest, real = one_call
     false = ('go', 'tools.py', 'other', 1, extra)
     monkeypatch.setattr(index, 'calls', lambda path: real(path) + [false] * (path == 'app.py'))
     assert said_to_run(index, 'app.py', 'go')[1:] == [false]
     assert drawn(index, 'go') - honest == {('tools.py', 'other', 4)}
 
 
-def test_a_mention_is_all_the_comparisons_leave_out(tmp_path, monkeypatch):
-    files = {'app.py': 'from tools import run\ndef go():\n    run()\n', 'tools.py': TOOLS}
-    write(tmp_path, files)
-    index = PyIndex(str(tmp_path), list(files))
-    honest, real = drawn(index, 'go'), index.calls
+def test_a_mention_is_all_the_comparisons_leave_out(one_call, monkeypatch):
+    index, honest, real = one_call
     mentions = [('go', 'tools.py', 'other', 1, {'k': 'ref'}),
                 ('go', 'tools.py', 'real', 1, {'k': 'ref', 'via': ['delay']})]
     monkeypatch.setattr(index, 'calls', lambda path: real(path) + mentions * (path == 'app.py'))
@@ -755,10 +755,9 @@ def test_a_mention_is_all_the_comparisons_leave_out(tmp_path, monkeypatch):
 
 
 def test_a_repository_whose_root_is_a_package(tmp_path):
-    files = {'__init__.py': '', 'a.py': 'from . import b\ndef go(): b.run()\n',
-             'b.py': 'def run(): pass\n', 'sub/__init__.py': '', 'sub/c.py': 'import a\n'}
-    write(tmp_path, files)
-    index = PyIndex(str(tmp_path), list(files))
+    index = indexed(tmp_path, {
+        '__init__.py': '', 'a.py': 'from . import b\ndef go(): b.run()\n',
+        'b.py': 'def run(): pass\n', 'sub/__init__.py': '', 'sub/c.py': 'import a\n'})
     assert [e[:3] for e in index.calls('a.py')] == [('go', 'b.py', 'run')]
     assert index.imports()['sub/c.py'] == ['a.py']
 
@@ -767,8 +766,7 @@ def test_a_chain_too_long_to_follow_is_counted(tmp_path):
     files = {f's{n}.py': f'from s{n + 1} import run\n' for n in range(200)}
     files.update({'app.py': 'from s0 import run\ndef go():\n    run()\n',
                   's200.py': 'def run(): pass\n'})
-    write(tmp_path, files)
-    index = PyIndex(str(tmp_path), list(files))
+    index = indexed(tmp_path, files)
     assert index.calls('app.py') == [] and index.interrupted > 0
 
 
@@ -979,10 +977,9 @@ def test_an_import_leads_where_python_finds_the_module(name, tmp_path):
 
 @pytest.mark.parametrize('name', sorted(pyindex.PRELOADED))
 def test_no_file_takes_the_name_of_a_module_python_already_has(name, tmp_path):
-    files = {name + '.py': '', 'app.py': f'import {name}\n'}
-    write(tmp_path, files)
+    index = indexed(tmp_path, {name + '.py': '', 'app.py': f'import {name}\n'}, quiet=True)
     assert python_finds(tmp_path, 'app.py', name) is None
-    assert PyIndex(str(tmp_path), list(files), quiet=True).find_module(name, 'app.py') is None
+    assert index.find_module(name, 'app.py') is None
 
 
 FACTORY = {
@@ -1008,9 +1005,8 @@ def go():
 @pytest.mark.parametrize('factory', ['ShapeFactory', 'Making'])
 def test_a_factory_is_not_the_object_it_makes(tmp_path, monkeypatch, factory):
     """The constructor names one class, and the annotation the one that arrives."""
-    files = dict(FACTORY, **{'shapes.py': SHAPES})
-    files['app.py'] = files['app.py'].replace('FACTORY', factory)
-    write(tmp_path, files)
+    index = indexed(tmp_path, dict(FACTORY, **{
+        'shapes.py': SHAPES, 'app.py': FACTORY['app.py'].replace('FACTORY', factory)}))
     ran = {(path, name) for path, name, _ in executed(tmp_path, 'go', monkeypatch)}
-    said = {(path, name) for path, name, _ in drawn(PyIndex(str(tmp_path), list(files)), 'go')}
+    said = {(path, name) for path, name, _ in drawn(index, 'go')}
     assert ('shapes.py', 'run') in ran & said and said <= ran

@@ -1375,6 +1375,9 @@ pipeline/
                        code, parsed)] (5.4);
                        missing_symbol(index, path, symbol); told(uc) -> the digest of 7.4
   pyindex.py           PyIndex(repo_root, paths): imports, declarations, inheritance, calls (8.2)
+  pyflow.py            Flow(tree): the bindings each name of one file may have where it is read (8.2)
+  pyroots.py           the folders an import may start from: the layout, packaging metadata, pytest (8.2)
+  pyframeworks.py      what a framework adds about who runs a function: task queues, `on_commit` (8.2)
   gitignore.py         ignore_filter(repo, exclude): what the extractor leaves out, for check.py (10.7)
   entry_points/
     __init__.py        PARSERS, get_parser(name), merge_entry_points(parsed, declared, fallback) -> list

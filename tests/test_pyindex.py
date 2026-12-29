@@ -6,24 +6,18 @@ handed over instead of called. Reference: docs/data-contract.md, sections 7.3 an
 """
 import os
 import sys
-import textwrap
 
 import pytest
 
-from pipeline import prep_data, prep_extra
+from pipeline import prep_data, prep_extra, pyroots
 from pipeline.pyindex import PyIndex
+from test_truth_python import indexed, write
 
 
 @pytest.fixture
 def project(tmp_path):
     """project({path: source}) -> the PyIndex of those files."""
-    def build(files):
-        for path, source in files.items():
-            target = tmp_path / path
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_text(textwrap.dedent(source), encoding='utf-8')
-        return PyIndex(str(tmp_path), sorted(files), quiet=True)
-    return build
+    return lambda files: indexed(tmp_path, files, quiet=True)
 
 
 def edges(index, path):
@@ -136,15 +130,6 @@ def test_names_that_nothing_resolves_make_no_edge(project):
     assert edges(index, 'desk.py') == {}
 
 
-def test_a_local_name_hides_the_module_one(project):
-    index = project({**BOOKS, 'desk.py': '''
-        from shop.books import lend
-        def start(lend):
-            lend(1)
-        '''})
-    assert edges(index, 'desk.py') == {}
-
-
 def test_a_declaration_under_if_or_try_is_a_declaration(project):
     index = project({'compat.py': '''
         try:
@@ -161,7 +146,7 @@ def test_a_declaration_under_if_or_try_is_a_declaration(project):
     assert [(c['name'], c['methods']) for c in result['classes']] == [('Encoder', ['encode'])]
 
 
-def test_a_file_that_does_not_parse_keeps_the_name_matching(project, tmp_path):
+def test_a_file_that_does_not_parse_keeps_the_name_matching(project):
     index = project({'old.py': 'print "python 2"\n', **BOOKS})
     assert 'old.py' not in index.modules
     results = {'old.py': {'path': 'old.py', 'callGraph': [
@@ -313,13 +298,9 @@ def test_the_config_lists_folders_on_the_import_path(tmp_path):
              'app/desk.py': 'from kit.base import Base\nclass Desk(Base):\n    pass\n'
                             'def start():\n    return Desk().run()\n'}
     repo = tmp_path / 'repo'
-    for path, source in files.items():
-        (repo / path).parent.mkdir(parents=True, exist_ok=True)
-        (repo / path).write_text(source, encoding='utf-8')
-    (repo / 'docs/matryoshker').mkdir(parents=True)
-    (repo / 'docs/matryoshker/usecases.json').write_text(json.dumps([{
+    write(repo, dict(files, **{'docs/matryoshker/usecases.json': json.dumps([{
         'name': 'UC-01 Run', 'actor': 'Member', 'status': 'human-verified', 'entry_points': [],
-        'hops': ['app/desk.py:Desk.run'], 'rules': []}]), encoding='utf-8')
+        'hops': ['app/desk.py:Desk.run'], 'rules': []}])}))
     (tmp_path / 'es.json').write_text(json.dumps({'results': [
         {'path': path, 'functions': [], 'classes': [], 'exports': []} for path in files]}))
     (tmp_path / 'im.json').write_text(json.dumps({'importMap': {}}))
@@ -401,11 +382,10 @@ PROJECT_FILES = [
 
 @pytest.mark.parametrize('name, text, installs, ahead', PROJECT_FILES)
 def test_the_folders_a_project_file_names(name, text, installs, ahead):
-    from pipeline import pyindex
     if name.endswith('.toml') and sys.version_info >= (3, 11):
         import tomllib                                  # the case is TOML to Python too
         tomllib.loads(text)
-    assert pyindex.project_folders(lambda asked: text if asked == name else '') == (
+    assert pyroots.project_folders(lambda asked: text if asked == name else '') == (
         installs, ahead)
 
 
@@ -413,12 +393,10 @@ def test_the_folders_a_project_file_names(name, text, installs, ahead):
     case for case in PROJECT_FILES if case[2] == ['lib'] or case[2] == ['lib', 'lib']])
 def test_what_a_project_file_installs_is_importable_from_its_tests(
         tmp_path, name, text, installs, ahead):
-    files = {'lib/kit/__init__.py': '', 'lib/kit/core.py': 'def run(): pass\n',
-             'tests/test_core.py': 'from kit.core import run\ndef test_it():\n    run()\n'}
-    for path, source in dict(files, **{name: text}).items():
-        (tmp_path / path).parent.mkdir(parents=True, exist_ok=True)
-        (tmp_path / path).write_text(source, encoding='utf-8')
-    index = PyIndex(str(tmp_path), sorted(files), quiet=True)
+    write(tmp_path, {name: text})
+    index = indexed(tmp_path, {
+        'lib/kit/__init__.py': '', 'lib/kit/core.py': 'def run(): pass\n',
+        'tests/test_core.py': 'from kit.core import run\ndef test_it():\n    run()\n'}, quiet=True)
     assert index.imports()['tests/test_core.py'] == ['lib/kit/core.py']
     assert edges(index, 'tests/test_core.py') == {('test_it', 'lib/kit/core.py', 'run'): {}}
     assert index.unrooted == {}
