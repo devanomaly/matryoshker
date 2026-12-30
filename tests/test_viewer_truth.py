@@ -385,6 +385,31 @@ class Sub(Base):
     def setup(self): return good()
 def go(): return Sub()
 '''},
+    'a constructor only the base class declares': {'base.py': '''
+from tools import bad
+class Base:
+    def __init__(self): self.setup()
+    def setup(self): return bad()
+''', 'app.py': '''
+from base import Base
+from tools import good
+class Sub(Base):
+    def setup(self): return good()
+def go(): return Sub()
+'''},
+    'a class method the class inherits makes no object': {'base.py': '''
+from tools import good
+class Base:
+    @classmethod
+    def make(cls): return good()
+''', 'app.py': '''
+from base import Base
+from tools import bad
+class Created(Base):
+    def __init__(self): self.record()
+    def record(self): return bad()
+def go(): return Created.make()
+'''},
     'a grandchild uses the hook of the class in between': {'base.py': BASE, 'app.py': SUB + '''
 class Leaf(Sub): pass
 def go(): return Leaf().list()

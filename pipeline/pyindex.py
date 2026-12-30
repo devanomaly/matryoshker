@@ -1145,7 +1145,9 @@ class PyIndex:
         what was reached through it (`delay` on a task class that inherits it from
         outside, or the inherited method when the edge goes to the class that was used).
         `self` says the call is made on the caller's own object, and `on` lists the classes
-        of the object for which the call leads there, each as (file, class).
+        of the object for which the call leads there, each as (file, class). A class that
+        is called has an edge of its own and one to each constructor it inherits; a class
+        whose inherited method was called is named (`k`, `via`) unless it is called too.
         """
         module = self.modules.get(path)
         if module is None:
@@ -1365,10 +1367,17 @@ class CallCollector:
                       [entity.owner or (entity.path, entity.name)])
         else:
             self._add(caller, entity.path, entity.symbol, line, kind, via)
+        if entity.kind == 'class' and not via and not kind:
+            # Sub() where the constructor is inherited: it runs on a Sub, as any method does
+            made = (entity.path, entity.name)
+            for name in ('__new__', '__init__'):
+                owner = self.index.find_method(*made, name)
+                if owner not in (None, made):
+                    self._add(caller, owner[0], f'{owner[1]}.{name}', line, kind, '', [made])
         if entity.owner is not None and entity.owner != own:
-            # Book().save() where save is inherited: the call reaches Base.save, and the
-            # class that was used is Book. Both ends must be able to say so.
-            self._add(caller, entity.owner[0], entity.owner[1], line, kind, entity.method)
+            # Book.make() where make is inherited: the call reaches Base.make, and the class
+            # that was used is Book. It is named there and not called: nothing makes a Book.
+            self._add(caller, entity.owner[0], entity.owner[1], line, 'ref', entity.method)
 
     def _add(self, caller, path, symbol, line, kind, via, on=(), mine=''):
         """One edge per (caller, target): the first line, and all it was reached for."""

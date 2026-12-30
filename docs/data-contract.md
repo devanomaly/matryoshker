@@ -1181,8 +1181,9 @@ files are two classes. On an edge with `self` they are classes of the caller's o
 listed when other classes make the call lead somewhere else, or out of the map. On any other edge they are the
 classes of the object the method was called on, listed when one of them is not the class
 that declares it. `k` and `via` together say that what ran was the attribute and not the
-symbol: `target.__name__.upper()` names `target` and runs `str.upper`, and `tool.run()`
-on a `tool: Tool` whose subclasses have a `run` of their own names `Tool` (8.2).
+symbol: `target.__name__.upper()` names `target` and runs `str.upper`, `tool.run()`
+on a `tool: Tool` whose subclasses have a `run` of their own names `Tool`, and `Sub.make()`
+with `make` declared in `Base` names `Sub` and runs `Base.make` (8.2).
 
 Who resolves the edges depends on the file. **A Python file, when `--repo` is given**, is
 read by `pyindex.py` (8.2). **Every other file** goes through the name matching that
@@ -1287,7 +1288,14 @@ target. It also adds declarations the extractor does not see (a class under `if`
   makes no edge, and is reported with the names that have several meanings.
 - A method called on another object says the class of that object when it is not the one
   that declares the method (`Sub().list()` with `list` declared in `Base`:
-  `on: [[2, "Sub"]]`, `Sub` being declared in `files[2]`).
+  `on: [[2, "Sub"]]`, `Sub` being declared in `files[2]`). The class it was called on gets
+  a mention (`k: "ref"`, `via: ["list"]`): it is named there, and calling one of its
+  methods makes no object. The edge is a call only when the same caller calls the class too.
+- **An edge to a class without `k` says that the class is called**, which runs its
+  constructor. The one the class declares is read off that edge (13.4). One it inherits
+  from a class of the map (`__new__`, `__init__`) is found as any inherited method is and
+  has an edge of its own: `Sub()` with `__init__` declared in `Base` has an edge to `Sub`
+  and one to `Base.__init__` with `on: [[2, "Sub"]]`.
 - A caller is `Class.method`, a function, the class (for code in its body) or `<module>`.
   A nested function or a lambda belongs to the one that contains it, **and declaring it
   does not run it**. Its decorators and defaults run where it is declared. Its body counts
@@ -1946,7 +1954,8 @@ the file, collects the cross-file edges it reaches, and repeats from the symbols
 arrive at, three levels deep. Breadth first: each symbol is opened once, at its shortest
 distance. A box is a file with the symbols the box above reached in it as its second line, so
 a file two others call through different symbols is there twice. A class that is called runs
-its constructor, not all its methods. A mention (`k: "ref"`) is not a call: it is a leaf on a
+the constructor it declares, not all its methods; a constructor it inherits has an edge of
+its own (8.2), and a class that is only named (`k: "ref"`) runs nothing. A mention (`k: "ref"`) is not a call: it is a leaf on a
 dashed line, after the calls, and nothing is followed through it. At most 8 children per node, the rest as `+N`. It opens at a size that can be read, with the root on screen, even when
 the far branches then need a pan; a tree that fits is fitted.
 
