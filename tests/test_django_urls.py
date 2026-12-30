@@ -279,41 +279,92 @@ urlpatterns = [path("about/", TemplateView.as_view()), path("about/", other),
 '''}
 
 
-def test_a_route_answered_outside_the_project_reaches_the_page_in_its_place(tmp_path, capsys):
-    """Through the scripts of the pipeline: the framework's view keeps the place Django
-    gives it, ahead of the view of the project it hides, and a pattern travels with its
-    route."""
-    for name, text in OUTSIDE.items():
-        (tmp_path / name).write_text(text, encoding='utf-8')
+def extraction(root, files):
+    """Write the project `files` under `root` with what an extraction says of it and a config
+    that asks for this parser: the arguments a script of the pipeline takes for it."""
+    for name, text in files.items():
+        (root / name).write_text(text, encoding='utf-8')
     given = {'es': {'results': [{'path': name, 'language': 'python', 'fileCategory': 'code',
-                                 'totalLines': 9} for name in sorted(OUTSIDE)]},
+                                 'totalLines': 9} for name in sorted(files)]},
              'im': {'importMap': {}},
              'config': {'repo': 'demo', 'categories': [{'id': 'app', 'label': 'App'}],
                         'rules': [], 'fallback_category': 'app', 'entry_points': {
                             'parsers': [{'name': 'django-drf', 'files': ['urls.py']}]}}}
     for name, value in given.items():
-        (tmp_path / f'{name}.json').write_text(json.dumps(value), encoding='utf-8')
-    (tmp_path / 'page.html').write_text(inject.PLACEHOLDER, encoding='utf-8')
-    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        (root / f'{name}.json').write_text(json.dumps(value), encoding='utf-8')
+    return ['--es', str(root / 'es.json'), '--imports', str(root / 'im.json'),
+            '--config', str(root / 'config.json'), '--repo', str(root)]
 
-    def step(script, out, *args):
-        done = subprocess.run([sys.executable, os.path.join(here, 'pipeline', script), *args,
-                               '--out', str(tmp_path / out)],
-                              capture_output=True, text=True, encoding='utf-8')
-        assert done.returncode == 0, done.stderr
-        return done.stderr
-    common = ['--es', str(tmp_path / 'es.json'), '--imports', str(tmp_path / 'im.json'),
-              '--config', str(tmp_path / 'config.json'), '--repo', str(tmp_path)]
-    step('prep_data.py', 'data.json', *common)
-    said = step('prep_extra.py', 'extra.json', *common)
+
+def step(root, script, out, *args):
+    """What one script of the pipeline says on stderr; it has to end well."""
+    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    done = subprocess.run([sys.executable, os.path.join(here, 'pipeline', script), *args,
+                           '--out', str(root / out)],
+                          capture_output=True, text=True, encoding='utf-8')
+    assert done.returncode == 0, done.stderr
+    return done.stderr
+
+
+def test_a_route_answered_outside_the_project_reaches_the_page_in_its_place(tmp_path, capsys):
+    """Through the scripts of the pipeline: the framework's view keeps the place Django
+    gives it, ahead of the view of the project it hides, and a pattern travels with its
+    route."""
+    common = extraction(tmp_path, OUTSIDE)
+    (tmp_path / 'page.html').write_text(inject.PLACEHOLDER, encoding='utf-8')
+    step(tmp_path, 'prep_data.py', 'data.json', *common)
+    said = step(tmp_path, 'prep_extra.py', 'extra.json', *common)
     assert '1 routes never answer, because an earlier pattern takes their address: ' \
            '/about/ (other)' in said
-    step('inject.py', 'map.html', '--data', str(tmp_path / 'data.json'), '--extra',
+    step(tmp_path, 'inject.py', 'map.html', '--data', str(tmp_path / 'data.json'), '--extra',
          str(tmp_path / 'extra.json'), '--template', str(tmp_path / 'page.html'))
     page = json.loads((tmp_path / 'map.html').read_text(encoding='utf-8'))
     assert page['outside_routes'] == [[0, '/about/', []]]
     assert [(e['symbol'], e['routes']) for e in page['entry_points']] == [
         ('plain', [[2, '/obj/<pk>/', [], 'obj/(?:[0-9]+)/']])]
+
+
+NESTED = {
+    'views.py': '''
+from rest_framework import viewsets
+from rest_framework.response import Response
+
+class Parents(viewsets.ViewSet):
+    def list(self, request): return Response()
+    def retrieve(self, request, pk=None): return Response()
+
+class Children(viewsets.ViewSet):
+    def list(self, request, parent_pk=None): return Response()
+    def retrieve(self, request, pk=None, parent_pk=None): return Response()
+''',
+    'urls.py': '''
+from django.urls import include, path
+from rest_framework.routers import SimpleRouter
+from rest_framework_nested.routers import NestedSimpleRouter
+from views import Children, Parents
+router = SimpleRouter()
+router.register("parents", Parents, basename="parent")
+nested = NestedSimpleRouter(router, "parents", lookup="parent")
+nested.register("children", Children, basename="child")
+urlpatterns = [path("api/", include(router.urls)), path("api/", include(nested.urls))]
+'''}
+
+
+def test_a_nested_router_under_a_mount_keeps_its_routes_through_a_strict_build(tmp_path):
+    """The routes of a router nested in another hang off the parent's registration, under
+    the mount of the include and in the order Django tries them. None is a drop, so
+    `--strict` lets the build go on. The patterns are the library's own: each of these
+    routes says that it does not know what it takes."""
+    step(tmp_path, 'prep_extra.py', 'extra.json', *extraction(tmp_path, NESTED), '--strict')
+    extra = json.loads((tmp_path / 'extra.json').read_text(encoding='utf-8'))
+    assert 'outside_routes' not in extra
+    routes = sorted((route, e['symbol']) for e in extra['entry_points']
+                    if '.' in e['symbol'] for route in e['routes'])
+    assert [(symbol, route[1:]) for route, symbol in routes] == [
+        ('Parents.list', ['/api/parents', ['GET'], 'api/parents/']),
+        ('Parents.retrieve', ['/api/parents/<pk>', ['GET'], 'api/parents/(?:[^/.]+)/']),
+        ('Children.list', ['/api/parents/<parent_pk>/children', ['GET'], '']),
+        ('Children.retrieve', ['/api/parents/<parent_pk>/children/<pk>', ['GET'], ''])]
 
 
 def test_each_parser_numbers_its_outside_routes_after_the_ones_before(tmp_path):

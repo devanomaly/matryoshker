@@ -464,8 +464,9 @@ class Mount(namedtuple('Mount', 'route shape maybe rx groups plain loose suffix'
         return self._replace(rx=rx, plain=self.plain and piece.plain and other is None)
 
     def unsure(self):
-        """The same place under a prefix the source does not show."""
-        return self._replace(rx=None, plain=False)
+        """The same place under a prefix the source does not show: what it takes is not
+        known."""
+        return self._replace(rx=None, plain=False, loose=True)
 
     def below(self):
         """Where the routes of a viewset registered here begin: after one slash."""
@@ -1301,8 +1302,8 @@ class Urls:
             self.external.append((mount.route, name))
         self.mounts += 1
         for rest in ('', '<path:rest>'):
-            self._add(chain, None, None, mount.shown(rest, rest)._replace(loose=True).unsure(),
-                      pattern=rest, outside=name or '')
+            self._add(chain, None, None, mount.shown(rest, rest).unsure(), pattern=rest,
+                      outside=name or '')
 
     # ------------------------------------------------------------ routers
 
@@ -1318,7 +1319,7 @@ class Urls:
         lookup = argument(call, 2, 'lookup')
         name = self._text(router[0], lookup, env) if lookup is not None else 'nested_1'
         base = self._text(router[0], call.args[1], env)
-        return start.then(f'{base}/<{name}_pk>/', f'{base}/{token("[^/.]+")}/')
+        return start.shown(f'{base}/<{name}_pk>/', f'{base}/{token("[^/.]+")}/')
 
     def _router_value(self, path, node):
         """(module, call) that made a router, or (path, None)."""
@@ -1491,14 +1492,12 @@ class Urls:
             said.append(not (isinstance(value, ast.Constant) and not value.value))
         return tuple(said)
 
-    def router(self, router, prefix, chain, seen=()):
+    def router(self, router, prefix, chain):
         """The routes of everything registered on a router, and of its own `get_urls`."""
-        if router in seen:
-            return
         kind, redefined = self._redefined(router)
         if not redefined:
             root, suffix = self._default_router(kind)
-            self._standard(router, prefix._replace(suffix=prefix.suffix or suffix), chain, seen)
+            self._standard(router, prefix._replace(suffix=prefix.suffix or suffix), chain)
             if root:
                 self._root_view(prefix._replace(suffix=prefix.suffix or suffix), chain)
             return
@@ -1522,7 +1521,7 @@ class Urls:
             for part in urls:
                 under = prefix._replace(suffix=prefix.suffix or part.suffix)
                 if part.node is STANDARD:
-                    self._standard(router, under, chain, seen)
+                    self._standard(router, under, chain)
                 elif part.node is ROOT:
                     self._root_view(under, chain)
                 else:
@@ -1550,25 +1549,32 @@ class Urls:
             said.append(not (isinstance(value, ast.Constant) and not value.value))
         return '/' if said[0] else '', said[1]
 
-    def _standard(self, router, prefix, chain, seen):
+    def _standard(self, router, prefix, chain):
+        """The routes a router builds for what its registry holds. A registry copied from
+        another router brings that one's registrations and nothing else of it: the routes
+        are built here, the way this router builds them."""
         start = self._nested_prefix(router, prefix)
         if start is not prefix:                 # a third-party router: its patterns are its own
             start = start.unsure()
         shape = self._router_shape(router[0], ast.Name(id=router[1], ctx=ast.Load()))
-        for path, line in self.hidden.get(router, ()):
-            self.drop(path, 'viewsets registered in a loop over something the source does not '
-                      'list', f'/{prefix.route} {router[1]} (line {line})')
-        for path, call, env in self.registrations.get(router, []):
-            here = chain + (path,)
-            if call.func.attr == 'extend':
-                source = call.args[0] if call.args else None
-                other = self._variable(path, source.value) \
-                    if isinstance(source, ast.Attribute) else None
-                if other is not None:
-                    self.router(other, prefix, here, seen + (router,))
-                continue
-            self._safely(path, call, start, here,
-                         lambda: self._registered(path, call, start, here, env, shape))
+
+        def registry(holder, chain, seen):
+            for path, line in self.hidden.get(holder, ()):
+                self.drop(path, 'viewsets registered in a loop over something the source does '
+                          'not list', f'/{prefix.route} {holder[1]} (line {line})')
+            for path, call, env in self.registrations.get(holder, []):
+                here = chain + (path,)
+                if call.func.attr == 'extend':
+                    source = call.args[0] if call.args else None
+                    other = self._variable(path, source.value) \
+                        if isinstance(source, ast.Attribute) else None
+                    if other is not None and other not in seen:
+                        registry(other, here, seen + (other,))
+                    continue
+                self._safely(path, call, start, here,
+                             lambda: self._registered(path, call, start, here, env, shape))
+
+        registry(router, chain, (router,))
 
     def _registered(self, path, call, prefix, chain, env, shape=('/', True)):
         self.visited.add(id(call))

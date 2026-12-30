@@ -13,6 +13,7 @@ import pytest
 import viewer_node
 from conftest import REPO_ROOT
 from pipeline import check, prep_data, prep_extra
+from pipeline.usecases import STATUSES
 
 LOANS = '''class Loans:
     def open(self, book):
@@ -122,10 +123,10 @@ OUTDATED_FRAME = [{'id': 'F1', 'edge': 'entry', 'hop': 'app/loans.py:Loans.open'
                    'status': 'outdated'}]
 
 
-@pytest.mark.parametrize('status', ['human-verified', 'hypothesis'])
+@pytest.mark.parametrize('status', [s for s in STATUSES if s != 'outdated'])
 def test_an_outdated_frame_does_not_excuse_its_citation(repo, capsys, status):
-    """Only the whole use-case marked outdated is left out: not under a status that is
-    sealed, nor under one that is not."""
+    """Only the whole use-case marked outdated is left out: under every other status the
+    citation of a frame has to hold, whatever the frame says of itself."""
     register(repo, status, frames=OUTDATED_FRAME)
     assert run(repo) == check.STALE_EXIT
     assert 'frame [file not found in the extraction]: app/gone.py:x' in capsys.readouterr().err
@@ -458,7 +459,12 @@ def sealed(repo, source, citation='app/loans.py:run'):
     (A_RUN, 'return 1\n', 'return 1\n\n\nif not A:\n    A.run = None\n'),
     ('import sys\nmatch sys.argv:\n    case [_]:\n        def run():\n            return 1\n'
      '    case _:\n        def run():\n            return 2\n', 'case [_]', 'case [_, _]'),
-], ids=range(10))
+    # a statement that starts where the header of its branch ends: at its decorator, and on
+    # the line of the header
+    ('import sys\nif sys.argv:\n    @staticmethod\n    def run():\n        return 1\n',
+     'return 1', 'return 2'),
+    (RUN + 'if run: run = max(run,\n                  len)\n', 'len)', 'abs)'),
+], ids=range(12))
 def test_every_declaration_behind_the_name_is_sealed(repo, source, old, new):
     sealed(repo, source, 'app/loans.py:A.run' if 'class A' in source else 'app/loans.py:run')
     edit(repo, old, new)
@@ -655,12 +661,13 @@ def test_a_citation_into_an_excluded_folder_is_not_on_the_map(repo):
 
 PATTERNS = ['omit/', '/top', 'a/b', 'deep/**', '**/any/x.py', 'm/**/n.py', '*.Vue', 'q?.py',
             '[ab]c.py', '[!z]d.py', '!keep/omit/in.py', 'keep/*', '!keep/yes.py', r'\#h.py',
-            '# a comment', ' ', 'trail.py ', 'gen*/']
+            '# a comment', ' ', 'trail.py ', 'gen*/', 'w/**/']
 PATHS = ['omit', 'omit/a.py', 'x/omit/a.py', 'x/omit', 'top', 'x/top', 'top/y.py', 'a/b/c.py',
          'x/a/b/c.py', 'deep/a/b.py', 'deep', 'any/x.py', 'q/any/x.py', 'm/n.py', 'm/1/2/n.py',
          'page.vue', 'q1.py', 'q12.py', 'ac.py', 'cc.py', 'zd.py', 'yd.py', 'keep/omit/in.py',
          'keep/no.py', 'keep/yes.py', '#h.py', 'trail.py', 'gen1/a.py', 'gen1', 'src/ok.py',
-         'dist/a.js', 'x/node_modules/a.js', 'poetry.lock', 'OMIT/a.py']
+         'dist/a.js', 'x/node_modules/a.js', 'poetry.lock', 'OMIT/a.py', 'w/a.py', 'w/x/a.py',
+         'x/w/a.py']
 
 
 @pytest.mark.skipif(shutil.which('node') is None or not os.path.isdir(
@@ -969,6 +976,19 @@ def test_the_hook_and_the_action_answer_the_same(tmp_path, repo, where):
     assert both() == (0, 0)
     assert both('--require-lock', **{'require-lock': 'true'}) == (1, 1)
     assert both('--exclude', 'app/ , "$(id)"', exclude='app/ , "$(id)"') == (3, 3)
+    # a config and a lock kept somewhere else: the citation needs the one, the seal is the other
+    config, lock = f'{where}/kept/map.json', f'{where}/kept/seal.json'
+    (root / where / 'kept').mkdir()
+    (root / config).write_text(json.dumps(dict(CONFIG, hop_path_prefixes=['app'])),
+                               encoding='utf-8')
+    register(root / where, hops=['loans.py:Loans.open'])
+    git(root, 'add', '-A')
+    assert both() == (3, 3)
+    assert hook(root, *flags, '--config', config, '--lock', lock, '--seal') == 0
+    git(root, 'add', '-A')
+    assert both('--config', config, '--lock', lock, '--require-lock', config=config, lock=lock,
+                **{'require-lock': 'true'}) == (0, 0)
+    register(root / where)
     (root / where / 'app/loans.py').unlink()
     assert both() == (3, 3)
 

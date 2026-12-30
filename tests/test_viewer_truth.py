@@ -424,6 +424,31 @@ class Sub(Base):
     def setup(self): return good()
 def go(): return Sub()
 '''},
+    'a constructor only the base class declares': {'base.py': '''
+from tools import bad
+class Base:
+    def __init__(self): self.setup()
+    def setup(self): return bad()
+''', 'app.py': '''
+from base import Base
+from tools import good
+class Sub(Base):
+    def setup(self): return good()
+def go(): return Sub()
+'''},
+    'a class method the class inherits makes no object': {'base.py': '''
+from tools import good
+class Base:
+    @classmethod
+    def make(cls): return good()
+''', 'app.py': '''
+from base import Base
+from tools import bad
+class Created(Base):
+    def __init__(self): self.record()
+    def record(self): return bad()
+def go(): return Created.make()
+'''},
     'a grandchild uses the hook of the class in between': {'base.py': BASE, 'app.py': SUB + '''
 class Leaf(Sub): pass
 def go(): return Leaf().list()
@@ -963,3 +988,152 @@ def test_the_browser_opens_the_entry_points_and_has_no_panel_for_none(site, brow
     assert not any(page.is_visible(part) for part in ('#ephdr', '#epfilter', '#eplist'))
     page.close()
     assert errors == []
+
+
+def built(root, out, config, *more):
+    """The map of the project at `root`, built strictly into `out`, as one HTML page."""
+    write(out, {'config.json': json.dumps(config)})
+    done = subprocess.run(
+        [sys.executable, os.path.join(REPO_ROOT, 'pipeline', 'build.py'), '--repo', str(root),
+         '--config', str(out / 'config.json'), '--out', str(out / 'map.html'),
+         '--extract-out', str(out / 'extract'), '--strict', *more],
+        capture_output=True, text=True, encoding='utf-8')
+    assert done.returncode == 0, done.stderr
+    return (out / 'map.html').read_text(encoding='utf-8')
+
+
+# ---------------------------------------------------------------- an address, as it is pasted
+
+ANSWERS = ('accent', 'under', 'slash', 'escaped', 'percent', 'space', 'rest')
+PASTED_SITE = {'settings.py': 'SECRET_KEY = "x"\nROOT_URLCONF = "urls"\nALLOWED_HOSTS = ["*"]\n',
+               'urls.py': '''
+from django.urls import path, re_path
+
+import views
+
+urlpatterns = [
+    path("café/", views.accent),
+    path("café/<str:name>/", views.under),
+    path("a/b/", views.slash),
+    path("a%2Fb/", views.escaped),
+    path("100%/", views.percent),
+    path("x y/", views.space),
+    re_path(r"^(?P<rest>.*)$", views.rest),
+]
+''', 'views.py': 'from django.http import HttpResponse\n' + ''.join(
+    f'\n\ndef {name}(request, **kwargs):\n    return HttpResponse("{name}")\n' for name in ANSWERS)}
+# An address as a browser shows it, and the view that answers it: every route is tried
+# before the one that takes anything, so that one answers whatever is read another way.
+PASTED = {'/caf%C3%A9/': 'accent', '/caf%C3%A9/100%/': 'under', '/a%2Fb/': 'slash',
+          '/a%252Fb/': 'escaped', '/100%25/': 'percent', '/x%20y/': 'space', '/caf%E9/': 'rest'}
+RUN_PASTED = '''
+import json, os, sys
+os.environ["DJANGO_SETTINGS_MODULE"] = "settings"
+import django
+django.setup()
+from django.test import Client
+print(json.dumps({address: Client().get(address).content.decode() for address in json.loads(sys.argv[1])}))
+'''
+
+
+def test_the_page_reads_a_pasted_address_as_django_reads_the_request(tmp_path):
+    """Django matches its routes against the path of a request with the `%XX` of the address
+    read as UTF-8, once, and left alone where they are not. The page has to find the same
+    view for the address pasted whole, scheme and host included."""
+    pytest.importorskip('django')
+    skip_without_node()
+    root, out = tmp_path / 'site', tmp_path / 'built'
+    write(root, PASTED_SITE)
+    served = python(root, RUN_PASTED, json.dumps(list(PASTED)))
+    assert served == PASTED
+    page = built(root, out, CONFIG)
+    said = viewer_node.node(f'''const DATA = {viewer_node.EMBEDDED.search(page).group(2)};
+{viewer_node.block('graph core', page)}
+const entries = searchEntries(DATA.files, DATA.entry_points, DATA.ucs, i => false, DATA.outside_routes);
+const first = text => {{ const hit = rankSearch(entries, text)[0]; return hit.k === 'ep' ? DATA.entry_points[hit.j].symbol : hit.k; }};
+process.stdout.write(JSON.stringify(Object.fromEntries({json.dumps(list(PASTED))}.map(a => [a, first('http://map.test' + a)]))));''')
+    assert said == served
+
+
+# ---------------------------------------------------------------- a method, as it is cited
+
+CITED_SITE = {'base.py': '''
+from tools import bad
+
+
+class Base:
+    def hook(self):
+        return self.step()
+
+    def step(self):
+        return bad()
+''', 'app.py': '''
+from base import Base
+from tools import good
+
+
+class Owner:
+    def work(self):
+        return good()
+
+
+class Sub(Base):
+    def step(self):
+        return good()
+''', 'tools.py': TOOLS}
+# What a use-case may cite as the place its story enters the code, and the class of app.py
+# Python is asked to run that method on: a method with its class, by its name alone, and
+# through a class that inherits it. The last one is cited as a hop only: the first hop of a
+# use-case that declares no entry point is its entry point.
+CITED = {'app.py:Owner.work': 'Owner', 'app.py:work': 'Owner', 'app.py:Sub.hook': 'Sub',
+         'app.py:step': 'Sub'}
+HOP_ONLY = 'app.py:step'
+RUN_CITED = WATCH + '''
+import app
+out = []
+for cls, method in json.loads(sys.argv[1]):
+    calls, thing = [], getattr(app, cls)()
+    sys.setprofile(watching(calls))
+    try:
+        getattr(thing, method)()
+    finally:
+        sys.setprofile(None)
+    out.append(calls)
+print(json.dumps(out))
+'''
+
+
+@pytest.fixture(scope='module')
+def cited(tmp_path_factory):
+    """The project, the map a strict build makes of it with one use-case for each
+    citation, and what Python ran for each."""
+    skip_without_node()
+    root, out = tmp_path_factory.mktemp('cited'), tmp_path_factory.mktemp('built')
+    write(root, CITED_SITE)
+    at, classes = declared(CITED_SITE)
+    ran = python(root, RUN_CITED, json.dumps(
+        [[cls, citation.split(':')[1].split('.')[-1]] for citation, cls in CITED.items()]))
+    write(out, {'ucs.json': json.dumps([
+        {'name': citation, 'hops': [citation], 'entry_points': [] if citation == HOP_ONLY else [citation]}
+        for citation in CITED])})
+    page = built(root, out, dict(CONFIG, entry_points={'parsers': []}), '--ucs', str(out / 'ucs.json'))
+    return {'page': page, 'classes': classes,
+            'ran': {citation: named(calls, at) for citation, calls in zip(CITED, ran)}}
+
+
+@pytest.mark.parametrize('citation', CITED)
+def test_the_tree_of_a_cited_method_draws_what_python_runs(cited, citation):
+    """A citation the strict build takes names a method Python can run, and the tree of
+    its entry point is that run: the method where it is declared, on an object of the
+    class that was cited."""
+    page, calls = cited['page'], cited['ran'][citation]
+    assert any(callee[0] == 'tools.py' for _, callee, _ in calls), 'the case proves nothing'
+    depth, kids = re.search(r'const TREE_DEPTH\s*=\s*(\d+),\s*TREE_KIDS\s*=\s*(\d+)', page).groups()
+    said = viewer_node.node(f'''const DATA = {viewer_node.EMBEDDED.search(page).group(2)}, FILES = DATA.files, CALLS = DATA.calls;
+const DEPTH = {depth}, KIDS = {kids};
+{viewer_node.block('graph core', page)}{READ}
+const root = entryStarts(INDEX, DATA.entry_points.find(e => e.ucs.includes({json.dumps(citation)})));
+const starts = (root.starts || []).map(s => [root.i, s]).concat(root.more || []).map(([i, s]) => [FILES[i].p, s]);
+process.stdout.write(JSON.stringify({{starts, callers, boxes: read(root)}}));''')
+    # the tree starts where the page says the cited method is, whoever called it
+    compare(*as_tuples(said), cited['classes'], calls, runs=[tuple(start) for start in said['starts']])

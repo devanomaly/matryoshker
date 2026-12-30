@@ -205,7 +205,9 @@ steps:
 ```
 
 Pin a commit you have read, not a branch: this code runs in your CI. Both read
-`docs/matryoshker/usecases.json` by default and take the same options.
+`docs/matryoshker/usecases.json` by default and take the same options: the hook as `args`,
+the action as inputs named after the flags (`repo`, `ucs`, `config`, `exclude`, `lock`,
+`require-lock`, `html`). `--seal` has no input: it writes the lock, and is run by hand.
 
 It fails when a hop, a frame or an entry point names a file or a symbol the code no longer
 has, whatever the status. Fixing the citation is one way out; marking the use-case

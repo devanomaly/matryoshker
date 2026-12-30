@@ -25,6 +25,15 @@ All notable changes to this project are documented in this file.
   lock with a conditional declaration has to be sealed again. `check.py --html` compares
   every citation as written, in order: rebuild the map once. A registry, config or lock
   that is a symbolic link is refused.
+- **A seal covers a declaration that starts where the header of its branch ends**: a
+  decorated function that is the first statement under an `if` or a `try`, and a statement
+  written on the line of the header and continued below. A lock that cites one has to be
+  sealed again.
+- **The gate reads an exclusion pattern that ends in `/**/` as the extractor does**: `a/**/`
+  leaves out everything under `a`, so a citation into it fails the gate as it fails
+  `--strict`.
+- **The action takes `config` and `lock`**, for a config or a lock file that is not beside
+  the registry, as the hook takes `--config` and `--lock`.
 - **Search finds routes and use-cases**, ranks exact names first, finds a route from a
   pasted URL and always says how many results it left out. The entry points panel gains a
   filter, and the routes of one view are folded under it.
@@ -64,6 +73,10 @@ All notable changes to this project are documented in this file.
   nested function its host does not call leaves mentions, except one given to Django's
   `transaction.on_commit`; an import that depends on where
   the program starts, or on pytest's `pythonpath` outside the tests, has no edge and is reported.
+- **Calling a class leads to the constructor that runs.** A constructor inherited from a
+  class of the map has an edge of its own (`Base.__init__`, for the class that was called),
+  and a class one of whose inherited methods was called is a mention there
+  (`k: "ref"`, `via`), so its call tree no longer opens a constructor nothing ran.
 - **A citation means the path it says.** `old/views.py:run` used to fall back to any other
   `views.py` when the file was gone; now it is dropped, and the reason names the other file.
   When the cited file is missing, a file mentioned in the role no longer takes its place. A
@@ -99,6 +112,11 @@ All notable changes to this project are documented in this file.
 
 ### Fixed
 
+- An entry point cited by the name of a method alone (`app.py:work`), or through a class
+  that inherits the method (`app.py:Sub.hook`), drew a call tree of one box. The first is
+  one entry with `Owner.work`; the second says where the method is declared and starts there.
+- A pasted address with `%XX` in it (`/caf%C3%A9/`) was matched as written, not as the
+  framework reads it, and opened the route that takes anything instead of `café/`.
 - A class declared under `if`, `try` or `with` at module level was missing from the map.
 - A name in the code containing `<!--<script>` stopped the map from opening.
 

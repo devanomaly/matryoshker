@@ -27,7 +27,7 @@ try:
     from _common import kb, norm_path, read_json, warn, warn_python_version, write_text
     from config import load_config
     from entry_points import get_parser, merge_entry_points
-    from pyindex import PyIndex
+    from pyindex import PyIndex, declaration
     from prep_data import add_missing_declarations
     from usecases import (KINDS, load_usecases, make_file_finder, missing_symbol,
                           report_citations, report_total, resolve_use_case)
@@ -37,7 +37,7 @@ except ImportError:  # run as a module: python -m pipeline.prep_extra
     from pipeline.config import load_config
     from pipeline.entry_points import get_parser, merge_entry_points
     from pipeline.prep_data import add_missing_declarations
-    from pipeline.pyindex import PyIndex
+    from pipeline.pyindex import PyIndex, declaration
     from pipeline.usecases import (KINDS, load_usecases, make_file_finder,
                                    missing_symbol, report_citations, report_total,
                                    resolve_use_case)
@@ -197,6 +197,26 @@ def collect_from_usecases(raw_ucs, find_file, totals, missing=None):
     return declared, fallback
 
 
+def at_declaration(entry, index, paths):
+    """Name the symbol of a cited entry point the way the call edges name it, so that its
+    tree starts at code: what the citation was checked against (pyindex.declaration).
+
+    A method cited by its name alone takes its class. One its class inherits keeps the
+    class that was cited, the one of the object, and says where it is declared (`via`,
+    `vi`). Nothing changes where the index does not answer: another language, a line
+    reference, a symbol that is not there.
+    """
+    here, symbol = paths[entry['i']], entry['symbol']
+    found = symbol and index is not None and declaration(index, here, symbol)
+    if not found:
+        return
+    path, name, _ = found
+    if path == here and '.' not in symbol:
+        entry['symbol'] = name
+    elif (path, name) != (here, symbol):
+        entry.update(via=name, vi=paths.index(path))
+
+
 def indexed_calls(index, path, path_index):
     """(internal, cross) edges of a Python file, resolved by a PyIndex.
 
@@ -327,6 +347,8 @@ def main():
     declared, fallback = collect_from_usecases(
         raw_ucs, find_file, totals, lambda i, symbol: missing_symbol(index, paths[i], symbol))
     report_total('entry points', totals['resolved'], totals['dropped'], totals['use_cases'])
+    for entry in declared + fallback:
+        at_declaration(entry, index, paths)
 
     entry_points = merge_entry_points(parsed, declared, fallback)
     if entry_points:

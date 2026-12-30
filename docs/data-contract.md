@@ -629,7 +629,7 @@ points and no `urls.py`. The v1 `endpoints` key no longer exists.
 | `label` | string, non-empty | What the panel shows. A label a use-case author declared, when there is one; else the route a parser produced; else the use-case name. |
 | `kind` | `"http"` \| `"command"` \| `"event"` \| `"cli"` \| `"cron"` \| `"other"` | Group in the panel. |
 | `i` | integer, `0 <= i < nfiles` | File where execution enters. Everything the viewer does with an entry point starts from this index. |
-| `symbol` | string \| null | Declaring symbol (view class, handler, function) when known. |
+| `symbol` | string \| null | Declaring symbol (view class, handler, function) when known. A method of a Python file cited without its class is written `Class.method`, as the call edges name it (6.2). |
 | `route` | string \| null | The route a parser produced for this entry point — its own, or the one of the class it is a method of. `null` when no parser contributed. Kept next to `label` so turning a parser on never destroys a written label. |
 | `ucs` | array of strings | Names of the use-cases this entry point belongs to (they declared it, or it is their first-hop fallback), in registry order, each at most once. `[]` when only parsers contributed. |
 | `also` | array of strings, optional | The other routes the same symbol is mounted at. Absent when there is one. |
@@ -650,6 +650,12 @@ Three optional sources, merged **in this order**:
    with a stderr report and never produce a node. One whose symbol is proved missing
    (5.4) is kept, with `broken`. Each declared entry carries the name of the use-case
    that declared it.
+   In a Python file read from `--repo`, a cited method is named by the declaration the
+   citation was checked against (5.4), so that its call tree starts at code: one cited by
+   its name alone (`app.py:work`) gets its class (`Owner.work`), and one its class
+   inherits (`app.py:Sub.hook`) keeps the class that was cited, the one of the object,
+   and says where the method is declared in `via` and `vi`. The fallback below is named
+   the same way.
 3. **Fallback**: for every use-case with **zero resolvable declared entry points**
    (including use-cases with an empty `entry_points`), its **first resolved hop** becomes
    an entry point with `kind: "other"`, `label` = use-case `name`, `symbol` = the hop's
@@ -793,7 +799,8 @@ later still means the first one where it was included before. F-strings and cons
 route; `if` and `try` at module level; views that are classes, functions,
 `X.as_view({"get": "list"})` or wrapped by a decorator call; converters registered with
 `register_converter`. Routers under any variable name, imported from another file,
-registered in a loop, nested (`Nested*Router`) or merged through `registry.extend`.
+registered in a loop, nested (`Nested*Router`) or merged through `registry.extend`: the
+registrations of the other router, with the routes the router that received them builds.
 `path`, `include`, `action` and `api_view` are recognized by where they come from, so an
 alias counts and a homonym does not. HTTP methods may be in a constant.
 
@@ -819,6 +826,9 @@ the extraction answers takes its addresses like any other, and one that also ans
 a format suffix is never left out for its address alone. When a change to a list puts a
 pattern at a place the source does not give (`insert` at a computed index), stderr says
 where, and the pattern is emitted with an empty `rx`: it hides nothing and nothing hides it.
+So is a pattern under a prefix the source does not show: one given to `i18n_patterns` or
+to a decorator, a route of a nested router, a viewset registered at a prefix or looked up
+by a pattern that is not literal.
 
 **What it emits**, all of `kind` `http`:
 
@@ -1181,8 +1191,9 @@ files are two classes. On an edge with `self` they are classes of the caller's o
 listed when other classes make the call lead somewhere else, or out of the map. On any other edge they are the
 classes of the object the method was called on, listed when one of them is not the class
 that declares it. `k` and `via` together say that what ran was the attribute and not the
-symbol: `target.__name__.upper()` names `target` and runs `str.upper`, and `tool.run()`
-on a `tool: Tool` whose subclasses have a `run` of their own names `Tool` (8.2).
+symbol: `target.__name__.upper()` names `target` and runs `str.upper`, `tool.run()`
+on a `tool: Tool` whose subclasses have a `run` of their own names `Tool`, and `Sub.make()`
+with `make` declared in `Base` names `Sub` and runs `Base.make` (8.2).
 
 Who resolves the edges depends on the file. **A Python file, when `--repo` is given**, is
 read by `pyindex.py` (8.2). **Every other file** goes through the name matching that
@@ -1243,7 +1254,10 @@ target. It also adds declarations the extractor does not see (a class under `if`
 - A name is followed through local variables, imports at any depth, aliases, `__init__`
   re-exports, `import *`, `self`, `cls`, `super()`, annotations and constructor calls. An
   inherited method leads to the class that declares it, in Python's own resolution order;
-  an attribute that hides it (`go = None`) ends the search.
+  an attribute that hides it (`go = None`) ends the search. A class has what its module
+  leaves it: a method a later statement deletes or gives another value (`del A.go`,
+  `A.go = None`) is not one of the class any more, for an edge, for `runs` (6.4) and for
+  a citation (5.4) alike.
 - What a name means is what was last bound to it where it is read, not anywhere in the file:
   order, branches, loops, parameters and the scopes of functions, classes, lambdas and
   comprehensions count. `tests/test_truth_python.py` runs each case and compares.
@@ -1252,7 +1266,9 @@ target. It also adds declarations the extractor does not see (a class under `if`
   inside a comprehension past its first iterable, in an `assert` (left out by `python -O`)
   or in the guard of a `case` is one possible value of the name next to the one it had. A
   `while` loop ends on its test, and a guard that fails hands what it bound to the next
-  `case`. Where the test of an `if`, a `while` or a conditional expression held, every
+  `case`. A `finally` runs on every way out of its `try`, an exception or a `return` from
+  anywhere in it as much as its end: a name the statement binds may hold there what it
+  held before and anything it was given inside. Where the test of an `if`, a `while` or a conditional expression held, every
   operand of its `and` ran; where it failed, every operand of its `or` did. A name given
   `a if test else b` or `a or b` may be either.
 - **The object wins over the annotation.** `obj: Base = Child()` is a `Child`, for a local
@@ -1282,7 +1298,14 @@ target. It also adds declarations the extractor does not see (a class under `if`
   makes no edge, and is reported with the names that have several meanings.
 - A method called on another object says the class of that object when it is not the one
   that declares the method (`Sub().list()` with `list` declared in `Base`:
-  `on: [[2, "Sub"]]`, `Sub` being declared in `files[2]`).
+  `on: [[2, "Sub"]]`, `Sub` being declared in `files[2]`). The class it was called on gets
+  a mention (`k: "ref"`, `via: ["list"]`): it is named there, and calling one of its
+  methods makes no object. The edge is a call only when the same caller calls the class too.
+- **An edge to a class without `k` says that the class is called**, which runs its
+  constructor. The one the class declares is read off that edge (13.4). One it inherits
+  from a class of the map (`__new__`, `__init__`) is found as any inherited method is and
+  has an edge of its own: `Sub()` with `__init__` declared in `Base` has an edge to `Sub`
+  and one to `Base.__init__` with `on: [[2, "Sub"]]`.
 - A caller is `Class.method`, a function, the class (for code in its body) or `<module>`.
   A nested function or a lambda belongs to the one that contains it, **and declaring it
   does not run it**. Its decorators and defaults run where it is declared. Its body counts
@@ -1331,7 +1354,9 @@ package with `__init__.py` answers for the whole name:
    there is one, else the folder of the project file. A `pyproject.toml` counts when it
    has `[project]`, `[build-system]` or a table of one of those tools;
 4. bare folders (no `__init__.py`) of that name in the folders of steps 1 and 2, after
-   every regular package.
+   every regular package. They answer together: the next name of the import is looked for
+   in each of them, in the same order and by the same rule, so a file or a package with
+   `__init__.py` in a later one goes ahead of a bare folder in an earlier one.
 
 **Which folder the program is started in is not in the source**, so each candidate of
 step 1 is tried by itself, and the answers must be the same file. `service.py` at the root
@@ -1630,7 +1655,8 @@ lines. Exit code 3.
 
 Two ways to run it ship with the repository: `.pre-commit-hooks.yaml` (hook id
 `matryoshker-check`) and `action.yml` (`uses: devanomaly/matryoshker@<commit SHA>`, inputs
-`repo`, `ucs`, `exclude`, `html`, `require-lock`). Both leave the defaults to `check.py`, so
+`repo`, `ucs`, `config`, `exclude`, `lock`, `require-lock`, `html`: every flag but `--seal`).
+Both leave the defaults to `check.py`, so
 they answer the same: the hook inside a commit, with the local files of a work tree around
 it, and the action on a clean checkout. In CI, a pull request can change the lock or the registry along with
 the code: that is visible in its diff, and only a review can judge it.
@@ -2008,13 +2034,14 @@ even when that calls nothing or the file has no such name: then it is one box. T
 file is the root only when no symbol is named. An entry point whose citation did not hold
 (`broken`, 6.1) has no tree: under its title the Flow scene says why
 (`detail.broken.<why>`), and no call of the file is drawn as if it were its own. An inherited method has no code in the
-mounted class, so its tree starts at what it `runs` (6.1), or at `via` when a parser gives
+mounted class, so its tree starts at what it `runs` (6.1), or at `via` when it has
 no `runs`, plus the body of the mounted class; the other methods of that class stay out. From a symbol it follows the calls inside
 the file, collects the cross-file edges it reaches, and repeats from the symbols those
 arrive at, three levels deep. Breadth first: each symbol is opened once, at its shortest
 distance. A box is a file with the symbols the box above reached in it as its second line, so
 a file two others call through different symbols is there twice. A class that is called runs
-its constructor, not all its methods. A mention (`k: "ref"`) is not a call: it is a leaf on a
+the constructor it declares, not all its methods; a constructor it inherits has an edge of
+its own (8.2), and a class that is only named (`k: "ref"`) runs nothing. A mention (`k: "ref"`) is not a call: it is a leaf on a
 dashed line, after the calls, and nothing is followed through it. At most 8 children per node, the rest as `+N`. It opens at a size that can be read, with the root on screen, even when
 the far branches then need a pan; a tree that fits is fitted.
 
@@ -2161,7 +2188,10 @@ entirely from the embedded object; the pipeline computes nothing for it.
   loosely: scheme, host and query string are ignored, case, accents and the slashes at the
   ends do not count, a segment such as `12` matches `<pk>`, and an address still being typed
   matches the routes it begins. These are suggestions. Which entry *answers* an address (a
-  word that starts with `/`) is decided apart, on the address as it was typed: the items of
+  word that starts with `/`) is decided apart, on the address as the framework reads it off
+  a request: as it was typed, with each run of `%XX` that is UTF-8 read once as its
+  characters (`%C3%A9` is `é`, `%2F` a slash, `%252F` the text `%2F`) and a run that is not
+  UTF-8 left as typed. The items of
   `routes` (6.1) and `outside_routes` are asked in the order of their places, and the first
   that takes it answers. A route takes an address when its `rx` matches it from end to end
   (6.5), or, with no `rx`, when its text does, read as 6.5 reads it: the case and a slash

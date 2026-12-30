@@ -404,6 +404,20 @@ urlpatterns = [path("api/", include(router.urls)), path("api/", views.plain),
        ('GET', '/quiet/'), ('GET', '/quiet/books.api'), ('GET', '/both/mixed/'),
        ('GET', '/both/mixed.json'), ('GET', '/both/'), ('GET', '/bare/books'),
        ('GET', '/bare/books/'), ('GET', '/bare/books/7.json')]),
+    'a registry copied into a router of another kind': ({'urls.py': ROUTER + PATHS + '''
+full = DefaultRouter()
+full.register("books", views.Books, basename="b")
+bare = SimpleRouter(trailing_slash=False)
+bare.registry.extend(full.registry)
+plain = SimpleRouter(trailing_slash=False)
+plain.register("lists", views.Lists, basename="l")
+rich = DefaultRouter()
+rich.registry.extend(plain.registry)
+urlpatterns = [path("bare/", include(bare.urls)), path("rich/", include(rich.urls))]
+'''}, [('GET', '/bare/books'), ('GET', '/bare/books/'), ('GET', '/bare/books.json'),
+       ('GET', '/bare/'), ('GET', '/bare/books/7'), ('GET', '/bare/books/7/'),
+       ('GET', '/rich/lists/'), ('GET', '/rich/lists'), ('GET', '/rich/lists.json'),
+       ('GET', '/rich/')]),
     'extra actions in the order of their names': ({'urls.py': ROUTER + PATHS + '''
 router = SimpleRouter()
 slashless = SimpleRouter(trailing_slash=False)
@@ -1039,6 +1053,27 @@ urlpatterns.insert(int(os.environ.get("AT", 0)), path("items/new/", views.push))
     told = [answer(entries, *probe) for probe in probes]
     assert told == ['? push | 405', '? 405 | First.get', 'First.get']
     assert all(agree(*pair) for pair in zip(told, ask(tmp_path, ASK, probes)))
+
+
+def test_patterns_under_a_prefix_the_source_does_not_show_take_no_route_and_lose_none(tmp_path):
+    """`i18n_patterns` serves what it is given under the language of the request, which no
+    source says. Its patterns are on the map without saying what they take: the one written
+    after them at the same address still answers, and they do after one written before."""
+    write(tmp_path, {'views.py': VIEWS, 'urls.py': PATHS + '''
+from django.conf.urls.i18n import i18n_patterns
+urlpatterns = [path("one/", views.plain)] + i18n_patterns(
+    path("one/", views.push), path("two/", views.First.as_view())) + [path("two/", views.plain)]
+'''})
+    entries = parse(str(tmp_path), ['urls.py']).entries
+    assert [(symbol, route[1], route[3:]) for route, symbol in in_order(entries)] == [
+        ('plain', '/one/', []), ('push', '/one/', ['']), ('First.get', '/two/', ['']),
+        ('plain', '/two/', [])]
+    probes = [('GET', '/one/'), ('GET', '/two/')]
+    told = [answer(entries, *probe) for probe in probes]
+    assert told == ['plain', '? First.get | plain']
+    real = ask(tmp_path, ASK, probes + [('POST', '/en-us/one/'), ('GET', '/en-us/two/')])
+    assert all(agree(*pair) for pair in zip(told, real))
+    assert real[2:] == ['push', 'First.get']
 
 
 def test_a_list_changed_out_of_sight_is_a_drop_and_settles_no_address(tmp_path, capsys):

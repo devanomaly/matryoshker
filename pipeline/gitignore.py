@@ -30,7 +30,11 @@ IGNORE_FILE = '.understandignore'
 
 
 def compile_pattern(line):
-    """(regex, folders only?, brings back?) of one gitignore line, or None for no pattern."""
+    """(regex, folders only?, brings back?) of one gitignore line, or None for no pattern.
+
+    A pattern for folders only keeps its slash, and a folder is matched with one after its
+    path: `**/` means zero or more folders at the end of a pattern as it does in the middle.
+    """
     line = line.rstrip('\r\n')
     while line.endswith(' ') and not line.endswith(ESCAPE + ' '):
         line = line[:-1]
@@ -39,8 +43,7 @@ def compile_pattern(line):
     negated = line.startswith('!')
     line = line[1:] if negated else line
     folder = line.endswith('/')
-    line = line[:-1] if folder else line
-    anchored = '/' in line
+    anchored = '/' in (line[:-1] if folder else line)
     line = line[1:] if line.startswith('/') else line
     if not line:
         return None
@@ -130,7 +133,7 @@ def ignore_filter(repo, exclude=(), files=None):
     def matched(path, is_folder):
         out = False
         for regex, only_folders, negated in patterns:
-            if (is_folder or not only_folders) and regex.fullmatch(path):
+            if (is_folder or not only_folders) and regex.fullmatch(path + '/' * only_folders):
                 out = not negated
         return out
 

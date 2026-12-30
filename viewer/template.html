@@ -576,7 +576,7 @@ function tokenScore(entry, token){
 // takes a complete address and `parts` its segments, whatever the case, the accents and the
 // slashes at the ends; `<pk>` and `{id}` take one segment, `(en|pt)` one of the two, and
 // `<[0-9]+>` is the regular expression it shows. The exact reading says who answers: `rx`
-// is matched from end to end against the address as it was typed, after its first slash. It
+// is matched from end to end against the address as it is requested, after its first slash. It
 // is the rule the parser gave, else the text itself, where only `<name>` and the converters
 // below stand for something (data-contract 6.5); null when neither can be read.
 const CONVERTERS = {str: '[^/]+', int: '[0-9]+', slug: '[-a-zA-Z0-9_]+', path: '.+',
@@ -613,7 +613,7 @@ function routePattern(route, rule){
   return {address: route + (rule == null ? '' : '\n' + rule), text: route, rx, parts,
           whole: new RegExp(`^/*${parts.join('/')}/*$`, 'i')};
 }
-// Whether a route takes a complete address, as it was typed: true or false by its exact
+// Whether a route takes a complete address, as it is requested: true or false by its exact
 // reading. One that cannot be read may take whatever its loose reading takes: null.
 function routeTakes(pattern, typed){
   if (pattern.rx) return pattern.rx.test(typed.replace(/^\//, ''));
@@ -652,6 +652,10 @@ function routeThatAnswers(entries, typed, verb){
   }
   return null;
 }
+// An address as the framework reads it off a request: a run of `%XX` that is UTF-8 stands
+// for its characters, a slash (`%2F`) like any other, and is read once. A run that is not
+// UTF-8 stays as it was typed.
+const requested = address => address.replace(/(?:%[0-9a-f]{2})+/gi, run => { try { return decodeURIComponent(run); } catch { return run; } });
 // Every entry matching ALL the words of the query, best first. Muted files (tests) lose
 // to an equally good match elsewhere, and only to that. These are suggestions, found by
 // text. A word that starts with a slash is an address, and who answers it is another
@@ -662,7 +666,8 @@ function rankSearch(entries, raw){
   const said = /^(get|post|put|patch|delete)\s+(?=\/|https?:)/i.exec(q), verb = said && said[1].toLowerCase();
   if (said) q = q.slice(said[0].length);
   q = q.replace(/^https?:\/\/[^/]+/i, '').replace(/[?#].*$/, '');
-  const typed = q.split(/\s+/).filter(Boolean), tokens = typed.map(fold), hits = [];
+  const typed = q.split(/\s+/).filter(Boolean).map(word => word.startsWith('/') ? requested(word) : word);
+  const tokens = typed.map(fold), hits = [];
   if (!tokens.length) return hits;
   const address = typed.find(x => x.startsWith('/'));
   const answer = address ? routeThatAnswers(entries, address, verb) : null;
