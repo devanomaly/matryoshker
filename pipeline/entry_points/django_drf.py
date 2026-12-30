@@ -1318,7 +1318,7 @@ class Urls:
         lookup = argument(call, 2, 'lookup')
         name = self._text(router[0], lookup, env) if lookup is not None else 'nested_1'
         base = self._text(router[0], call.args[1], env)
-        return start.then(f'{base}/<{name}_pk>/', f'{base}/{token("[^/.]+")}/')
+        return start.shown(f'{base}/<{name}_pk>/', f'{base}/{token("[^/.]+")}/')
 
     def _router_value(self, path, node):
         """(module, call) that made a router, or (path, None)."""
