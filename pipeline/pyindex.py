@@ -1168,7 +1168,8 @@ class PyIndex:
         outside, or the inherited method when the edge goes to the class that was used).
         `self` says the call is made on the caller's own object, and `on` lists the classes
         of the object for which the call leads there, each as (file, class). A class that
-        is called has an edge of its own and one to each constructor it inherits; a class
+        is called has an edge of its own and one to each constructor it inherits, the
+        `__init__` only named (`k`) when the class has a `__new__` of the project; a class
         whose inherited method was called is named (`k`, `via`) unless it is called too.
         """
         module = self.modules.get(path)
@@ -1390,12 +1391,15 @@ class CallCollector:
         else:
             self._add(caller, entity.path, entity.symbol, line, kind, via)
         if entity.kind == 'class' and not via and not kind:
-            # Sub() where the constructor is inherited: it runs on a Sub, as any method does
+            # Sub() where the constructor is inherited: it runs on a Sub, as any method does.
+            # A `__new__` of the project may give an object of another class, and Python
+            # then runs no `__init__`: past one, the inherited `__init__` is only named.
             made = (entity.path, entity.name)
             for name in ('__new__', '__init__'):
                 owner = self.index.find_method(*made, name)
                 if owner not in (None, made):
                     self._add(caller, owner[0], f'{owner[1]}.{name}', line, kind, '', [made])
+                kind = owner and 'ref'
         if entity.owner is not None and entity.owner != own:
             # Book.make() where make is inherited: the call reaches Base.make, and the class
             # that was used is Book. It is named there and not called: nothing makes a Book.
