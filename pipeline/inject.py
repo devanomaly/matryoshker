@@ -59,9 +59,10 @@ def main():
     base['entry_points'] = entry_points
     base['calls'] = calls
 
-    # '</' is escaped so the payload can never close the <script> that hosts it.
+    # Every '<' is escaped, so nothing in the data can close the <script> that hosts it or
+    # open a comment inside it ('<!--<script>' would swallow the rest of the page).
     payload = json.dumps(base, ensure_ascii=False, separators=(',', ':')) \
-        .replace('</', '<' + chr(92) + '/')
+        .replace('<', chr(92) + 'u003c')
 
     template = read_text(args.template, '--template')
     if PLACEHOLDER not in template:

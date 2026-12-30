@@ -1,40 +1,29 @@
 """test_viewer_fanout.py — topology of the Flow scene's fan-out grouping.
 
-Extracts groupHops() from viewer/template.html between its sentinel comments and
+Extracts the fan-out block of viewer/template.html between its sentinel comments and
 runs it under `node` against the hops of tests/fixtures/branching-usecases.json,
-resolved through the pipeline. The function is required to be pure (no DOM, no
-globals, no layout constants) precisely so this extraction can execute it.
+resolved through the pipeline: the levels (groupHops), the lines drawn between them
+(rowEdges) and the rows of the map overlay (overlayRows). The block is required to be pure
+(no DOM, no globals, no layout constants) precisely so this extraction can execute it.
 
 Reference: docs/data-contract.md, section 5.1.
 """
 import json
 import os
-import re
-import subprocess
 
-from conftest import skip_without_node_binary
+import pytest
+
+import viewer_node
 
 from pipeline import usecases
 
 FIXTURE_UCS = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                            'fixtures', 'branching-usecases.json')
 
-BEGIN = '// --- fan-out grouping (data-contract 5.1) ---'
-END = '// --- end fan-out grouping ---'
-
-
-def extract_group_hops(template_path):
-    """The source between the sentinels, or fail loudly if they are not there."""
-    html = open(template_path, encoding='utf-8').read()
-    start = html.find(BEGIN)
-    end = html.find(END)
-    assert start >= 0, f'sentinel not found in {template_path}: {BEGIN}'
-    assert end > start, f'sentinel not found after the opening one: {END}'
-    return html[start + len(BEGIN):end]
-
 
 def resolved_fixture_hops():
-    """The ten fixture hops as the viewer receives them, with their derived `k`."""
+    """The ten fixture hops as the viewer receives them, with their derived `k`; a file is
+    numbered by the order it is first cited in."""
     raw = json.load(open(FIXTURE_UCS, encoding='utf-8'))
     paths, seen = [], set()
     for line in raw[0]['hops']:
@@ -51,125 +40,79 @@ def resolved_fixture_hops():
     return hops
 
 
-def run_group_hops(tmp_path, viewer_template, hops):
-    """Run the extracted groupHops() over `hops` and return the levels it built."""
-    skip_without_node_binary()
-    script = tmp_path / 'fanout.js'
-    script.write_text(
-        extract_group_hops(viewer_template)
-        + '\nconst HOPS = ' + json.dumps(hops) + ';\n'
-        + 'console.log(JSON.stringify(groupHops(HOPS)));\n',
-        encoding='utf-8')
-    result = subprocess.run(['node', str(script)], capture_output=True, text=True)
-    assert result.returncode == 0, result.stderr
-    return json.loads(result.stdout)
+def flow(hops, hidden=()):
+    """What the extracted block makes of `hops`: the levels as [number, is a fan, hops in it],
+    how many lines the Flow scene draws between them, and the rows of the map overlay with
+    the lines between those, the files in `hidden` not being drawn."""
+    return viewer_node.node(viewer_node.block('fan-out grouping') + (
+        f'const LEVELS = groupHops({json.dumps(hops)});\n'
+        f'const ROWS = overlayRows(LEVELS, i => !{json.dumps(list(hidden))}.includes(i));\n'
+        'process.stdout.write(JSON.stringify({\n'
+        '  levels: LEVELS.map(level => [level.n, level.fan, level.hops.length]),\n'
+        '  edges: rowEdges(LEVELS.map(level => level.hops)).length,\n'
+        '  rows: ROWS, row_edges: rowEdges(ROWS)}));\n'))
 
 
-def edge_count(levels):
-    """Cartesian product between consecutive levels, per data-contract 5.1."""
-    return sum(len(a['hops']) * len(b['hops']) for a, b in zip(levels, levels[1:]))
+@pytest.fixture(scope='module')
+def fixture():
+    return flow(resolved_fixture_hops())
 
 
-def test_fixture_groups_into_six_levels(tmp_path, viewer_template):
-    levels = run_group_hops(tmp_path, viewer_template, resolved_fixture_hops())
-    assert len(levels) == 6
-    assert [lv['n'] for lv in levels] == [1, 2, 3, 4, 5, 6]
+def test_the_fixture_groups_into_six_levels_three_of_them_fans(fixture):
+    """Fans of three, two and two; between them one hop where the branches reconverge, and
+    the last fan ends the chain."""
+    assert fixture['levels'] == [[1, False, 1], [2, True, 3], [3, False, 1], [4, True, 2],
+                                 [5, False, 1], [6, True, 2]]
 
 
-def test_fixture_has_three_fans_of_three_two_and_two(tmp_path, viewer_template):
-    levels = run_group_hops(tmp_path, viewer_template, resolved_fixture_hops())
-    fans = [len(lv['hops']) for lv in levels if lv['fan']]
-    assert fans == [3, 2, 2]
-    assert [lv['n'] for lv in levels if lv['fan']] == [2, 4, 6]
-
-
-def test_levels_three_and_five_are_non_fan_reconvergences(tmp_path, viewer_template):
-    levels = run_group_hops(tmp_path, viewer_template, resolved_fixture_hops())
-    for n in (1, 3, 5):
-        level = levels[n - 1]
-        assert level['fan'] is False
-        assert len(level['hops']) == 1
-
-
-def test_last_level_is_a_fan_that_ends_the_chain(tmp_path, viewer_template):
-    levels = run_group_hops(tmp_path, viewer_template, resolved_fixture_hops())
-    assert levels[-1]['fan'] is True
-    assert levels[-1]['n'] == 6
-    assert len(levels[-1]['hops']) == 2
-
-
-def test_fixture_draws_twelve_edges(tmp_path, viewer_template):
+def test_fixture_draws_twelve_edges(fixture):
     # 1x3 + 3x1 + 1x2 + 2x1 + 1x2 = 12, derived from the cartesian-product rule.
-    levels = run_group_hops(tmp_path, viewer_template, resolved_fixture_hops())
-    assert edge_count(levels) == 12
+    assert fixture['edges'] == 12
 
 
-def test_hops_without_k_keep_one_level_per_hop(tmp_path, viewer_template):
+def test_hops_without_k_keep_one_level_per_hop():
     """Backward compatibility: a registry with no role prefixes numbers 1..N."""
-    hops = [{'i': n, 's': f'f{n}', 'r': 'does a thing'} for n in range(5)]
-    levels = run_group_hops(tmp_path, viewer_template, hops)
-    assert len(levels) == len(hops)
-    assert not any(lv['fan'] for lv in levels)
-    assert [lv['n'] for lv in levels] == [1, 2, 3, 4, 5]
-    assert edge_count(levels) == 4
+    said = flow([{'i': n, 's': f'f{n}', 'r': 'does a thing'} for n in range(5)])
+    assert said['levels'] == [[n, False, 1] for n in range(1, 6)]
+    assert said['edges'] == 4
 
 
-def test_a_leading_branch_hop_opens_a_fan_with_no_incoming_edge(tmp_path, viewer_template):
-    hops = [{'i': 0, 's': 'a', 'r': 'branch: a', 'k': 'branch'},
-            {'i': 1, 's': 'b', 'r': 'branch: b', 'k': 'branch'},
-            {'i': 2, 's': 'c', 'r': 'reconverges'}]
-    levels = run_group_hops(tmp_path, viewer_template, hops)
-    assert levels[0]['fan'] is True
-    assert levels[0]['n'] == 1
-    assert len(levels[0]['hops']) == 2
-    assert len(levels) == 2
-    assert edge_count(levels) == 2  # only the fan -> reconvergence edges
+def test_a_leading_branch_hop_opens_a_fan_with_no_incoming_edge():
+    said = flow([{'i': 0, 's': 'a', 'r': 'branch: a', 'k': 'branch'},
+                 {'i': 1, 's': 'b', 'r': 'branch: b', 'k': 'branch'},
+                 {'i': 2, 's': 'c', 'r': 'reconverges'}])
+    assert said['levels'] == [[1, True, 2], [2, False, 1]]
+    assert said['edges'] == 2  # only the fan -> reconvergence edges
 
 
-def test_a_fan_of_one_sibling_is_still_a_fan(tmp_path, viewer_template):
-    hops = [{'i': 0, 's': 'a', 'r': 'selects'},
-            {'i': 1, 's': 'b', 'r': 'branch: lone lateral', 'k': 'branch'},
-            {'i': 2, 's': 'c', 'r': 'reconverges'}]
-    levels = run_group_hops(tmp_path, viewer_template, hops)
-    assert [lv['fan'] for lv in levels] == [False, True, False]
-    assert edge_count(levels) == 2
+def test_a_fan_of_one_sibling_is_still_a_fan():
+    said = flow([{'i': 0, 's': 'a', 'r': 'selects'},
+                 {'i': 1, 's': 'b', 'r': 'branch: lone lateral', 'k': 'branch'},
+                 {'i': 2, 's': 'c', 'r': 'reconverges'}])
+    assert said['levels'] == [[1, False, 1], [2, True, 1], [3, False, 1]]
+    assert said['edges'] == 2
 
 
 # ---------------------------------------------------------------------------
 # Map overlay (paintState) — file-level, so it dedups where the Flow scene does not
 # ---------------------------------------------------------------------------
 
-def map_rows(levels):
-    """The rows the map overlay builds from `levels`: distinct files per level,
-    dropping a file that just repeats the single file of the previous row."""
-    rows = []
-    for level in levels:
-        row = []
-        for hop in level['hops']:
-            if hop['i'] in row:
-                continue
-            if rows and len(rows[-1]) == 1 and rows[-1][0] == hop['i']:
-                continue
-            row.append(hop['i'])
-        if row:
-            rows.append(row)
-    return rows
+def test_map_overlay_shows_a_fan_across_files_and_collapses_one_inside_a_file(fixture):
+    """The level-2 siblings live in three distinct files, so the file-level overlay draws
+    them as a fan of three. Documented limitation: level 6's siblings and its selector
+    (level 5) are all the same file, so nothing of that fan survives the file-level dedup."""
+    assert fixture['rows'] == [[0], [1, 2, 3], [4], [5, 6], [4]]
 
 
-def test_map_overlay_shows_the_level_two_fan(tmp_path, viewer_template):
-    """The level-2 siblings live in three distinct files, so the file-level
-    overlay can draw them as a fan of three."""
-    levels = run_group_hops(tmp_path, viewer_template, resolved_fixture_hops())
-    rows = map_rows(levels)
-    assert len(rows[1]) == 3
-    assert len(set(rows[1])) == 3
-
-
-def test_map_overlay_collapses_the_level_six_fan(tmp_path, viewer_template):
-    """Documented limitation: level 6's siblings and its selector are all the same
-    file, so nothing of that fan survives the overlay's file-level dedup."""
-    levels = run_group_hops(tmp_path, viewer_template, resolved_fixture_hops())
-    selector_file = levels[4]['hops'][0]['i']
-    assert {h['i'] for h in levels[5]['hops']} == {selector_file}
-    rows = map_rows(levels)
-    assert len(rows) == 5, 'the level-6 fan collapses into its selector row'
+def test_map_overlay_joins_files_and_never_a_file_to_itself():
+    """Two siblings in one file are one file of their row, a file the map does not draw has
+    no row, and a file in two consecutive rows gets no line to itself."""
+    said = flow([{'i': 0, 's': 'a', 'r': 'selects'},
+                 {'i': 1, 's': 'b', 'r': 'branch: b', 'k': 'branch'},
+                 {'i': 1, 's': 'c', 'r': 'branch: c', 'k': 'branch'},
+                 {'i': 2, 's': 'd', 'r': 'branch: d', 'k': 'branch'},
+                 {'i': 9, 's': 'e', 'r': 'in a file that is not drawn'},
+                 {'i': 2, 's': 'f', 'r': 'reconverges'},
+                 {'i': 2, 's': 'g', 'r': 'goes on in the same file'}], hidden=[9])
+    assert said['rows'] == [[0], [1, 2], [2]]
+    assert said['row_edges'] == [[0, 1], [0, 2], [1, 2]]

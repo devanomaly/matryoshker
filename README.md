@@ -68,9 +68,11 @@ Every control below exists in the demo under exactly this name.
    ones on the left are the files that call it. Click a pill — `renew`, for example — and
    the panel lists *Calls* and *Called by* from the extraction, across files. This is the second source of information: what the code says,
    with no curation. Comparing it with the hop list is how a reviewer checks a use-case.
-4. **Follow an entry point.** In *Entry points*, click *POST /api/books/{id}/borrow*.
+4. **Follow an entry point.** In *Entry points*, type `/api/books/12/borrow` in the
+   filter, or open the routes of the view with its `▾`, and click
+   *POST /api/books/{id}/borrow*.
    The breadcrumb gains `entry point: … ×`, the *Flow* scene switches to a **call tree**
-   rooted at the view (depth 3, breadth-first over extracted calls), and the right panel
+   rooted at that method of the view (depth 3, breadth-first over extracted calls), and the right panel
    lists the use-cases that enter there. A call tree and a use-case Flow look alike but
    are different things: the tree is mechanical and exhaustive up to its depth, the
    use-case is a person's selection. Click the `×` on the crumb and Flow falls back to the
@@ -359,7 +361,7 @@ visualization layer over plain JSON files you keep in your own repository.
    selection time — this removes the unverified-symbol problem at the source), producing
    a JSON snippet ready for a PR against the registry.
 2. Per-branch generation in CI (real branch-preview builds).
-4. Entry-point parsers for more frameworks.
+3. Entry points for more frameworks, starting with a neutral source: an OpenAPI document.
 
 See [docs/ROADMAP.md](docs/ROADMAP.md) for these as candidate issues. Documentation in
 Portuguese: [docs/pt-BR/README.md](docs/pt-BR/README.md).

@@ -6,8 +6,6 @@ All notable changes to this project are documented in this file.
 
 ### Added
 
-- **Search finds routes and use-cases**, ranks exact names first, finds a route from a
-  pasted URL and always says how many results it left out.
 - **A freshness gate for the registry.** `pipeline/check.py` fails when a use-case cites a
   file or a symbol the code no longer has, whatever its status; marking it `outdated` is
   the way out. It needs Python and git, no Node and no extraction. `.pre-commit-hooks.yaml`
@@ -38,7 +36,11 @@ All notable changes to this project are documented in this file.
   citation into it passes both.
 - **The action takes `config` and `lock`**, for a config or a lock file that is not beside
   the registry, as the hook takes `--config` and `--lock`.
+- **Search finds routes and use-cases**, ranks exact names first, finds a route from a
+  pasted URL and always says how many results it left out. The entry points panel gains a
+  filter, and the routes of one view are folded under it.
 - **The Symbols scene shows who calls the file**, not only what it calls.
+- A legend for the solid and dashed edges of the stack view, and an explanation on hover.
 
 ### Changed
 
@@ -81,6 +83,11 @@ All notable changes to this project are documented in this file.
   a mention when a `__new__` of the map, which may give another object, comes before it),
   and a class one of whose inherited methods was called is a mention there
   (`k: "ref"`, `via`), so its call tree no longer opens a constructor nothing ran.
+- **A citation means the path it says.** `old/views.py:run` used to fall back to any other
+  `views.py` when the file was gone; now it is dropped, and the reason names the other file.
+  When the cited file is missing, a file mentioned in the role no longer takes its place. A
+  bare file name is a file at the root, and with `hop_path_prefixes` a path that is two
+  files is dropped as ambiguous. A registry that relied on either has to write the whole path.
 - **The `django-drf` parser follows the whole url configuration** instead of matching two
   regular expressions: `include()`, routers under any name, function views, `@action`,
   nested and merged routers, real mount points from `ROOT_URLCONF`. It emits one entry per
@@ -92,30 +99,28 @@ All notable changes to this project are documented in this file.
   the project come in their place as `outside_routes`. A router's own `get_urls`, list
   changes by place and constants in `include` are followed like Django runs them; what
   cannot be followed is a drop, never a silence or a failed build. Data contract, 6.4, 6.5.
-- **A citation means the path it says.** `old/views.py:run` used to fall back to any other
-  `views.py` when the file was gone; now it is dropped, and the reason names the other file.
-  When the cited file is missing, a file mentioned in the role no longer takes its place. A
-  bare file name is a file at the root, and with `hop_path_prefixes` a path that is two
-  files is dropped as ambiguous. A registry that relied on either has to write the whole path.
 - **The call tree of an entry point starts at its method.** Two actions of the same view no
   longer draw the same tree. A name that is only mentioned is a leaf on a dashed line and is
-  not followed as a call.
+  not followed as a call. It opens at a readable size.
 - **A call tree follows the class of the object.** Where the code of a base class says
   `self.go()`, the tree of a subclass draws the `go` of that subclass and not the other one
   as well, at any depth, and *Called by* names the classes each call holds for. A pasted
   address opens the first route that really takes it, and the search says so when that
   route is outside the map or cannot be read.
 - **The search claims an address only when a route takes it as typed**, case and final
-  slash included; otherwise its first line says that what follows only looks like it.
+  slash included; otherwise its first line says that what follows only looks like it. An
+  entry point that cites a name its file does not have says why and draws no tree, and two
+  classes of one name in two files no longer share a call tree.
 
 ### Fixed
 
-- A pasted address with `%XX` in it (`/caf%C3%A9/`) was matched as written, not as the
-  framework reads it, and opened the route that takes anything instead of `café/`.
 - An entry point cited by the name of a method alone (`app.py:work`), or through a class
   that inherits the method (`app.py:Sub.hook`), drew a call tree of one box. The first is
   one entry with `Owner.work`; the second says where the method is declared and starts there.
+- A pasted address with `%XX` in it (`/caf%C3%A9/`) was matched as written, not as the
+  framework reads it, and opened the route that takes anything instead of `café/`.
 - A class declared under `if`, `try` or `with` at module level was missing from the map.
+- A name in the code containing `<!--<script>` stopped the map from opening.
 
 ## [1.5.0] - 2026-09-18
 

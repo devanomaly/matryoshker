@@ -1246,8 +1246,9 @@ scene (13.4), *Calls* and *Called by* (13.7) and the `callIn` centrality.
 - if `extra.nfiles` is present and `!= data.meta.nfiles` → fatal:
   `--extra: nfiles=<a> does not match --data meta.nfiles=<b> (different extractions?)`.
 
-The payload is serialized with `ensure_ascii=False`, then every `</` is replaced by
-`<\/` so the JSON can never close the `<script>` tag hosting it, and the placeholder
+The payload is serialized with `ensure_ascii=False`, then every `<` is replaced by
+`\u003c` so the JSON can neither close the `<script>` tag hosting it nor open a comment
+inside it, and the placeholder
 `__MATRYOSHKER_DATA__` is replaced by it. A template without the placeholder is fatal.
 
 ### 8.1 The embedded object (what the viewer reads)
@@ -1274,7 +1275,7 @@ target. It also adds declarations the extractor does not see (a class under `if`
   inherited method leads to the class that declares it, in Python's own resolution order;
   an attribute that hides it (`go = None`) ends the search. A class has what its module
   leaves it: a method a later statement deletes or gives another value (`del A.go`,
-  `A.go = None`) is not one of the class any more, for an edge and for
+  `A.go = None`) is not one of the class any more, for an edge, for `runs` (6.4) and for
   a citation (5.4) alike. What the module runs while it is imported (its own statements,
   the bodies of its classes, decorators and defaults) may read the attribute before that
   statement: a read that found something else behind the name than the module leaves
@@ -1800,6 +1801,8 @@ substituted by the viewer. Keys and texts:
 | `ep.ucs` | `use-cases: {names}` | `use-cases: {names}` |
 | `ep.also` | `also at {routes}` | `também em {routes}` |
 | `ep.via` | `inherited: declared in {via}` | `herdado: declarado em {via}` |
+| `ep.filter` | `filter by route, method or view…` | `filtrar por rota, método ou view…` |
+| `ep.more` | `show the routes of this view` | `mostrar as rotas desta view` |
 | `panel.stars` | `Stars` | `Estrelas` |
 | `star.stats` | `UC {uc}/{total} · imp {imp} · calls {calls}` | `UC {uc}/{total} · imp {imp} · cham {calls}` |
 | `stars.none` | `No file qualifies yet — a file appears here once a use-case, an import or a call points at it.` | `Nenhum arquivo se qualifica ainda — um arquivo aparece aqui quando um use-case, um import ou uma chamada aponta para ele.` |
@@ -1841,6 +1844,13 @@ substituted by the viewer. Keys and texts:
 | `flow.stack.edge.on_commit` | `on commit` | `no commit` |
 | `flow.stack.edge.worker` | `worker` | `worker` |
 | `flow.stack.edge.inbound` | `inbound` | `entrada externa` |
+| `flow.stack.legend.call` | `solid: a direct call, in the same process` | `contínua: chamada direta, no mesmo processo` |
+| `flow.stack.legend.handover` | `dashed: a handover — the work goes on later or elsewhere (queue, commit hook, worker, outside call)` | `tracejada: passagem de bastão — o trabalho continua depois ou em outro lugar (fila, commit, worker, chamada externa)` |
+| `flow.stack.why.queue` | `Handover: published to a queue here; nothing below runs until a worker picks it up.` | `Passagem de bastão: publicado numa fila aqui; nada abaixo roda até um worker pegar.` |
+| `flow.stack.why.on_commit` | `Handover: runs only after the database transaction commits.` | `Passagem de bastão: só roda depois do commit da transação no banco.` |
+| `flow.stack.why.worker` | `Handover: this frame runs in the worker process, started by what the frame above published.` | `Passagem de bastão: este frame roda no processo do worker, a partir do que o frame acima publicou.` |
+| `flow.stack.why.inbound` | `Handover: called from outside the code, in answer to the frame above.` | `Passagem de bastão: chamado de fora do código, em resposta ao frame acima.` |
+| `flow.stack.why.other` | `Handover: not a plain call. {note}` | `Passagem de bastão: não é uma chamada comum. {note}` |
 | `flow.stack.proof.entry` | `entry` | `entrada` |
 | `flow.stack.proof.same_file` | `same file` | `mesmo arquivo` |
 | `flow.stack.proof.import` | `the parent imports the child` | `o pai importa o filho` |
@@ -1913,6 +1923,11 @@ a `localStorage` key, so it MUST be the same string in every language.
   `ep.route`, and one with `also` names the other addresses (`ep.also`). When `ucs` holds names other than `label` itself, a fourth line shows
   `ep.ucs` with at most three of them joined by ` · `, followed by `+N` for the rest
   (`+N` is a marker, not prose: it is not localized).
+- Entries whose `symbol` is a method of a class that has an entry of its own are nested
+  under it and folded; the class entry shows how many there are and opens them
+  (`ep.more`).
+- Above the list, `ep.filter` narrows it by route, HTTP method, symbol or file while
+  typing. It uses the ranking of 13.7 to decide what matches and keeps the panel's order.
 - Clicking an entry sets it active (`activeEp`): in the Context scene the lens dims
   every cluster outside the BFS-depth-2 reach of `entry_points[activeEp].i` and labels
   the entry cluster with the entry's `label`; in the Flow scene it becomes the Flow
@@ -1978,7 +1993,8 @@ distance. A box is a file with the symbols the box above reached in it as its se
 a file two others call through different symbols is there twice. A class that is called runs
 the constructor it declares, not all its methods; a constructor it inherits has an edge of
 its own (8.2), and a class that is only named (`k: "ref"`) runs nothing. A mention (`k: "ref"`) is not a call: it is a leaf on a
-dashed line, after the calls, and nothing is followed through it. At most 8 children per node, the rest as `+N`.
+dashed line, after the calls, and nothing is followed through it. At most 8 children per node, the rest as `+N`. It opens at a size that can be read, with the root on screen, even when
+the far branches then need a pan; a tree that fits is fitted.
 
 **Every method in the tree runs on an object of some class.** A class is the pair of its
 file and its name (`on`, section 8) from the root to the last box, so two classes of one
@@ -2034,7 +2050,9 @@ source follows whatever is left.
   parent: a `call` edge by a plain L-shaped connector, every other kind dashed in the
   accent with its kind named inside the node (an `other` edge shows its `en` note
   instead). A `worker` or `inbound` frame opens a new stack under a dashed rule labelled
-  `flow.stack.new_process`. Right of each row: `reg` verbatim — free registry text the
+  `flow.stack.new_process`. A legend under the title says what solid and dashed mean, and
+  hovering a dashed edge says what kind of handover it is (`flow.stack.why.*`). Right of
+  each row: `reg` verbatim — free registry text the
   viewer never parses — and the `proof` state with `why` on hover, `fail` being the only
   one drawn in `--crit`. A `sr` that starts with `mock:` adds `flow.stack.mocked`.
 - The stack is fitted with `fitTop()` — width only, never above 1:1, top pinned under
@@ -2093,7 +2111,9 @@ entirely from the embedded object; the pipeline computes nothing for it.
   points at never appears, whatever the list length.
 - Qualifying files are sorted by `ucCount` desc, then `impIn` desc, then `callIn` desc;
   the sort is stable, so files equal on all three keep file order. At most **20** rows
-  are rendered.
+  are rendered. The ranking is one function of those numbers (`rankStars`), which
+  `tests/test_viewer.py` runs on known input; `tools/visual_review.py` fails when the
+  rendered rows are not the files that qualify, up to that limit.
 - The badge shows the number of rows actually rendered (never a padded 20).
 - A row shows the file's base name; when a base name repeats inside the rendered list the
   row shows `<parent folder>/<base name>` instead, and the full path when that still
