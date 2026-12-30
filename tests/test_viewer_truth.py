@@ -397,6 +397,22 @@ class Sub(Base):
     def setup(self): return good()
 def go(): return Sub()
 '''},
+    'a constructor that gives an object of another class': {'base.py': '''
+from tools import bad
+class Other: pass
+class Base:
+    def __init__(self): self.setup()
+    def setup(self): return bad()
+class Factory(Base):
+    def __new__(cls): return Other()
+''', 'app.py': '''
+from base import Factory
+from tools import good
+class Made(Factory): pass
+def go():
+    Made()
+    return good()
+'''},
     'a class method the class inherits makes no object': {'base.py': '''
 from tools import good
 class Base:

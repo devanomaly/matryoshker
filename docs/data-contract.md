@@ -1179,7 +1179,8 @@ what keeps that click from being a dead end.
 | `outside_routes` | array of `routes` items (6.1), optional | addresses that code outside the extraction answers (6.4). They take addresses in the same order as the `routes` of the entry points, by `place`, and lead to no file. Absent when there is none. |
 
 `extra`, present only when it says something: `k: "ref"` marks a symbol that is named and
-not called there (a class passed as an argument, listed in an attribute); `via` lists what
+not called there (a class passed as an argument, listed in an attribute), or an inherited
+`__init__` that may not run (8.2); `via` lists what
 was called through it when the edge leads to a class (`delay` on a task class whose base is
 a library's), to a function (`delay` on a task function) or to an inherited method;
 `self` says that every call behind the edge is made
@@ -1257,7 +1258,10 @@ target. It also adds declarations the extractor does not see (a class under `if`
   an attribute that hides it (`go = None`) ends the search. A class has what its module
   leaves it: a method a later statement deletes or gives another value (`del A.go`,
   `A.go = None`) is not one of the class any more, for an edge, for `runs` (6.4) and for
-  a citation (5.4) alike.
+  a citation (5.4) alike. What the module runs while it is imported (its own statements,
+  the bodies of its classes, decorators and defaults) may read the attribute before that
+  statement: a read that found something else behind the name than the module leaves
+  makes no edge, and is reported with the names that have several meanings.
 - What a name means is what was last bound to it where it is read, not anywhere in the file:
   order, branches, loops, parameters and the scopes of functions, classes, lambdas and
   comprehensions count. `tests/test_truth_python.py` runs each case and compares.
@@ -1305,7 +1309,10 @@ target. It also adds declarations the extractor does not see (a class under `if`
   constructor. The one the class declares is read off that edge (13.4). One it inherits
   from a class of the map (`__new__`, `__init__`) is found as any inherited method is and
   has an edge of its own: `Sub()` with `__init__` declared in `Base` has an edge to `Sub`
-  and one to `Base.__init__` with `on: [[2, "Sub"]]`.
+  and one to `Base.__init__` with `on: [[2, "Sub"]]`. When the class has a `__new__` of
+  the map, its own or an inherited one, that edge to `Base.__init__` is a mention
+  (`k: "ref"`): `__new__` may return an object of another class, and Python then runs no
+  `__init__`.
 - A caller is `Class.method`, a function, the class (for code in its body) or `<module>`.
   A nested function or a lambda belongs to the one that contains it, **and declaring it
   does not run it**. Its decorators and defaults run where it is declared. Its body counts

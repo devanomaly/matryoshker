@@ -8,6 +8,8 @@ from what a `Flow` leaves:
   reads      {id of a name node: the bindings it may have there}
   final      the bindings of each module-level name once the module has run (`at_end`)
   ends       the same for the body of each class, by the id of its statement
+  early      {id of an attribute read while the module is imported, when the module writes
+             to an attribute of that name: {"Class.name": its bindings at that line}}
   owners     the class each `super(...)` call is written in
 
 Reference: docs/data-contract.md, section 8.2.
@@ -80,7 +82,10 @@ class Flow:
     """
 
     def __init__(self, tree):
-        self.reads, self.owners, self._made, self.ends = {}, {}, {}, {}
+        self.reads, self.owners, self._made, self.ends, self.early = {}, {}, {}, {}, {}
+        # the attribute names the module itself writes to or deletes (`A.run = ...`)
+        self._written = {node.attr for node in own_nodes(tree)
+                         if isinstance(node, ast.Attribute) and not isinstance(node.ctx, ast.Load)}
         # names some function binds in a scope that is not its own: whatever they held may
         # have been replaced by the time they are read
         self._global, self._nonlocal = rebound_names(tree)
@@ -237,6 +242,12 @@ class Flow:
             if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) \
                     and f'{node.value.id}.{node.attr}' in env:
                 self.reads[id(node)] = env[f'{node.value.id}.{node.attr}']
+            if isinstance(node, ast.Attribute) and node.attr in self._written \
+                    and block.kind != 'function' and (block.parent or block).kind == 'module':
+                # in the module, or in the body of one of its classes, which runs in place
+                self.early[id(node)] = {
+                    name: held for name, held in (block.closure or env).items()
+                    if name.endswith('.' + node.attr)}
             for child in ast.iter_child_nodes(node):
                 self._expression(child, block, env)
 

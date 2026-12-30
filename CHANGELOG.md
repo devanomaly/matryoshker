@@ -60,15 +60,17 @@ All notable changes to this project are documented in this file.
 - **Python edges say nothing where the source does not decide.** An object made in sight
   wins over its annotation; an annotation several classes implement leaves a mention of the
   annotated class, a name bound in code that may not run makes no edge, and both are
-  reported; a call on an attribute of a function is a mention; an absolute import leads
-  only where Python would look (new config key `python_roots`).
+  reported, as is a method read while its module is imported and changed further down
+  (`del A.run`); a call on an attribute of a function is a mention; an absolute import
+  leads only where Python would look (new config key `python_roots`).
 - **Python edges follow the object and the start of the program.** `super(Class, self)` and
   a named base start where Python does; `on` tells classes of the same name apart by file; a
   nested function its host does not call leaves mentions, except one given to Django's
   `transaction.on_commit`; an import that depends on where
   the program starts, or on pytest's `pythonpath` outside the tests, has no edge and is reported.
 - **Calling a class leads to the constructor that runs.** A constructor inherited from a
-  class of the map has an edge of its own (`Base.__init__`, for the class that was called),
+  class of the map has an edge of its own (`Base.__init__`, for the class that was called;
+  a mention when a `__new__` of the map, which may give another object, comes before it),
   and a class one of whose inherited methods was called is a mention there
   (`k: "ref"`, `via`), so its call tree no longer opens a constructor nothing ran.
 - **A citation means the path it says.** `old/views.py:run` used to fall back to any other
