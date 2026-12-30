@@ -13,6 +13,7 @@ import pytest
 import viewer_node
 from conftest import REPO_ROOT
 from pipeline import check, prep_data, prep_extra
+from pipeline.usecases import STATUSES
 
 LOANS = '''class Loans:
     def open(self, book):
@@ -122,10 +123,10 @@ OUTDATED_FRAME = [{'id': 'F1', 'edge': 'entry', 'hop': 'app/loans.py:Loans.open'
                    'status': 'outdated'}]
 
 
-@pytest.mark.parametrize('status', ['human-verified', 'hypothesis'])
+@pytest.mark.parametrize('status', [s for s in STATUSES if s != 'outdated'])
 def test_an_outdated_frame_does_not_excuse_its_citation(repo, capsys, status):
-    """Only the whole use-case marked outdated is left out: not under a status that is
-    sealed, nor under one that is not."""
+    """Only the whole use-case marked outdated is left out: under every other status the
+    citation of a frame has to hold, whatever the frame says of itself."""
     register(repo, status, frames=OUTDATED_FRAME)
     assert run(repo) == check.STALE_EXIT
     assert 'frame [file not found in the extraction]: app/gone.py:x' in capsys.readouterr().err
