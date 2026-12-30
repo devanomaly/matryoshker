@@ -8,8 +8,14 @@ inputs:
   ucs:
     description: Use-case registry (default - docs/matryoshker/usecases.json inside repo)
     default: ''
+  config:
+    description: Repo config (default - config.json next to ucs, when it exists)
+    default: ''
   exclude:
     description: Comma-separated gitignore patterns the map is built without
+    default: ''
+  lock:
+    description: Lock file (default - usecases.lock.json next to ucs, when it exists)
     default: ''
   html:
     description: A built map to compare with the registry (optional)
@@ -26,13 +32,17 @@ runs:
       env:
         MTK_REPO: ${{ inputs.repo }}
         MTK_UCS: ${{ inputs.ucs }}
+        MTK_CONFIG: ${{ inputs.config }}
         MTK_EXCLUDE: ${{ inputs.exclude }}
+        MTK_LOCK: ${{ inputs.lock }}
         MTK_HTML: ${{ inputs.html }}
         MTK_REQUIRE_LOCK: ${{ inputs.require-lock }}
       run: |
         set -- --repo "$MTK_REPO"
         if [ -n "$MTK_UCS" ]; then set -- "$@" --ucs "$MTK_UCS"; fi
+        if [ -n "$MTK_CONFIG" ]; then set -- "$@" --config "$MTK_CONFIG"; fi
         if [ -n "$MTK_EXCLUDE" ]; then set -- "$@" --exclude "$MTK_EXCLUDE"; fi
+        if [ -n "$MTK_LOCK" ]; then set -- "$@" --lock "$MTK_LOCK"; fi
         if [ -n "$MTK_HTML" ]; then set -- "$@" --html "$MTK_HTML"; fi
         if [ "$MTK_REQUIRE_LOCK" = true ]; then set -- "$@" --require-lock; fi
         python3 "$GITHUB_ACTION_PATH/pipeline/check.py" "$@"

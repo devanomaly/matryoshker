@@ -1630,7 +1630,8 @@ lines. Exit code 3.
 
 Two ways to run it ship with the repository: `.pre-commit-hooks.yaml` (hook id
 `matryoshker-check`) and `action.yml` (`uses: devanomaly/matryoshker@<commit SHA>`, inputs
-`repo`, `ucs`, `exclude`, `html`, `require-lock`). Both leave the defaults to `check.py`, so
+`repo`, `ucs`, `config`, `exclude`, `lock`, `require-lock`, `html`: every flag but `--seal`).
+Both leave the defaults to `check.py`, so
 they answer the same: the hook inside a commit, with the local files of a work tree around
 it, and the action on a clean checkout. In CI, a pull request can change the lock or the registry along with
 the code: that is visible in its diff, and only a review can judge it.

@@ -975,6 +975,19 @@ def test_the_hook_and_the_action_answer_the_same(tmp_path, repo, where):
     assert both() == (0, 0)
     assert both('--require-lock', **{'require-lock': 'true'}) == (1, 1)
     assert both('--exclude', 'app/ , "$(id)"', exclude='app/ , "$(id)"') == (3, 3)
+    # a config and a lock kept somewhere else: the citation needs the one, the seal is the other
+    config, lock = f'{where}/kept/map.json', f'{where}/kept/seal.json'
+    (root / where / 'kept').mkdir()
+    (root / config).write_text(json.dumps(dict(CONFIG, hop_path_prefixes=['app'])),
+                               encoding='utf-8')
+    register(root / where, hops=['loans.py:Loans.open'])
+    git(root, 'add', '-A')
+    assert both() == (3, 3)
+    assert hook(root, *flags, '--config', config, '--lock', lock, '--seal') == 0
+    git(root, 'add', '-A')
+    assert both('--config', config, '--lock', lock, '--require-lock', config=config, lock=lock,
+                **{'require-lock': 'true'}) == (0, 0)
+    register(root / where)
     (root / where / 'app/loans.py').unlink()
     assert both() == (3, 3)
 

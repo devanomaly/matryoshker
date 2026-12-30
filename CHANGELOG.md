@@ -32,6 +32,8 @@ All notable changes to this project are documented in this file.
 - **The gate reads an exclusion pattern that ends in `/**/` as the extractor does**: `a/**/`
   leaves out everything under `a`, so a citation into it fails the gate as it fails
   `--strict`.
+- **The action takes `config` and `lock`**, for a config or a lock file that is not beside
+  the registry, as the hook takes `--config` and `--lock`.
 - **Search finds routes and use-cases**, ranks exact names first, finds a route from a
   pasted URL and always says how many results it left out. The entry points panel gains a
   filter, and the routes of one view are folded under it.
