@@ -1011,6 +1011,27 @@ class PyIndex:
                 return hit
         return None
 
+    def _changed_later(self, base, path, node):
+        """Whether an attribute read while its module is imported is one the module goes on
+        to change, on a class the object gets it from.
+
+        The read finds each class as it is at that line, and the classes kept are as the
+        module leaves them (`ClassInfo`). Where something else stands behind the name by
+        then, what was read is not what is kept: no answer, and the place is put on record
+        with the attributes that change.
+        """
+        flow = self.modules[path].flow
+        early = flow.early.get(id(node))
+        if early is None or base.kind not in ('class', 'instance') or base.rest:
+            return False
+        stands = lambda held: behind(flow, node.attr, held)[0] or held
+        changed = [f'{path}:{name}' for name in (
+            f'{cls}.{node.attr}' for file, cls in self.mro(base.path, base.name) if file == path)
+            if name in flow.final and stands(flow.final[name]) != stands(early.get(name, NOWHERE))]
+        if changed:
+            self.ambiguous[path, node.lineno, source_text(node)] = changed
+        return bool(changed)
+
     def _dispatched(self, base, found, path, node):
         """`found`, what an attribute of `base` is, unless the object decides.
 
@@ -1054,8 +1075,9 @@ class PyIndex:
                 else self._settle(path, node.id, held, node)
         if isinstance(node, ast.Attribute):
             base = self.resolve_expr(path, node.value)
-            return self._dispatched(base, self._attribute(base, node.attr), path, node) \
-                if base is not None else None
+            if base is None or self._changed_later(base, path, node):
+                return None
+            return self._dispatched(base, self._attribute(base, node.attr), path, node)
         if isinstance(node, ast.Await):
             return self.resolve_expr(path, node.value)
         if isinstance(node, (ast.IfExp, ast.BoolOp, ast.NamedExpr)):
