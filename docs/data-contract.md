@@ -1246,6 +1246,7 @@ pipeline/
   pyflow.py            Flow(tree): the bindings each name of one file may have where it is read (8.2)
   pyroots.py           the folders an import may start from: the layout, packaging metadata, pytest (8.2)
   pyframeworks.py      what a framework adds about who runs a function: task queues, `on_commit` (8.2)
+  gitignore.py         ignore_filter(repo, exclude): what the extractor leaves out, for check.py (10.7)
   entry_points/
     __init__.py        PARSERS, get_parser(name), merge_entry_points(parsed, declared, fallback) -> list
     django_drf.py      parse(files, class_file, options)
@@ -1253,6 +1254,7 @@ pipeline/
   prep_extra.py        CLI (section 10.4)
   inject.py            CLI (section 10.5)
   build.py             CLI orchestrator (section 10.6)
+  check.py             CLI (section 10.7)
   suggest_config.py    CLI (section 10.2)
 ```
 
@@ -1396,6 +1398,112 @@ A failing step stops the build with `build.py: step k/4 <name> failed (exit <cod
 **build.py exits with that same non-zero code**; its own failures exit 1. Nothing is
 written to `--out` unless all four steps succeed.
 
+### 10.7 `pipeline/check.py` — the freshness gate
+
+```
+python pipeline/check.py [--repo .] [--ucs docs/matryoshker/usecases.json] [--config <config.json>] \
+    [--exclude "p1,p2"] [--lock <usecases.lock.json>] [--require-lock] [--html <map.html>] [--seal]
+```
+
+Answers whether a registry still describes the code. Needs Python and git: no Node, no
+extraction, no network. The same commit always gives the same answer.
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `--repo` | `.` | repository root. Its files are the ones git tracks (staged ones included), or every file when it is not a git repository. A symbolic link is not one of them, nor is anything behind one. Their content is read from the work tree |
+| `--ucs` | `<repo>/docs/matryoshker/usecases.json` | registry |
+| `--config` | `config.json` beside `--ucs`, when it exists | for `hop_path_prefixes` and `python_roots` |
+| `--exclude` | none | the gitignore patterns the map is built without: a citation into them is not found. The extractor's own list and the `.understandignore` files of the commit are applied too (below) |
+| `--lock` | `usecases.lock.json` beside `--ucs`, when it exists | fingerprints of verified code |
+| `--require-lock` | off | fail when there is no lock file, so that deleting it is not a way out |
+| `--html` | none | a built map to compare with the registry |
+| `--seal` | off | write the fingerprints and exit |
+
+1. **Citations.** Every hop, entry point and frame must name a file that exists (5.3) and,
+   when it names a symbol, one that file has. A line reference must be inside the file. The
+   status does not matter, neither the use-case's nor a frame's, with one exception: a
+   use-case that is `outdated` as a whole is not checked, and the summary counts those.
+   - **Python**: the name must still mean a class, a function or a method once its module
+     has run (5.4). `del run`, `run = None`, an import of the same name or any other
+     statement that gives the name another value takes the declaration away;
+     `run = cache(run)`, a decorator such as `@run.setter` and a branch that may or may not
+     run keep it. A branch whose test is a literal (`if False:`) is not one of those: it
+     is read the way Python runs it. A method the class deletes is the one it inherits; one
+     it replaces with another value is gone. The same holds for a statement of the module
+     that comes after the class: `del A.run` leaves what `A` inherits, `A.run = None` leaves
+     nothing. What is done through `delattr`, `setattr` or another name for the class is
+     not followed. A bare name that is a method of several classes fails, naming them. A
+     file that does not parse fails.
+   - **Any other language**: the name must occur in the file as a whole word. Comments do
+     not count where the file extension says how they are written (`//` and `/* */`, `#`,
+     `--`, `<!-- -->` and the scripts of a page), and only where it is safe to tell: a
+     marker inside a string, or a comment that never closes, is left in, because failing on
+     code that is there is worse than missing a comment. This is a search, not a proof, and
+     the summary says how many citations passed that way.
+2. **The lock**, only when the file exists. `--seal` writes, for each `human-verified` or
+   `agent-verified` use-case, a fingerprint of each citation: the source of the symbol, or of
+   exactly the lines cited, or of the file when neither is given. In Python, lines that are
+   only a comment, blank lines, trailing spaces and outer indentation do not count. The text
+   of a string does, exactly: a line inside one is never re-indented or trimmed. Bytes that
+   are not UTF-8 are kept apart, so a file in another encoding is still compared byte by
+   byte; only the line ends of the three systems read the same. Every statement still behind
+   the name is part of the fingerprint: the getter of a property and its setter, each branch
+   that declares it, what wraps it or may replace it, and with each of them the line of
+   every `if`, `try`, `except`, `with`, `match`, `case` and loop it sits under, and
+   which branch of each it is in, in order: the test that chooses between two declarations
+   is part of what was read, and so is the side of it the declaration is on. The
+   fingerprint also carries the file
+   and qualified name of what was found whenever the citation does not spell them: an
+   inherited method names the class that declares it, and a method cited by its bare name
+   names its class, so the same code under another class is a change. From then on the check
+   also fails when sealed code changed, when a verified use-case was never sealed, when a
+   citation was added or taken out after sealing, and when a sealed use-case left the
+   registry. Sealing again is how someone says they re-read it; the diff of the lock file
+   shows which ones.
+3. **The published map**, only with `--html`: what the map was built from must be what the
+   registry says now (the names and their order and, of each use-case, the status, actor,
+   goal, rules, seam and every hop, entry point and frame as written, in order, whether
+   it resolves or not). The map keeps a digest of that (`ucs[].sum`, 7.4); one built
+   before it did has to be built again. It does not say whether the *graph* in it is
+   current (files, imports, calls, routes, the proof of a frame, the `broken` list of a
+   use-case); only a rebuild does.
+
+A registry, config or lock file inside a git repository must be tracked by it (staged is
+enough), else exit code 1: a commit would come without it, and CI would answer something
+else than the machine it was written on. For the same reason none of them, nor the map of
+`--html`, may be a symbolic link or sit behind one inside the repository (exit code 1,
+`<flag>: <path> is a symbolic link, or behind one: ...`): a commit carries the link and not
+the file, and a checkout that does not make links reads something else.
+
+**Exclusion files.** The extractor reads `.understandignore` at the root and in its data
+folder (`.understand-anything/` when the repository has it, else `.ua/`). The check applies
+the ones a clean checkout of the commit would have, and no other: a file git does not
+track, and one that is a symbolic link or sits behind one (in git or not), is not applied,
+and stderr says so (`check: <file> is not tracked by git, so it is not applied`). Which data
+folder counts is decided by what git tracks as well. The extractor itself is not changed:
+**a local build still applies whatever exclusion file is on the disk**. So a map built on a
+machine that has a local `.understandignore` may leave out files, and drop citations, that
+the check and a build in CI keep. Commit the file, or pass the same patterns to both with
+`--exclude`, to make the two agree.
+
+It never writes to the registry and never changes a status. It also cannot tell whether a
+role, a rule or an order of hops is still true: a green check means the code that was cited
+is there (and, with a lock, unchanged), not that the explanation is right.
+
+stdout: `check: N use-cases, N citations, all current`, followed when it applies by
+`, N use-cases marked outdated and not checked` and by `; N of them were only found as
+text, in a language this check does not parse`. stderr on failure: one
+`UC <name> [<status>]: N stale` per use-case with indented `  <kind> [<reason>]: <raw>`
+lines. Exit code 3.
+
+Two ways to run it ship with the repository: `.pre-commit-hooks.yaml` (hook id
+`matryoshker-check`) and `action.yml` (`uses: devanomaly/matryoshker@<commit SHA>`, inputs
+`repo`, `ucs`, `config`, `exclude`, `lock`, `require-lock`, `html`: every flag but `--seal`).
+Both leave the defaults to `check.py`, so
+they answer the same: the hook inside a commit, with the local files of a work tree around
+it, and the action on a clean checkout. In CI, a pull request can change the lock or the registry along with
+the code: that is visible in its diff, and only a review can judge it.
+
 ---
 
 ## 11. Exit codes and stderr rules
@@ -1427,6 +1535,10 @@ stderr line kinds, each on its own line, no other prefixes:
 - `parser <name> (<file>): dropped [<reason>]: <what>`;
 - `total: ...` summaries and the `entry points: ...` breakdown;
 - `build.py: step k/4 <name>` and `build.py: ... failed (exit N)`;
+- from `check.py` (10.7): `UC <name> [<status>]: N stale` with indented
+  `  <kind> [<reason>]: <raw>` lines, `check: <file> is not tracked by git, so it is not
+  applied`, `check: <file> is a symbolic link, or behind one, so it is not applied`, and the
+  closing `check: ...` lines;
 - the Python-version warning from `_common.warn_python_version`.
 
 Diagnostics are written through `_common.warn`, which degrades non-encodable characters

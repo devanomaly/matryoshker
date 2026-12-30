@@ -290,6 +290,64 @@ def test_what_python_says_about_a_class_is_not_a_call_of_it(project, line, found
                                        for symbol, extra in found.items()}
 
 
+def test_the_config_lists_folders_on_the_import_path(tmp_path):
+    """`python_roots` reaches the index of every step: the two builders and the gate."""
+    import json
+    import subprocess
+    from pipeline import check, config
+    files = {'shared/kit/__init__.py': '', 'shared/kit/base.py': 'class Base:\n    def run(self): pass\n',
+             'app/desk.py': 'from kit.base import Base\nclass Desk(Base):\n    pass\n'
+                            'def start():\n    return Desk().run()\n'}
+    repo = tmp_path / 'repo'
+    write(repo, dict(files, **{'docs/matryoshker/usecases.json': json.dumps([{
+        'name': 'UC-01 Run', 'actor': 'Member', 'status': 'human-verified', 'entry_points': [],
+        'hops': ['app/desk.py:Desk.run'], 'rules': []}])}))
+    (tmp_path / 'es.json').write_text(json.dumps({'results': [
+        {'path': path, 'functions': [], 'classes': [], 'exports': []} for path in files]}))
+    (tmp_path / 'im.json').write_text(json.dumps({'importMap': {}}))
+    pipeline = os.path.dirname(check.__file__)
+
+    def build(roots):
+        made = {'repo': 'sample'} if roots is None else {'repo': 'sample', 'python_roots': roots}
+        (repo / 'docs/matryoshker/config.json').write_text(json.dumps(made))
+        said = ''
+        for step in ('prep_data', 'prep_extra'):
+            ran = subprocess.run(
+                [sys.executable, os.path.join(pipeline, step + '.py'), '--es', 'es.json',
+                 '--imports', 'im.json', '--config', 'repo/docs/matryoshker/config.json',
+                 '--repo', 'repo', '--out', step + '.json'],
+                cwd=tmp_path, capture_output=True, text=True, encoding='utf-8')
+            assert ran.returncode == 0, ran.stderr
+            said += ran.stderr
+        data = json.loads((tmp_path / 'prep_data.json').read_text(encoding='utf-8'))
+        extra = json.loads((tmp_path / 'prep_extra.json').read_text(encoding='utf-8'))
+        try:
+            check.main(['--repo', str(repo)])
+            fresh = True
+        except SystemExit as stop:
+            fresh = not stop.code
+        return data['imports'], extra['calls'].get('2', {}).get('x', []), said, fresh
+
+    imports, calls, said, fresh = build(['shared'])
+    assert imports == [[2, 1]] and ['start', 1, 'Base.run', 5, {'on': [[2, 'Desk']]}] in calls and fresh
+    assert 'python_roots' not in said
+    imports, calls, said, fresh = build(None)
+    assert imports == [] and calls == [] and not fresh
+    assert said.count('imports: 1 imports name a module the repository has in a folder that '
+                      'may not be on the import path of the file, so they have no edge: '
+                      'app/desk.py kit.base (shared/kit/base.py); where Python looks depends on '
+                      'how the program is started: list the folder in "python_roots" of the '
+                      'config (shared)') == 1
+    for outside in ('/etc', '../next', 'src/../../next', 'C:/next', ''):
+        (tmp_path / 'bad.json').write_text(
+            json.dumps({'repo': 'sample', 'python_roots': [outside]}))
+        with pytest.raises(SystemExit, match=r'python_roots\[0\] must be a folder inside'):
+            config.load_config(str(tmp_path / 'bad.json'))
+    (tmp_path / 'bad.json').write_text(json.dumps({'repo': 'sample', 'python_roots': 'vendor'}))
+    with pytest.raises(SystemExit, match='"python_roots" must be an array'):
+        config.load_config(str(tmp_path / 'bad.json'))
+
+
 PROJECT_FILES = [
     ('pyproject.toml', '[project]\nname = "sample"\n', [None], []),
     ('pyproject.toml', '[tool.ruff]\nline-length = 100\n', [], []),
