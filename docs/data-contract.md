@@ -793,7 +793,8 @@ later still means the first one where it was included before. F-strings and cons
 route; `if` and `try` at module level; views that are classes, functions,
 `X.as_view({"get": "list"})` or wrapped by a decorator call; converters registered with
 `register_converter`. Routers under any variable name, imported from another file,
-registered in a loop, nested (`Nested*Router`) or merged through `registry.extend`.
+registered in a loop, nested (`Nested*Router`) or merged through `registry.extend`: the
+registrations of the other router, with the routes the router that received them builds.
 `path`, `include`, `action` and `api_view` are recognized by where they come from, so an
 alias counts and a homonym does not. HTTP methods may be in a constant.
 
@@ -819,6 +820,9 @@ the extraction answers takes its addresses like any other, and one that also ans
 a format suffix is never left out for its address alone. When a change to a list puts a
 pattern at a place the source does not give (`insert` at a computed index), stderr says
 where, and the pattern is emitted with an empty `rx`: it hides nothing and nothing hides it.
+So is a pattern under a prefix the source does not show: one given to `i18n_patterns` or
+to a decorator, a route of a nested router, a viewset registered at a prefix or looked up
+by a pattern that is not literal.
 
 **What it emits**, all of `kind` `http`:
 
