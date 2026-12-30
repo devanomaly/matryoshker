@@ -404,6 +404,20 @@ urlpatterns = [path("api/", include(router.urls)), path("api/", views.plain),
        ('GET', '/quiet/'), ('GET', '/quiet/books.api'), ('GET', '/both/mixed/'),
        ('GET', '/both/mixed.json'), ('GET', '/both/'), ('GET', '/bare/books'),
        ('GET', '/bare/books/'), ('GET', '/bare/books/7.json')]),
+    'a registry copied into a router of another kind': ({'urls.py': ROUTER + PATHS + '''
+full = DefaultRouter()
+full.register("books", views.Books, basename="b")
+bare = SimpleRouter(trailing_slash=False)
+bare.registry.extend(full.registry)
+plain = SimpleRouter(trailing_slash=False)
+plain.register("lists", views.Lists, basename="l")
+rich = DefaultRouter()
+rich.registry.extend(plain.registry)
+urlpatterns = [path("bare/", include(bare.urls)), path("rich/", include(rich.urls))]
+'''}, [('GET', '/bare/books'), ('GET', '/bare/books/'), ('GET', '/bare/books.json'),
+       ('GET', '/bare/'), ('GET', '/bare/books/7'), ('GET', '/bare/books/7/'),
+       ('GET', '/rich/lists/'), ('GET', '/rich/lists'), ('GET', '/rich/lists.json'),
+       ('GET', '/rich/')]),
     'extra actions in the order of their names': ({'urls.py': ROUTER + PATHS + '''
 router = SimpleRouter()
 slashless = SimpleRouter(trailing_slash=False)
