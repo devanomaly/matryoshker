@@ -491,6 +491,29 @@ class C(B):
     assert [e for e in index.calls('app.py') if e[2] == 'A.go'] == []
 
 
+@pytest.mark.parametrize('own, after, runs', [
+    ('def run(self): return "child"', 'del Child.run', 'Base'),
+    ('def run(self): return "child"', 'Child.run = None', None),
+    ('pass', 'Child.run = None', None)])
+def test_a_class_has_the_methods_its_module_leaves_it(tmp_path, monkeypatch, own, after, runs):
+    """A statement after a class may delete one of its methods or give the name another
+    value. The edges, `runs` and what a citation of the method names all go by what is
+    left: the method Python ran, or none."""
+    index = indexed(tmp_path, {
+        'shapes.py': 'class Base:\n    def run(self): return "base"\n'
+                     f'class Child(Base):\n    {own}\n{after}\n',
+        'app.py': 'from shapes import Child\ndef go():\n    made = Child()\n'
+                  '    return made.run and made.run()\n'})
+    found = [('shapes.py', f'{runs}.run')] if runs else []
+    assert executed(tmp_path, 'go', monkeypatch) == {
+        (path, 'run', first_line(index, path, runs, 'run')) for path, _ in found}
+    assert [(path, symbol) for _, path, symbol, _, _ in said_to_run(index, 'app.py')
+            if '.' in symbol] == found
+    assert index.runs('shapes.py', 'Child', 'run') == found
+    cited = pyindex.declaration(index, 'shapes.py', 'Child.run')
+    assert ([cited[:2]] if cited else []) == found
+
+
 UNDECIDED = {
     'a branch each': ('''
 def go(one=True):
@@ -516,6 +539,17 @@ def go():
         chosen()
         chosen = real
 ''', 'chosen', ['tools.py:run', 'tools.py:real']),
+    'a `finally` a `return` reaches before the name changes': ('''
+from tools import run, other
+def go(flag=True):
+    cb = run
+    try:
+        if flag:
+            return
+        cb = other
+    finally:
+        cb()
+''', 'cb', ['tools.py:run', 'tools.py:other']),
     'the second operand of `and`': ('''
 from tools import run, other
 def go(flag=False):
@@ -874,6 +908,13 @@ LAYOUTS = {
                'tests/run.py': 'import kit.core\n'},
         importer='tests/run.py', name='kit.core', installed=['src'],
         leads='src/kit/core.py'),
+    'a package under a folder with no __init__ goes ahead of a bare folder listed first': dict(
+        files={'first/company_ns/feature/tool.py': '',
+               'second/company_ns/feature/__init__.py': '',
+               'second/company_ns/feature/tool.py': '',
+               'app.py': 'import company_ns.feature.tool\n'},
+        importer='app.py', name='company_ns.feature.tool', roots=['first', 'second'],
+        ahead=['first', 'second'], leads='second/company_ns/feature/tool.py'),
     'a package of the project that has the name of a library module': dict(
         files={'calendar/__init__.py': '', 'calendar/models.py': '',
                'tests/test_dates.py': 'import calendar.models\n'},

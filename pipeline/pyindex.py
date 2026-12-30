@@ -92,11 +92,12 @@ class Entity:
 
 
 class ClassInfo:
-    """A class as its body leaves it.
+    """A class as its module leaves it.
 
-    `methods` holds the methods the class has once its body has run. A name the body deletes
-    is in neither `methods` nor `attrs`, so the class it inherits from answers for it; a
-    method the body replaces with another value is in `attrs` alone.
+    `methods` holds the methods the class has once the module has run: what its body left,
+    unless a later statement wrote to the attribute or deleted it (`A.run = other`,
+    `del A.run`). A name that was deleted is in neither `methods` nor `attrs`, so the class
+    it inherits from answers for it; a method replaced with another value is in `attrs` alone.
     """
 
     def __init__(self, name, node, flow):
@@ -110,8 +111,14 @@ class ClassInfo:
                 for target, value in assignments(stmt):
                     if isinstance(target, ast.Name):
                         self.attrs.setdefault(target.id, []).append(value)
-        end = flow.ends.get(id(node))           # None for a class the flow never reached
-        for method in list(self.methods) if end is not None else ():
+        body = flow.ends.get(id(node))          # None for a class the flow never reached
+        end = dict(body or {}, **{key[len(name) + 1:]: held for key, held in flow.final.items()
+                                  if key.startswith(name + '.')})
+        for attr, held in end.items() if body is not None else ():
+            written = [b.value for b in held - body.get(attr, NOWHERE) if b.kind == 'value']
+            if written:
+                self.attrs.setdefault(attr, []).extend(written)
+        for method in list(self.methods) if body is not None else ():
             declared = [d for d in behind(flow, method, end.get(method, ()))[0]
                         if isinstance(d, FUNCTIONS)]
             if declared:
@@ -119,7 +126,7 @@ class ClassInfo:
             else:
                 del self.methods[method]
                 self.attrs.setdefault(method, [])
-        for attr in list(self.attrs) if end is not None else ():
+        for attr in list(self.attrs) if body is not None else ():
             held = end.get(attr, ())
             if held and all(isinstance(b.node, ast.Delete) for b in held):
                 del self.attrs[attr]
@@ -544,19 +551,19 @@ class PyIndex:
     def _along(self, path, dotted, whole=False):
         """The module of a dotted name along a list of folders, the way Python walks them.
 
-        The first folder that has the first name as a file or a package with `__init__`
-        answers for the rest of the name. Folders that have it as a bare directory come
-        after those, each adding its part; with `whole` they do not count.
+        Name by name: the first folder that has the name as a file or a package with
+        `__init__` answers for the rest of the dotted name. When none has, the folders that
+        have it as a bare directory are, together and in their order, where the next name
+        is looked for; with `whole` those of the first name do not count.
         """
-        top, parts = dotted.split('.')[0], []
-        for root in path:
-            head = self._module_at(root, top)
-            if head and not head.endswith('/'):
-                return self._module_at(root, dotted)
-            if head and not whole:
-                parts.append(self._module_at(root, dotted))
-        return next((h for h in parts if h and not h.endswith('/')), None) or \
-            next((h for h in parts if h), None)
+        names = dotted.split('.')
+        for at, name in enumerate(names):
+            heads = [(folder, self._module_at(folder, name)) for folder in path]
+            for folder, head in heads:
+                if head and not head.endswith('/'):
+                    return self._module_at(folder, '.'.join(names[at:]))
+            path = [head[:-1] for _, head in heads if head and not whole]
+        return path[0] + '/' if path else None
 
     def _is_script(self, path):
         """Whether a file says it is run by itself: `if __name__ == '__main__':`."""
@@ -1138,7 +1145,9 @@ class PyIndex:
         what was reached through it (`delay` on a task class that inherits it from
         outside, or the inherited method when the edge goes to the class that was used).
         `self` says the call is made on the caller's own object, and `on` lists the classes
-        of the object for which the call leads there, each as (file, class).
+        of the object for which the call leads there, each as (file, class). A class that
+        is called has an edge of its own and one to each constructor it inherits; a class
+        whose inherited method was called is named (`k`, `via`) unless it is called too.
         """
         module = self.modules.get(path)
         if module is None:
@@ -1358,10 +1367,17 @@ class CallCollector:
                       [entity.owner or (entity.path, entity.name)])
         else:
             self._add(caller, entity.path, entity.symbol, line, kind, via)
+        if entity.kind == 'class' and not via and not kind:
+            # Sub() where the constructor is inherited: it runs on a Sub, as any method does
+            made = (entity.path, entity.name)
+            for name in ('__new__', '__init__'):
+                owner = self.index.find_method(*made, name)
+                if owner not in (None, made):
+                    self._add(caller, owner[0], f'{owner[1]}.{name}', line, kind, '', [made])
         if entity.owner is not None and entity.owner != own:
-            # Book().save() where save is inherited: the call reaches Base.save, and the
-            # class that was used is Book. Both ends must be able to say so.
-            self._add(caller, entity.owner[0], entity.owner[1], line, kind, entity.method)
+            # Book.make() where make is inherited: the call reaches Base.make, and the class
+            # that was used is Book. It is named there and not called: nothing makes a Book.
+            self._add(caller, entity.owner[0], entity.owner[1], line, 'ref', entity.method)
 
     def _add(self, caller, path, symbol, line, kind, via, on=(), mine=''):
         """One edge per (caller, target): the first line, and all it was reached for."""

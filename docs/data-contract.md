@@ -1185,8 +1185,9 @@ files are two classes. On an edge with `self` they are classes of the caller's o
 listed when other classes make the call lead somewhere else, or out of the map. On any other edge they are the
 classes of the object the method was called on, listed when one of them is not the class
 that declares it. `k` and `via` together say that what ran was the attribute and not the
-symbol: `target.__name__.upper()` names `target` and runs `str.upper`, and `tool.run()`
-on a `tool: Tool` whose subclasses have a `run` of their own names `Tool` (8.2).
+symbol: `target.__name__.upper()` names `target` and runs `str.upper`, `tool.run()`
+on a `tool: Tool` whose subclasses have a `run` of their own names `Tool`, and `Sub.make()`
+with `make` declared in `Base` names `Sub` and runs `Base.make` (8.2).
 
 Who resolves the edges depends on the file. **A Python file, when `--repo` is given**, is
 read by `pyindex.py` (8.2). **Every other file** goes through the name matching that
@@ -1247,7 +1248,10 @@ target. It also adds declarations the extractor does not see (a class under `if`
 - A name is followed through local variables, imports at any depth, aliases, `__init__`
   re-exports, `import *`, `self`, `cls`, `super()`, annotations and constructor calls. An
   inherited method leads to the class that declares it, in Python's own resolution order;
-  an attribute that hides it (`go = None`) ends the search.
+  an attribute that hides it (`go = None`) ends the search. A class has what its module
+  leaves it: a method a later statement deletes or gives another value (`del A.go`,
+  `A.go = None`) is not one of the class any more, for an edge, for `runs` (6.4) and for
+  a citation (5.4) alike.
 - What a name means is what was last bound to it where it is read, not anywhere in the file:
   order, branches, loops, parameters and the scopes of functions, classes, lambdas and
   comprehensions count. `tests/test_truth_python.py` runs each case and compares.
@@ -1256,7 +1260,9 @@ target. It also adds declarations the extractor does not see (a class under `if`
   inside a comprehension past its first iterable, in an `assert` (left out by `python -O`)
   or in the guard of a `case` is one possible value of the name next to the one it had. A
   `while` loop ends on its test, and a guard that fails hands what it bound to the next
-  `case`. Where the test of an `if`, a `while` or a conditional expression held, every
+  `case`. A `finally` runs on every way out of its `try`, an exception or a `return` from
+  anywhere in it as much as its end: a name the statement binds may hold there what it
+  held before and anything it was given inside. Where the test of an `if`, a `while` or a conditional expression held, every
   operand of its `and` ran; where it failed, every operand of its `or` did. A name given
   `a if test else b` or `a or b` may be either.
 - **The object wins over the annotation.** `obj: Base = Child()` is a `Child`, for a local
@@ -1286,7 +1292,14 @@ target. It also adds declarations the extractor does not see (a class under `if`
   makes no edge, and is reported with the names that have several meanings.
 - A method called on another object says the class of that object when it is not the one
   that declares the method (`Sub().list()` with `list` declared in `Base`:
-  `on: [[2, "Sub"]]`, `Sub` being declared in `files[2]`).
+  `on: [[2, "Sub"]]`, `Sub` being declared in `files[2]`). The class it was called on gets
+  a mention (`k: "ref"`, `via: ["list"]`): it is named there, and calling one of its
+  methods makes no object. The edge is a call only when the same caller calls the class too.
+- **An edge to a class without `k` says that the class is called**, which runs its
+  constructor. The one the class declares is read off that edge (13.4). One it inherits
+  from a class of the map (`__new__`, `__init__`) is found as any inherited method is and
+  has an edge of its own: `Sub()` with `__init__` declared in `Base` has an edge to `Sub`
+  and one to `Base.__init__` with `on: [[2, "Sub"]]`.
 - A caller is `Class.method`, a function, the class (for code in its body) or `<module>`.
   A nested function or a lambda belongs to the one that contains it, **and declaring it
   does not run it**. Its decorators and defaults run where it is declared. Its body counts
@@ -1335,7 +1348,9 @@ package with `__init__.py` answers for the whole name:
    there is one, else the folder of the project file. A `pyproject.toml` counts when it
    has `[project]`, `[build-system]` or a table of one of those tools;
 4. bare folders (no `__init__.py`) of that name in the folders of steps 1 and 2, after
-   every regular package.
+   every regular package. They answer together: the next name of the import is looked for
+   in each of them, in the same order and by the same rule, so a file or a package with
+   `__init__.py` in a later one goes ahead of a bare folder in an earlier one.
 
 **Which folder the program is started in is not in the source**, so each candidate of
 step 1 is tried by itself, and the answers must be the same file. `service.py` at the root
@@ -1944,7 +1959,8 @@ the file, collects the cross-file edges it reaches, and repeats from the symbols
 arrive at, three levels deep. Breadth first: each symbol is opened once, at its shortest
 distance. A box is a file with the symbols the box above reached in it as its second line, so
 a file two others call through different symbols is there twice. A class that is called runs
-its constructor, not all its methods. A mention (`k: "ref"`) is not a call: it is a leaf on a
+the constructor it declares, not all its methods; a constructor it inherits has an edge of
+its own (8.2), and a class that is only named (`k: "ref"`) runs nothing. A mention (`k: "ref"`) is not a call: it is a leaf on a
 dashed line, after the calls, and nothing is followed through it. At most 8 children per node, the rest as `+N`. It opens at a size that can be read, with the root on screen, even when
 the far branches then need a pan; a tree that fits is fitted.
 

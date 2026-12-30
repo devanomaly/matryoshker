@@ -430,13 +430,18 @@ class Flow:
 
     def _try(self, stmt, block, env):
         seen = {name: set(found) for name, found in block.bound.items()}
+
+        def left():
+            """The names when the statement is left from anywhere inside it, by an exception
+            or a `return`: all it bound up to here may be there."""
+            held = dict(env)
+            for name, found in block.bound.items():
+                new = found - seen.get(name, set())
+                if new:
+                    held[name] = held.get(name, NOWHERE) | frozenset(new)
+            return held
         ends = [self._body(stmt.body, block, dict(env))]
-        # an exception may come from anywhere in the body: all it bound may be there
-        raised = dict(env)
-        for name, found in block.bound.items():
-            new = found - seen.get(name, set())
-            if new:
-                raised[name] = raised.get(name, NOWHERE) | frozenset(new)
+        raised = left()
         if ends[0] is not None and stmt.orelse:
             ends = [self._body(stmt.orelse, block, ends[0])]
         for handler in stmt.handlers:
@@ -448,8 +453,9 @@ class Flow:
         end = merge(ends)
         if not stmt.finalbody:
             return end
-        after = self._body(stmt.finalbody, block, dict(raised) if end is None else end)
-        return None if end is None else after
+        # `finally` runs on every way out, and what follows it only after the way that ends
+        self._body(stmt.finalbody, block, left())
+        return None if end is None else self._body(stmt.finalbody, block, end)
 
 
 def rebound_names(tree):

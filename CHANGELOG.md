@@ -65,6 +65,10 @@ All notable changes to this project are documented in this file.
   nested function its host does not call leaves mentions, except one given to Django's
   `transaction.on_commit`; an import that depends on where
   the program starts, or on pytest's `pythonpath` outside the tests, has no edge and is reported.
+- **Calling a class leads to the constructor that runs.** A constructor inherited from a
+  class of the map has an edge of its own (`Base.__init__`, for the class that was called),
+  and a class one of whose inherited methods was called is a mention there
+  (`k: "ref"`, `via`), so its call tree no longer opens a constructor nothing ran.
 - **A citation means the path it says.** `old/views.py:run` used to fall back to any other
   `views.py` when the file was gone; now it is dropped, and the reason names the other file.
   When the cited file is missing, a file mentioned in the role no longer takes its place. A
