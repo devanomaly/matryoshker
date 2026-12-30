@@ -166,6 +166,16 @@ def test_the_answer_does_not_depend_on_the_order_of_the_files(project, tmp_path)
     assert ('start', 'lend') in {(edge[0], edge[2]) for edges in said for edge in edges}
 
 
+def test_an_inherited_method_verifies_a_hop(project):
+    """The build and the freshness gate must say the same of `RareBook.reserve`."""
+    index = project({**BOOKS, 'rare.py':
+                     'from shop.books import Book\nclass RareBook(Book):\n    pass\n'})
+    record = {'p': 'rare.py', 'c': [['RareBook', 2, 3, []]], 'f': []}
+    assert prep_data.unverified_symbol('RareBook.reserve', record)
+    assert prep_data.unverified_symbol('RareBook.reserve', record, index) is None
+    assert prep_data.unverified_symbol('RareBook.burn', record, index)
+
+
 SHAPES = '''
     class Tool:
         def run(self): pass
