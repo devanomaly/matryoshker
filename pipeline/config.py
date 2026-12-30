@@ -8,6 +8,8 @@ caller passed (usually '--config').
 
 Reference: docs/data-contract.md, section 3.
 """
+import posixpath
+
 try:
     from _common import read_json, warn
     from entry_points import get_parser
@@ -30,6 +32,7 @@ DEFAULTS = {
     'test_path_marker': '/tests',
     'test_category': 'tests',
     'hop_path_prefixes': (),
+    'python_roots': (),
 }
 
 # Keys accepted but not part of the v2 contract.
@@ -102,6 +105,7 @@ def load_config(path, label='--config'):
     config['categories'] = _load_categories(config['categories'], label)
     config['rules'] = _load_rules(config['rules'], label)
     config['hop_path_prefixes'] = _load_prefixes(config['hop_path_prefixes'], label)
+    config['python_roots'] = _load_roots(config['python_roots'], label)
     config['entry_points'] = _load_entry_points(config, label)
     _warn_undeclared_categories(config)
     return config
@@ -159,6 +163,19 @@ def _load_prefixes(raw, label):
     for n, prefix in enumerate(raw):
         if not isinstance(prefix, str) or not prefix:
             raise SystemExit(f'{label}: hop_path_prefixes[{n}] must be a non-empty string')
+    return list(raw)
+
+
+def _load_roots(raw, label):
+    """Validate python_roots: folders relative to the repository root, in config order."""
+    if not isinstance(raw, list):
+        raise SystemExit(f'{label}: "python_roots" must be an array of folder paths')
+    for n, root in enumerate(raw):
+        path = posixpath.normpath(root.replace('\\', '/')) \
+            if isinstance(root, str) and root else '..'
+        if path == '..' or path.startswith(('/', '../')) or ':' in path:
+            raise SystemExit(f'{label}: python_roots[{n}] must be a folder inside the '
+                             f'repository, relative to its root ("." for the root itself)')
     return list(raw)
 
 
