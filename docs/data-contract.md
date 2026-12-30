@@ -1243,7 +1243,10 @@ target. It also adds declarations the extractor does not see (a class under `if`
 - A name is followed through local variables, imports at any depth, aliases, `__init__`
   re-exports, `import *`, `self`, `cls`, `super()`, annotations and constructor calls. An
   inherited method leads to the class that declares it, in Python's own resolution order;
-  an attribute that hides it (`go = None`) ends the search.
+  an attribute that hides it (`go = None`) ends the search. A class has what its module
+  leaves it: a method a later statement deletes or gives another value (`del A.go`,
+  `A.go = None`) is not one of the class any more, for an edge, for `runs` (6.4) and for
+  a citation (5.4) alike.
 - What a name means is what was last bound to it where it is read, not anywhere in the file:
   order, branches, loops, parameters and the scopes of functions, classes, lambdas and
   comprehensions count. `tests/test_truth_python.py` runs each case and compares.

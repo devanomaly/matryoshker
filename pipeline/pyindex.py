@@ -92,11 +92,12 @@ class Entity:
 
 
 class ClassInfo:
-    """A class as its body leaves it.
+    """A class as its module leaves it.
 
-    `methods` holds the methods the class has once its body has run. A name the body deletes
-    is in neither `methods` nor `attrs`, so the class it inherits from answers for it; a
-    method the body replaces with another value is in `attrs` alone.
+    `methods` holds the methods the class has once the module has run: what its body left,
+    unless a later statement wrote to the attribute or deleted it (`A.run = other`,
+    `del A.run`). A name that was deleted is in neither `methods` nor `attrs`, so the class
+    it inherits from answers for it; a method replaced with another value is in `attrs` alone.
     """
 
     def __init__(self, name, node, flow):
@@ -110,8 +111,14 @@ class ClassInfo:
                 for target, value in assignments(stmt):
                     if isinstance(target, ast.Name):
                         self.attrs.setdefault(target.id, []).append(value)
-        end = flow.ends.get(id(node))           # None for a class the flow never reached
-        for method in list(self.methods) if end is not None else ():
+        body = flow.ends.get(id(node))          # None for a class the flow never reached
+        end = dict(body or {}, **{key[len(name) + 1:]: held for key, held in flow.final.items()
+                                  if key.startswith(name + '.')})
+        for attr, held in end.items() if body is not None else ():
+            written = [b.value for b in held - body.get(attr, NOWHERE) if b.kind == 'value']
+            if written:
+                self.attrs.setdefault(attr, []).extend(written)
+        for method in list(self.methods) if body is not None else ():
             declared = [d for d in behind(flow, method, end.get(method, ()))[0]
                         if isinstance(d, FUNCTIONS)]
             if declared:
@@ -119,7 +126,7 @@ class ClassInfo:
             else:
                 del self.methods[method]
                 self.attrs.setdefault(method, [])
-        for attr in list(self.attrs) if end is not None else ():
+        for attr in list(self.attrs) if body is not None else ():
             held = end.get(attr, ())
             if held and all(isinstance(b.node, ast.Delete) for b in held):
                 del self.attrs[attr]
