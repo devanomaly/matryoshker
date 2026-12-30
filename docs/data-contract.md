@@ -952,8 +952,7 @@ only `calls` carries this bias. Making the skip list and the receiver aliases
 (`self`, `this`, ...) config keys is a candidate for a later contract version.
 
 The viewer derives from `calls`: the Symbols scene edges, the call tree of the Flow
-scene (breadth-first over `x` targets, depth 3, at most 8 children per node, an
-`+N` marker for the rest) and the `callIn` centrality.
+scene (13.4), *Calls* and *Called by* (13.7) and the `callIn` centrality.
 
 `inject.py` merges:
 
@@ -1119,6 +1118,12 @@ imports those are, with the files each may mean and the folders to list in `pyth
 (`imports: N imports name a module the repository has in a folder that may not be on the
 import path of the file, ...`). `tests/test_truth_python.py` starts a fresh Python on each
 layout and compares.
+
+In the viewer, the block between the sentinels `graph core` in `viewer/template.html`
+turns `calls` into both directions of every edge, builds the call trees.
+It is a set of pure functions with no DOM, run by `tests/test_viewer_graph.py`
+under bare `node`. *Calls* of one symbol and *Called by* of another are read off the same
+edge, so they cannot disagree.
 
 ---
 
@@ -1415,6 +1420,8 @@ substituted by the viewer. Keys and texts:
 | `ctx.imports_title` | `{a} → {b}: {n} imports` | `{a} → {b}: {n} imports` |
 | `file.functions` | `functions` | `funções` |
 | `file.calls_other` | `calls into other files` | `chama em outros arquivos` |
+| `file.called_from` | `called from other files` | `chamado de outros arquivos` |
+| `file.more` | `+{n} files` | `+{n} arquivos` |
 | `flow.call_tree_title` | `{label} — call tree (depth {d})` | `{label} — árvore de chamadas (prof. {d})` |
 | `flow.empty` | `Select a use-case or an entry point to see the flow as a tree.` | `Selecione um use-case ou um ponto de entrada para ver o fluxo em árvore.` |
 | `flow.stack.show` | `view stack` | `ver pilha` |
@@ -1452,6 +1459,11 @@ substituted by the viewer. Keys and texts:
 | `detail.calls` | `Calls ({n})` | `Chama ({n})` |
 | `detail.called_by` | `Called by ({n})` | `Chamado por ({n})` |
 | `detail.in` | `in` | `em` |
+| `detail.via` | `via {names}` | `via {names}` |
+| `detail.on` | `when the object is a {names}` | `quando o objeto é um {names}` |
+| `detail.ref` | `mentioned, not called` | `citado, não chamado` |
+| `detail.module_level` | `(module level)` | `(nível do módulo)` |
+| `detail.hidden` | `+{n} in hidden categories — turn them on in the header` | `+{n} em categorias ocultas — ligue-as no topo` |
 | `detail.usecase` | `Use-case` | `Use-case` |
 | `detail.seam` | `crosses a seam` | `cruza seam` |
 | `detail.status_title` | `local draft; make it official in the repo via PR (export local statuses)` | `rascunho local; oficialize no repo via PR (exportar status locais)` |
@@ -1529,10 +1541,41 @@ State `treeRoot = {i, symbol|null} | null`. The Symbols scene detail panel (file
 and, when a symbol is selected, the symbol panel) offers a button
 `detail.call_tree_here` that sets `treeRoot` from the open file (and the selected symbol,
 if any), clears `activeEp`, makes the tree the Flow source and opens the Flow scene. When
-`treeRoot.symbol` is set, the root's children are the targets of `calls[i].x` edges whose
-caller equals the symbol (deeper levels are file-level, as for entry points). The crumb
+`treeRoot.symbol` is set, the tree starts at that symbol. The crumb
 `crumb.call_tree` (label = base name, `:symbol` appended when present) clears `treeRoot`;
 Flow then falls back to the active use-case, if there is one.
+
+**The call tree follows symbols.** Its root is the entry point's `symbol` or the tree root,
+even when that calls nothing or the file has no such name: then it is one box. The whole
+file is the root only when no symbol is named. From a symbol it follows the calls inside
+the file, collects the cross-file edges it reaches, and repeats from the symbols those
+arrive at, three levels deep. Breadth first: each symbol is opened once, at its shortest
+distance. A box is a file with the symbols the box above reached in it as its second line, so
+a file two others call through different symbols is there twice. A class that is called runs
+the constructor it declares, not all its methods; a constructor it inherits has an edge of
+its own (8.2), and a class that is only named (`k: "ref"`) runs nothing. A mention (`k: "ref"`) is not a call: it is a leaf on a
+dashed line, after the calls, and nothing is followed through it. At most 8 children per node, the rest as `+N`.
+
+**Every method in the tree runs on an object of some class.** A class is the pair of its
+file and its name (`on`, section 8) from the root to the last box, so two classes of one
+name in two files are two classes; the name alone is only what a tooltip or a row shows. At
+the root it is the class of the symbol: the class itself for one of its
+methods. A call on the same object (`self`, section 8) keeps that class, however deep, and
+of its edges only the ones that hold for it (`on`) are followed, the edges inside the file
+and the ones that leave it being one set. A `Sub` therefore runs `Sub.go` where the code of
+`Base` says `self.go()`, and not `Base.go` as well. A call on another object starts again
+from the class it was made on (`on` of an edge without `self`), else from the class that
+declares the method; a class that is called runs its constructor as itself. A method is
+opened once for each class it runs on, and the tooltip of its box names that class when it
+is not its own (`detail.on`). *Called by* (13.7) lists the same edges, each with the classes
+it holds for.
+
+Where the class is not really known, the tree draws what the code says without one: a
+`self.go()` leads to the `go` of the class that declares the caller, or nowhere when that
+class has none (a mixin), and a `super()` with several targets keeps them all. That is the
+case of a tree of a whole file, where each method is read on its own class, and of one opened
+at a method, which may belong to a mixin. An entry point says its class, and so does a call
+on an object: there, a `super()` none of whose edges is for that class leaves the map.
 
 The Esc order does not depend on the Flow source and stays: search results → selected
 symbol → Symbols/Flow scene → entry point or tree root → selected file → active use-case →
@@ -1635,6 +1678,14 @@ entirely from the embedded object; the pipeline computes nothing for it.
 - Clicking a row goes to Packages, selects and centers that file. The `stars` header
   toggle (halos in the Packages scene) is a separate feature driven by `ucCount` for
   every file and is not affected by the panel's filter.
+
+### 13.7 Search, and the symbol panel
+
+- *Calls* and *Called by* of a symbol list both internal and cross-file edges, each a link
+  to the other end; an edge whose other end is in a hidden category is counted
+  (`detail.hidden`), and listed as soon as its category is shown. An edge that holds for
+  some classes of the object only names up to four of them (`detail.on`), the rest as `+N`. A class answers for its methods. In the Symbols scene the callers in
+  other files are drawn on the left as the callees are on the right.
 
 ---
 

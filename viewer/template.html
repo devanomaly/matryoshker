@@ -147,6 +147,9 @@
   .pill.sel{stroke:var(--accent); stroke-width:2.2;}
   .pill.dimmed{opacity:.25;}
   .pilltext{font-family:"IBM Plex Mono",monospace; font-size:10px; fill:var(--ink-2); pointer-events:none;}
+  .classpick{fill:transparent; cursor:pointer; rx:7;}
+  .classpick:hover{fill:var(--accent-soft);}
+  .classpick.sel{fill:var(--accent-soft); stroke:var(--accent); stroke-width:1.6;}
   .stub{fill:var(--panel); stroke:var(--line); stroke-dasharray:5 3; rx:8; cursor:pointer;}
   .stubtext{font-family:"IBM Plex Mono",monospace; font-size:10px; fill:var(--accent-ink); pointer-events:none;}
   .calledge{fill:none; stroke:var(--ink-3); stroke-width:1.2; opacity:.35;}
@@ -185,6 +188,7 @@
   #detail ul{margin:4px 0; padding-left:16px;}
   #detail li{margin:2px 0;}
   #detail .sym{font-family:"IBM Plex Mono",monospace; font-size:.72rem;}
+  #detail li.sym{overflow-wrap:anywhere;}
   #detail .muted{color:var(--ink-3);}
   #detail a.filelink,#detail a.symlink{color:var(--accent-ink); cursor:pointer; text-decoration:underline; text-decoration-color:var(--line);}
   .opensym{margin:10px 6px 0 0; padding:5px 12px; border:1px solid var(--accent); border-radius:8px;
@@ -275,7 +279,178 @@ const KINDS = ['http', 'command', 'event', 'cli', 'cron', 'other'];
 
 function esc(s){ return String(s).replace(/[&<>"]/g, ch=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[ch])); }
 const baseName = p => p.split('/').pop();
-const callsOf = i => CALLS[i] || {n:[], x:[]};
+
+// --- graph core: calls and search (data-contract 8.2, 13.7) ---
+// Everything here is a pure function of the embedded data: no DOM, no globals.
+// tests/test_viewer_graph.py extracts the block between the sentinels and runs it under
+// bare `node`.
+
+// Edges name symbols as the pipeline wrote them: `Class.method` when it resolved the
+// declaration, a bare method name when only the extractor saw it. This maps both onto
+// the first form, so one symbol has one name on screen.
+function qualifier(f){
+  const known = new Set(f.f.map(x=>x[0])), bare = new Map();
+  for (const c of f.c){
+    known.add(c[0]);
+    for (const m of c[3]){ known.add(c[0] + '.' + m); if (!bare.has(m)) bare.set(m, c[0] + '.' + m); }
+  }
+  return name => known.has(name) ? name : (bare.get(name) || name);
+}
+// out[i] = {n: [[caller, callee, line, extra]], x: [[caller, file, symbol, line, extra]]}
+// into[i] = [[caller file, caller, symbol, line, extra]] - the same cross edges, reversed
+// A class is the pair [file, name], and `cls` hands out one array for each: two classes
+// are the same one exactly when they are `===`, so two of one name in two files never are.
+function indexCalls(files, calls){
+  const cache = new Map(), pairs = new Map();
+  const q = i => cache.get(i) || cache.set(i, qualifier(files[i])).get(i);
+  const cls = (i, name) => pairs.get(i + ':' + name) || pairs.set(i + ':' + name, [i, name]).get(i + ':' + name);
+  const said = x => x && x.on ? {...x, on: x.on.map(c => cls(c[0], c[1]))} : x || {};
+  const out = files.map(()=>({n:[], x:[]})), into = files.map(()=>[]);
+  for (const key of Object.keys(calls)){
+    const i = +key, own = q(i);
+    for (const e of (calls[key].n || [])) out[i].n.push([own(e[0]), own(e[1]), e[2], said(e[3])]);
+    for (const e of (calls[key].x || [])){
+      const edge = [own(e[0]), e[1], q(e[1])(e[2]), e[3], said(e[4])];
+      out[i].x.push(edge);
+      into[e[1]].push([i, edge[0], edge[2], edge[3], edge[4]]);
+    }
+  }
+  return {out, into, cls, classes: files.map(f => new Set(f.c.map(c=>c[0])))};
+}
+// a class stands for itself and for its methods
+const within = (name, sym) => name === sym || name.startsWith(sym + '.');
+// Both directions of one symbol, read off the same edges: "I call X" and "Y calls me"
+// can never disagree. Each item is {i, s, line, k, via, on}; `own` is the symbol of this
+// file the edge touches, which differs from `sym` when `sym` is a class.
+function relations(index, i, sym){
+  const item = (file, s, own, line, x) => ({i: file, s, own, line, k: x.k || null, via: x.via || [], on: x.on || []});
+  const calls = [], callers = [];
+  for (const e of index.out[i].n){
+    const from = within(e[0], sym), to = within(e[1], sym);
+    if (from && !to) calls.push(item(i, e[1], e[0], e[2], e[3]));
+    if (to && !from) callers.push(item(i, e[0], e[1], e[2], e[3]));
+  }
+  for (const e of index.out[i].x) if (within(e[0], sym)) calls.push(item(e[1], e[2], e[0], e[3], e[4]));
+  for (const e of index.into[i]) if (within(e[2], sym)) callers.push(item(e[0], e[1], e[2], e[3], e[4]));
+  return {calls, callers};
+}
+// The class of the object a symbol runs on when nothing says more: the one that declares
+// it. A function runs on none.
+const classOf = (index, i, sym) => sym.includes('.') ? index.cls(i, sym.split('.')[0]) : index.classes[i].has(sym) ? index.cls(i, sym) : null;
+// A call made on the object the caller itself runs on (`self`) leads to a different method
+// depending on the class of that object, and its edges say for which classes (`on`). The
+// ones for `cls` are what runs. The alternatives of a `super()` are all kept when `cls`
+// is only a guess (`known` false) and none of them is for it: when it is known, that call
+// leaves the map. `edges` are
+// [caller, file, symbol, line, extra], the ones inside the file and the ones that leave it
+// together: one call can have a target on each side.
+function onReceiver(edges, cls, known = true){
+  return edges.filter(e => !(e[4].self && e[4].on) || e[4].on.includes(cls) || (e[4].self === 'super' && !known));
+}
+// What runs in a file from some of its symbols when they run on an object of class `cls`,
+// following the calls inside it, and the edges that leave it, each with the class its
+// target runs on as a sixth item. A symbol the tree was opened at stands for all it holds; a
+// class that was merely called runs its constructor, not every method. A call on the same
+// object keeps the class; one on another object starts from the class it was made on (`on`
+// of an edge without `self`), else from the one that declares the method. A mention (`ref`)
+// is no call: it is kept apart and nothing is followed through it. `starts` null means the
+// whole file: nothing says what the objects are, so each method is read on its own class;
+// `body` adds what a class says outside its methods. `guess` says that nobody named `cls`: a
+// method was picked, and a mixin runs on objects of other classes.
+const CONSTRUCTORS = ['__new__', '__init__', '__post_init__', 'constructor'];
+function reach(index, i, starts, body, isRoot, cls, guess){
+  const all = index.out[i].n.map(e => [e[0], i, e[1], e[2], e[3]]).concat(index.out[i].x);
+  const states = new Map(), queue = [], calls = [], refs = [], sent = new Set();
+  const open = (sym, on, root) => {
+    on = classOf(index, i, sym) === null ? null : on || classOf(index, i, sym);
+    if (!states.has(sym + '@' + on)){ states.set(sym + '@' + on, [sym, on]); queue.push({sym, on, root}); }
+  };
+  const step = (edges, on, inside) => {
+    for (const e of onReceiver(edges, on, inside && !(guess && on === cls))){
+      const there = classOf(index, e[1], e[2]);
+      for (const to of e[4].self ? [on] : e[4].on && e[4].on.length ? e[4].on : [there]){
+        const key = e[0] + '>' + e[1] + ':' + e[2] + '@' + to;
+        if (e[1] === i){ if (inside && e[4].k !== 'ref') open(e[2], to, false); }
+        else if (!sent.has(key)){ sent.add(key); (e[4].k === 'ref' ? refs : calls).push([...e, there === null ? null : to || there]); }
+      }
+    }
+  };
+  if (!starts){
+    for (const name of new Set(all.map(e => e[0]))) step(all.filter(e => e[0] === name), classOf(index, i, name), false);
+    return {seen: null, states: null, calls, refs};
+  }
+  for (const sym of starts) open(sym, cls, isRoot);
+  if (body) step(all.filter(e => e[0] === body), cls, true);
+  while (queue.length){
+    const at = queue.shift();
+    const covers = name => at.root ? within(name, at.sym)
+      : index.classes[i].has(at.sym) ? CONSTRUCTORS.some(c => name === at.sym + '.' + c) : name === at.sym;
+    step(all.filter(e => covers(e[0])), at.on, true);
+  }
+  return {seen: [...new Set([...states.values()].map(s => s[0]))], states: [...states.values()], calls, refs};
+}
+// Call tree from one symbol. A box is a file with the symbols it was reached through from
+// the box above, so a file called from two places is there twice, but each of its symbols
+// is opened once for each class of object it runs on, at the shortest distance from the
+// root. Breadth first, so a deep branch cannot take a symbol away from a shallow one. A file
+// that is only mentioned is a leaf (`ref`): nothing in it runs because of that. `on` pairs
+// each symbol of a box with that class, and `extra` counts the files left out.
+function buildCallTree(index, root, depth, maxKids){
+  const known = (fi, sym, cls) => classOf(index, fi, sym) === null ? null : cls || classOf(index, fi, sym);
+  const top = {fi: root.i, syms: root.starts || [], body: root.body, d: 0, kids: [], extra: 0, ref: false,
+               on: (root.starts || []).map(sym => [sym, known(root.i, sym, root.cls)])};
+  const opened = new Set(), key = (fi, sym, cls) => fi + ':' + sym + '@' + cls, whole = new Set(root.starts ? [] : [root.i]);
+  const isOpen = (fi, sym, cls) => whole.has(fi) || opened.has(key(fi, sym, cls));
+  let level = [top];
+  for (let d = 0; d < depth && level.length; d++){
+    const next = [];
+    for (const node of level){
+      const isTop = node === top, targets = new Map(), mentions = new Map();
+      const add = (into, fi, sym, cls) => {
+        if (!isOpen(fi, sym, cls)) (into.get(fi) || into.set(fi, new Map()).get(fi)).set(sym + '@' + cls, [sym, cls]);
+      };
+      // one walk for each class of object the symbols of the box run on
+      const classes = new Map(isTop && node.body ? [[root.cls, []]] : []);
+      for (const [sym, cls] of node.on) (classes.get(cls) || classes.set(cls, []).get(cls)).push(sym);
+      const found = isTop && !root.starts ? [reach(index, node.fi, null, node.body, true, root.cls)]
+        : [...classes].map(([cls, syms]) => reach(index, node.fi, syms, isTop && cls === root.cls ? node.body : undefined, isTop, cls, isTop && !root.cls));
+      for (const one of found) for (const [sym, cls] of one.states || []) opened.add(key(node.fi, sym, cls));
+      if (isTop) for (const [fi, sym] of root.more || []) add(targets, fi, sym, known(fi, sym, root.cls));
+      for (const one of found) for (const e of one.calls) add(targets, e[1], e[2], e[5]);
+      for (const one of found) for (const e of one.refs) if (e[1] !== node.fi && !targets.has(e[1])) add(mentions, e[1], e[2], e[5]);
+      const all = [...targets].map(t => [...t, false]).concat([...mentions].map(t => [...t, true]));
+      node.extra = Math.max(0, all.length - maxKids);
+      for (const [fi, reached, ref] of all.slice(0, maxKids)){
+        const on = [...reached.values()];
+        const kid = {fi, syms: [...new Set(on.map(o => o[0]))], d: d + 1, kids: [], extra: 0, ref, on};
+        node.kids.push(kid);
+        if (ref) continue;
+        for (const [sym, cls] of on) opened.add(key(fi, sym, cls));
+        next.push(kid);
+      }
+    }
+    level = next;
+  }
+  return top;
+}
+// Where the tree of an entry point starts: its symbol, even when it calls nothing, and the
+// whole file only when it cites no symbol. One whose citation did not hold (`broken`) has
+// no tree: null. An inherited method has no code in the class that was mounted, so it
+// starts at what the parser says it runs (`runs`: its declaration and the hooks it calls,
+// wherever they are) and at the body of that class, which configures it. The other methods
+// of the class belong to other routes.
+function entryStarts(index, ep){
+  if (ep.broken) return null;
+  if (!ep.symbol) return {i: ep.i, starts: null};
+  const cls = index.cls(ep.i, ep.symbol.split('.')[0]);
+  if (!ep.via) return {i: ep.i, cls, starts: [ep.symbol]};
+  const runs = ep.runs || (ep.vi != null ? [[ep.vi, ep.via]] : []);
+  return {i: ep.i, cls, body: cls[1],
+          starts: runs.filter(r => r[0] === ep.i).map(r => r[1]), more: runs.filter(r => r[0] !== ep.i)};
+}
+// --- end graph core ---
+const GRAPH = indexCalls(F, CALLS);
+const callsOf = i => GRAPH.out[i];
 
 // ==================== UI strings ====================
 // Every user-visible string lives here, keyed by meta.lang. A key missing in one
@@ -329,6 +504,8 @@ const UI_STRINGS = {
     'ctx.imports_title': '{a} → {b}: {n} imports',
     'file.functions': 'functions',
     'file.calls_other': 'calls into other files',
+    'file.called_from': 'called from other files',
+    'file.more': '+{n} files',
     'flow.call_tree_title': '{label} — call tree (depth {d})',
     'flow.empty': 'Select a use-case or an entry point to see the flow as a tree.',
     'flow.stack.show': 'view stack',
@@ -366,6 +543,11 @@ const UI_STRINGS = {
     'detail.calls': 'Calls ({n})',
     'detail.called_by': 'Called by ({n})',
     'detail.in': 'in',
+    'detail.via': 'via {names}',
+    'detail.on': 'when the object is a {names}',
+    'detail.ref': 'mentioned, not called',
+    'detail.module_level': '(module level)',
+    'detail.hidden': '+{n} in hidden categories — turn them on in the header',
     'detail.usecase': 'Use-case',
     'detail.seam': 'crosses a seam',
     'detail.status_title': 'local draft; make it official in the repo via PR (export local statuses)',
@@ -423,6 +605,8 @@ const UI_STRINGS = {
     'ctx.imports_title': '{a} → {b}: {n} imports',
     'file.functions': 'funções',
     'file.calls_other': 'chama em outros arquivos',
+    'file.called_from': 'chamado de outros arquivos',
+    'file.more': '+{n} arquivos',
     'flow.call_tree_title': '{label} — árvore de chamadas (prof. {d})',
     'flow.empty': 'Selecione um use-case ou um ponto de entrada para ver o fluxo em árvore.',
     'flow.stack.show': 'ver pilha',
@@ -460,6 +644,11 @@ const UI_STRINGS = {
     'detail.calls': 'Chama ({n})',
     'detail.called_by': 'Chamado por ({n})',
     'detail.in': 'em',
+    'detail.via': 'via {names}',
+    'detail.on': 'quando o objeto é um {names}',
+    'detail.ref': 'citado, não chamado',
+    'detail.module_level': '(nível do módulo)',
+    'detail.hidden': '+{n} em categorias ocultas — ligue-as no topo',
     'detail.usecase': 'Use-case',
     'detail.seam': 'cruza seam',
     'detail.status_title': 'rascunho local; oficialize no repo via PR (exportar status locais)',
@@ -573,6 +762,7 @@ let searchHits = new Set(); // files highlighted by the search
 let pos = [];               // packages scene: {x,y} per file
 let symPos = new Map();     // symbols scene: symbol -> {x,y,w}
 let stubPos = new Map();    // symbols scene: target file -> {x,y,w}
+let callerPos = new Map();  // symbols scene: calling file -> {x,y,w}
 let k = 1, tx = 0, ty = 0;  // view transform (zoom + pan)
 
 // ==================== persistence (localStorage) ====================
@@ -735,7 +925,7 @@ function resolveFlowPick(pick, live){
 // ==================== renders (pac / ctx / file / flow) ====================
 function render(){
   flowPick = resolveFlowPick(flowPick, {uc: activeUC >= 0, ep: activeEp >= 0, tree: !!treeRoot});
-  symPos = new Map(); stubPos = new Map();
+  symPos = new Map(); stubPos = new Map(); callerPos = new Map();
   if (scene === 'pac') renderPac();
   else if (scene === 'ctx') renderCtx();
   else if (scene === 'flow') renderFlow();
@@ -952,17 +1142,19 @@ function renderFile(){
     for (const m of c[3]){
       const w = pillW(m);
       if (x > 12 && x + w > COLW-12){ x = 12; y += 26; boxH += 26; }
-      rows.push({m, x, y, w});
+      rows.push({m, sym: c[0] + '.' + m, x, y, w});
       x += w + 8;
     }
     boxH += c[3].length ? 30 : 8;
+    symPos.set(c[0], {x:6, y:hdrY+4, w:pillW(c[0])});
     s += `<rect class="classbox" x="0" y="${hdrY}" width="${COLW}" height="${boxH+18}"/>` +
-         `<text class="classhdr" x="12" y="${hdrY+18}">${esc(c[0])} <tspan class="ctxcount">:${c[1]}–${c[2]}</tspan></text>`;
+         `<rect class="classpick" data-sym="${esc(c[0])}" x="6" y="${hdrY+4}" width="${c[0].length*7+14}" height="19"/>` +
+         `<text class="classhdr" x="12" y="${hdrY+18}" style="pointer-events:none">${esc(c[0])} <tspan class="ctxcount">:${c[1]}–${c[2]}</tspan></text>`;
     for (const r of rows){
-      const o = offs.file.get(fileFocus + ':' + r.m) || {dx:0,dy:0};
+      const o = offs.file.get(fileFocus + ':' + r.sym) || {dx:0,dy:0};
       const xx = r.x + o.dx, yy = r.y + 8 + o.dy;
-      symPos.set(r.m, {x:xx, y:yy, w:r.w});
-      s += `<rect class="pill" data-sym="${esc(r.m)}" x="${xx}" y="${yy}" width="${r.w}" height="19"/>` +
+      symPos.set(r.sym, {x:xx, y:yy, w:r.w});
+      s += `<rect class="pill" data-sym="${esc(r.sym)}" x="${xx}" y="${yy}" width="${r.w}" height="19"/>` +
            `<text class="pilltext" x="${xx+8}" y="${yy+13}">${esc(r.m)}</text>`;
     }
     y = hdrY + boxH + 18 + 16;
@@ -982,9 +1174,32 @@ function renderFile(){
          `<text class="stubtext" x="${sxx+8}" y="${syy+15}">${esc(label)}</text>`;
     sy += 32;
   }
+  // the other side of the same edges: files whose code calls into this one
+  const callers = callerFiles(fileFocus);
+  if (callers.length){
+    const shown = callers.slice(0, CALLER_STUBS), rest = callers.length - shown.length;
+    const wide = Math.max(...shown.map(i=>pillW(baseName(F[i].p)) + 12));
+    s += `<text class="classhdr" x="${-120 - wide}" y="12">${esc(t('file.called_from'))}</text>`;
+    shown.forEach((i, n)=>{
+      const label = baseName(F[i].p), w = pillW(label) + 12;
+      const o = offs.file.get(fileFocus + ':from:' + i) || {dx:0,dy:0};
+      const x = -120 - w + o.dx, yy = 24 + n * 32 + o.dy;
+      callerPos.set(i, {x, y: yy, w});
+      s += `<rect class="stub" data-stub="${i}" data-side="from" x="${x}" y="${yy}" width="${w}" height="22"/>` +
+           `<text class="stubtext" x="${x+8}" y="${yy+15}">${esc(label)}</text>`;
+    });
+    if (rest) s += `<text class="flowt2" x="${-120 - wide}" y="${24 + shown.length * 32 + 12}">${esc(t('file.more', {n: rest}))}</text>`;
+  }
   s += `<g id="fedges"></g>`;
   world.innerHTML = s;
   paintFileEdges();
+}
+// Files that call into file i, most calls first; muted ones only when they are shown.
+const CALLER_STUBS = 24;
+function callerFiles(i){
+  const count = new Map();
+  for (const e of GRAPH.into[i]) if (visible(e[0])) count.set(e[0], (count.get(e[0]) || 0) + 1);
+  return [...count.keys()].sort((a, b)=> count.get(b) - count.get(a) || a - b);
 }
 // call edges of the symbols scene + highlight of the selected symbol
 function paintFileEdges(){
@@ -992,8 +1207,8 @@ function paintFileEdges(){
   const g = world.querySelector('#fedges');
   if (!g) return;
   let s = '';
-  const rel = e => selSym && (e[0] === selSym);
-  const relIn = e => selSym && (e[1] === selSym);
+  const rel = e => selSym && within(e[0], selSym);
+  const relIn = e => selSym && within(e[1], selSym);
   for (const e of cd.n){
     const a = symPos.get(e[0]), b = symPos.get(e[1]);
     if (!a || !b || e[0] === e[1]) continue;
@@ -1004,54 +1219,62 @@ function paintFileEdges(){
   for (const e of cd.x){
     const a = symPos.get(e[0]), b = stubPos.get(e[1]);
     if (!a || !b) continue;
-    const cls = !selSym ? 'calledge' : (e[0] === selSym ? 'calledge out' : 'calledge faded');
+    const cls = !selSym ? 'calledge' : (rel(e) ? 'calledge out' : 'calledge faded');
     s += `<path class="${cls}" marker-end="url(#${cls.includes('out')?'arra':'arrg'})" d="${edgePath(a,b)}"><title>${esc(e[0])} → ${esc(e[2])} (${esc(baseName(F[e[1]].p))}) :${e[3]}</title></path>`;
   }
+  const drawn = new Set();
+  for (const e of GRAPH.into[fileFocus]){
+    const a = callerPos.get(e[0]), b = symPos.get(e[2]), key = e[0] + '|' + e[2];
+    if (!a || !b || drawn.has(key)) continue;
+    drawn.add(key);
+    const cls = !selSym ? 'calledge' : (within(e[2], selSym) ? 'calledge in' : 'calledge faded');
+    s += `<path class="${cls}" marker-end="url(#arrg)" d="${edgePath(a,b)}"><title>${esc(baseName(F[e[0]].p))} : ${esc(e[1])} → ${esc(e[2])}</title></path>`;
+  }
   g.innerHTML = s;
-  world.querySelectorAll('.pill').forEach(el=>{
-    el.classList.toggle('sel', el.dataset.sym === selSym);
-    el.classList.toggle('dimmed', !!selSym && el.dataset.sym !== selSym &&
-      !cd.n.some(e=>(e[0]===selSym&&e[1]===el.dataset.sym)||(e[1]===selSym&&e[0]===el.dataset.sym)));
+  const near = new Set();
+  if (selSym) for (const e of cd.n){ if (rel(e)) near.add(e[1]); if (relIn(e)) near.add(e[0]); }
+  world.querySelectorAll('.pill,.classpick').forEach(el=>{
+    const sym = el.dataset.sym;
+    el.classList.toggle('sel', sym === selSym);
+    if (el.classList.contains('pill'))
+      el.classList.toggle('dimmed', !!selSym && !within(sym, selSym) && !near.has(sym));
   });
 }
-// cross-file call tree rooted at a file (optionally at one of its symbols)
-const TREE_DEPTH = 3;
-function callTreeSvg(rootI, rootSym){
-  const NODEW=176, NODEH=34, LX=24, LY=88, MAXCH=8;
-  const visited = new Set();
-  function build(fi, d, sym){
-    visited.add(fi);
-    const kids = []; let extra = 0;
-    if (d < TREE_DEPTH){
-      let edges = callsOf(fi).x || [];
-      // only the root can be narrowed to one symbol; deeper levels are file-level
-      if (sym) edges = edges.filter(e=>e[0] === sym);
-      const tg = [...new Set(edges.map(e=>e[1]))].filter(t0=>!visited.has(t0));
-      for (const t0 of tg.slice(0, MAXCH)) kids.push(build(t0, d+1, null));
-      extra = Math.max(0, tg.length - MAXCH);
-    }
-    const w = kids.length ? kids.reduce((a,c)=>a+c.w, 0) + LX*(kids.length-1) : NODEW;
-    return {fi, kids, w, extra};
-  }
-  const root = build(rootI, 0, rootSym || null);
+// cross-file call tree rooted at a file or at some of its symbols; built by buildCallTree()
+const TREE_DEPTH = 3, TREE_KIDS = 8;
+function callTreeSvg(root){
+  const NODEW=176, NODEH=38, LX=24, LY=92, CAP=23, SUBCAP=27;
+  const tree = buildCallTree(GRAPH, root, TREE_DEPTH, TREE_KIDS);
+  (function measure(n){
+    n.kids.forEach(measure);
+    n.w = n.kids.length ? n.kids.reduce((a,c)=>a+c.w, 0) + LX*(n.kids.length-1) : NODEW;
+  })(tree);
   (function place(n, x, y){
     n.x = x + n.w/2 - NODEW/2; n.y = y;
     let cx = x;
     for (const c of n.kids){ place(c, cx, y + LY); cx += c.w + LX; }
-  })(root, 0, 24);
+  })(tree, 0, 24);
   let s = '';
   (function draw(n){
     for (const c of n.kids){
-      s += `<path class="calledge" marker-end="url(#arrg)" d="M${n.x+NODEW/2},${n.y+NODEH} C${n.x+NODEW/2},${n.y+NODEH+34} ${c.x+NODEW/2},${c.y-34} ${c.x+NODEW/2},${c.y}" style="opacity:.7"/>`;
+      s += `<path class="calledge" marker-end="url(#arrg)" d="M${n.x+NODEW/2},${n.y+NODEH} C${n.x+NODEW/2},${n.y+NODEH+34} ${c.x+NODEW/2},${c.y-34} ${c.x+NODEW/2},${c.y}" style="opacity:.7"${c.ref ? ' stroke-dasharray="4 4"' : ''}/>`;
       draw(c);
     }
     const f = F[n.fi];
-    const label = baseName(f.p);
-    s += `<g data-i="${n.fi}" style="cursor:pointer">
+    const syms = n.syms.concat(n.body || []);
+    const more = syms.length > 1 ? ' +' + (syms.length - 1) : '';
+    const sub = syms.length ? clip(syms[0], SUBCAP - more.length) + more : '';
+    // a method that runs here on an object of another class than its own says which
+    const said = syms.map(sym => {
+      const on = n.on.filter(o => o[0] === sym && o[1] && o[1] !== classOf(GRAPH, n.fi, sym)).map(o => o[1][1]);
+      return sym + (on.length ? ' · ' + t('detail.on', {names: on.join(', ')}) : '');
+    });
+    s += `<g data-i="${n.fi}" style="cursor:pointer"><title>${esc(f.p)}${syms.length ? '\n' + esc(said.join('\n')) : ''}${n.ref ? '\n(' + esc(t('detail.ref')) + ')' : ''}</title>
       <rect class="flownode" x="${n.x}" y="${n.y}" width="${NODEW}" height="${NODEH}" rx="8" style="stroke:${CATCOLOR(f.g)}"/>
-      <text class="flowt1" x="${n.x+10}" y="${n.y+21}">${esc(label.length>23 ? label.slice(0,22)+'…' : label)}</text></g>`;
+      <text class="flowt1" x="${n.x+10}" y="${n.y+(sub ? 16 : 23)}">${esc(clip(baseName(f.p), CAP))}</text>` +
+      (sub ? `<text class="flowt2" x="${n.x+10}" y="${n.y+30}">${esc(sub)}</text>` : '') + `</g>`;
     if (n.extra) s += `<text class="flowt2" x="${n.x+NODEW+5}" y="${n.y+21}">+${n.extra}</text>`;
-  })(root);
+  })(tree);
   return s;
 }
 // --- fan-out grouping (data-contract 5.1) ---
@@ -1232,15 +1455,15 @@ function renderFlow(){
     s = `<text class="classhdr" x="0" y="-18">${esc(u.name)}</text>` + (u.frames ? stackToggleSvg(0, -58, true) : '') + s;
   } else if (flowPick === 'ep'){
     // entry point: call tree from the file where execution enters
-    const ep = ENTRY_POINTS[activeEp];
+    const ep = ENTRY_POINTS[activeEp], root = entryStarts(GRAPH, ep);
     const label = ep.label + (ep.symbol ? ' · ' + ep.symbol : '');
     s = `<text class="classhdr" x="0" y="0">${esc(t('flow.call_tree_title', {label, d: TREE_DEPTH}))}</text>` +
-        callTreeSvg(ep.i, null);
+        (root ? callTreeSvg(root) : `<text class="flowt2" x="0" y="24">${esc(t('detail.broken.' + ep.broken))}</text>`);
   } else if (flowPick === 'tree'){
     // call tree launched from the symbols scene
     const label = baseName(F[treeRoot.i].p) + (treeRoot.symbol ? ' · ' + treeRoot.symbol : '');
     s = `<text class="classhdr" x="0" y="0">${esc(t('flow.call_tree_title', {label, d: TREE_DEPTH}))}</text>` +
-        callTreeSvg(treeRoot.i, treeRoot.symbol);
+        callTreeSvg({i: treeRoot.i, starts: treeRoot.symbol ? [treeRoot.symbol] : null});
   } else {
     s = `<text class="classhdr" x="0" y="0">${esc(t('flow.empty'))}</text>`;
   }
@@ -1341,8 +1564,9 @@ function dragTargetFor(el){
   // dragging: always in Context and Symbols; in Packages only with an active UC (per-UC arrangement)
   if (!el) return null;
   if (scene === 'ctx' && el.dataset.ck != null) return {map:'ctx', key: el.dataset.ck};
-  if (scene === 'file' && el.dataset.sym != null) return {map:'file', key: fileFocus + ':' + el.dataset.sym};
-  if (scene === 'file' && el.dataset.stub != null) return {map:'file', key: fileFocus + ':stub:' + el.dataset.stub};
+  if (scene === 'file' && el.classList.contains('pill')) return {map:'file', key: fileFocus + ':' + el.dataset.sym};
+  if (scene === 'file' && el.dataset.stub != null)
+    return {map:'file', key: fileFocus + (el.dataset.side === 'from' ? ':from:' : ':stub:') + el.dataset.stub};
   if (scene === 'pac' && el.dataset.i != null && activeUC >= 0 &&
       UCS[activeUC].hops.some(h=>h.i === +el.dataset.i))
     return {map:'pac', key: activeUC + ':' + el.dataset.i};
@@ -1406,12 +1630,16 @@ svg.addEventListener('dblclick', e=>{
 svg.addEventListener('pointerleave', ()=> tip.style.opacity = 0);
 
 // ==================== detail panel (file / symbol / entry point) ====================
+// Redraws what the panel shows when a toggle changes what is visible; null when the panel
+// shows something no toggle touches.
+let refreshDetail = null;
 function fileLink(i){ return `<a class="filelink" data-go="${i}">${esc(baseName(F[i].p))}</a>`; }
 function selectFile(i){
   selected = i;
   if (scene === 'pac') paintState();
   const f = F[i];
   dtitle.textContent = t('detail.file');
+  refreshDetail = () => selectFile(i);
   // the way back: a file opened from a use-case's Flow (a frame-only file above all,
   // which no reverse index lists) must not strand the reader in the file panel
   let h = (activeUC >= 0 ? `<div class="muted" style="font-size:.72rem">${esc(t('detail.usecase'))}: <a class="filelink" data-setuc="${activeUC}">${esc(UCS[activeUC].name)}</a></div>` : '') +
@@ -1448,29 +1676,41 @@ function fileDetail(){
   const cd = callsOf(fileFocus);
   const f = F[fileFocus];
   dtitle.textContent = t('detail.symbols');
+  refreshDetail = null;
   dbody.innerHTML = `<div class="path">${esc(f.p)}</div>
     <div class="muted">${esc(t('detail.symbols_stats', {c:f.c.length, f:f.f.length, n:cd.n.length, x:cd.x.length}))}</div>
     <button class="opensym" data-tree="file">${esc(t('detail.call_tree_here'))}</button>
     <p class="muted" style="font-size:.72rem">${esc(t('detail.symbols_help'))}</p>`;
 }
+// One row of "Calls" / "Called by". The two lists are the same edges read from each end.
+function relRow(r){
+  const name = r.s === '<module>' ? t('detail.module_level') : r.s;
+  const notes = (r.k === 'ref' ? [t('detail.ref')] : []).concat(
+    r.via.length ? [t('detail.via', {names: r.via.join(', ')})] : [],
+    r.on.length ? [t('detail.on', {names: r.on.slice(0, 4).map(c => c[1]).join(', ') + (r.on.length > 4 ? ' +' + (r.on.length - 4) : '')})] : []);
+  const where = r.i === fileFocus
+    ? `<a class="symlink" data-selsym="${esc(r.s)}">${esc(name)}</a>`
+    : `<a class="symlink" data-opensym="${r.i}" data-sym="${esc(r.s)}">${esc(name)}</a> <span class="muted">${esc(t('detail.in'))}</span> <a class="filelink" data-openfile="${r.i}">${esc(baseName(F[r.i].p))}</a>`;
+  return `<li class="sym">${where} <span class="muted">:${r.line}${notes.length ? ' · ' + esc(notes.join(' · ')) : ''}</span></li>`;
+}
 function symDetail(){
   if (!selSym){ fileDetail(); return; }
-  const cd = callsOf(fileFocus);
-  const outsN = cd.n.filter(e=>e[0]===selSym), outsX = cd.x.filter(e=>e[0]===selSym);
-  const ins = cd.n.filter(e=>e[1]===selSym);
+  const {calls, callers} = relations(GRAPH, fileFocus, selSym);
+  // a caller in a hidden category (tests) is counted, and listed once the toggle shows it
+  const seen = callers.filter(r=>visible(r.i)), hidden = callers.length - seen.length;
   dtitle.textContent = t('detail.symbol');
+  refreshDetail = symDetail;
   dbody.innerHTML = `<div class="path">${esc(F[fileFocus].p)}</div>
     <strong class="sym">${esc(selSym)}</strong>
     <div><button class="opensym" data-tree="sym">${esc(t('detail.call_tree_here'))}</button></div>
-    <h3>${esc(t('detail.calls', {n: outsN.length + outsX.length}))}</h3><ul>` +
-    outsN.map(e=>`<li class="sym"><a class="symlink" data-selsym="${esc(e[1])}">${esc(e[1])}</a> <span class="muted">:${e[2]}</span></li>`).join('') +
-    outsX.map(e=>`<li class="sym">${esc(e[2])} <span class="muted">${esc(t('detail.in'))}</span> <a class="filelink" data-openfile="${e[1]}">${esc(baseName(F[e[1]].p))}</a> <span class="muted">:${e[3]}</span></li>`).join('') +
-    `</ul><h3>${esc(t('detail.called_by', {n: ins.length}))}</h3><ul>` +
-    ins.map(e=>`<li class="sym"><a class="symlink" data-selsym="${esc(e[0])}">${esc(e[0])}</a> <span class="muted">:${e[2]}</span></li>`).join('') + `</ul>`;
+    <h3>${esc(t('detail.calls', {n: calls.length}))}</h3><ul>${calls.map(relRow).join('')}</ul>
+    <h3>${esc(t('detail.called_by', {n: seen.length}))}</h3><ul>${seen.map(relRow).join('')}</ul>` +
+    (hidden ? `<div class="muted" style="font-size:.7rem">${esc(t('detail.hidden', {n: hidden}))}</div>` : '');
 }
 function entryDetail(j){
   const ep = ENTRY_POINTS[j], f = F[ep.i], names = ep.ucs || [];
   dtitle.textContent = t('detail.entry_point');
+  refreshDetail = null;
   dbody.innerHTML = `<strong>${esc(ep.label)}</strong>
     <div class="muted">${esc(t('kind.' + ep.kind))}</div>` +
     (epRoute(ep) ? `<div class="muted">${esc(t('ep.route', {route: epRoute(ep)}))}</div>` : '') +
@@ -1511,6 +1751,8 @@ dbody.addEventListener('click', e=>{
   if (o){ go('file', {i:+o.dataset.open}); return; }
   const of2 = e.target.closest('[data-openfile]');
   if (of2){ go('file', {i:+of2.dataset.openfile}); return; }
+  const os = e.target.closest('[data-opensym]');
+  if (os){ go('file', {i:+os.dataset.opensym, sym: os.dataset.sym}); symDetail(); return; }
   const ss = e.target.closest('[data-selsym]');
   if (ss){ selSym = ss.dataset.selsym; paintFileEdges(); symDetail(); return; }
   const hr = e.target.closest('[data-hop]');
@@ -1557,6 +1799,7 @@ function setUC(j, opts={}){
     if (scene === 'file') go('pac');
     const u = UCS[j];
     dtitle.textContent = t('detail.usecase');
+    refreshDetail = null;
     const order = new Map();
     u.hops.forEach(h=>{ if(pos[h.i] && !order.has(h.i)) order.set(h.i, order.size+1); });
     const st = ucStatus(u);
@@ -1579,6 +1822,7 @@ function setUC(j, opts={}){
       (u.rules.length ? `<h3>${esc(t('detail.rules'))}</h3><div class="sym muted">${esc(u.rules.join(', '))}</div>` : '');
   } else if (selected < 0){
     dtitle.textContent = t('detail.title');
+    refreshDetail = null;
     dbody.innerHTML = `<div class="empty">${esc(t('detail.empty_short'))}</div>`;
   }
   render();
@@ -1588,6 +1832,7 @@ function exportStatus(){
   const eff = {};
   UCS.forEach(u=>{ if (stOverrides[u.name]) eff[u.name] = stOverrides[u.name]; });
   dtitle.textContent = t('export.title');
+  refreshDetail = null;
   dbody.innerHTML = `<p style="font-size:.78rem">${esc(t('export.body', {n: Object.keys(eff).length}))}</p>
     <textarea readonly style="width:100%;height:220px;background:var(--panel-2);color:var(--ink);border:1px solid var(--line);border-radius:8px;font-family:'IBM Plex Mono',monospace;font-size:.68rem;padding:8px">${esc(JSON.stringify(eff, null, 1))}</textarea>`;
   const ta = dbody.querySelector('textarea'); if (ta){ ta.focus(); ta.select(); }
@@ -1731,6 +1976,7 @@ if (mutedCats.length){
 }
 document.getElementById('tgtests').addEventListener('change', e=>{
   showMuted = e.target.checked; render(); fit();
+  if (refreshDetail) refreshDetail();
 });
 document.getElementById('tgstars').addEventListener('change', e=>{
   showStars = e.target.checked;
