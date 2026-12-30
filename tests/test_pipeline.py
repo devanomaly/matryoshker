@@ -303,12 +303,13 @@ def test_canonical_status_unknown_value_warns_and_defaults(capsys):
 
 def test_django_drf_router_register(tmp_path):
     urls = tmp_path / 'urls.py'
-    urls.write_text("router.register('books', BookViewSet)\n", encoding='utf-8')
+    urls.write_text("from rest_framework.routers import SimpleRouter\nrouter = SimpleRouter()\n"
+                    "router.register('books', BookViewSet)\n", encoding='utf-8')
     class_file = {'BookViewSet': 'src/api/views.py'}
 
-    entries = django_drf.parse([str(urls)], class_file, {})
+    entries, _, _ = django_drf.parse([str(urls)], class_file, {})
     assert entries == [{'label': '/books', 'kind': 'http', 'path': 'src/api/views.py',
-                        'symbol': 'BookViewSet'}]
+                        'symbol': 'BookViewSet', 'routes': [[0, '/books', []]]}]
 
 
 def test_django_drf_path_as_view(tmp_path):
@@ -316,9 +317,9 @@ def test_django_drf_path_as_view(tmp_path):
     urls.write_text("path('health/', HealthView.as_view())\n", encoding='utf-8')
     class_file = {'HealthView': 'src/api/health.py'}
 
-    entries = django_drf.parse([str(urls)], class_file, {})
+    entries, _, _ = django_drf.parse([str(urls)], class_file, {})
     assert entries == [{'label': '/health/', 'kind': 'http', 'path': 'src/api/health.py',
-                        'symbol': 'HealthView'}]
+                        'symbol': 'HealthView', 'routes': [[0, '/health/', []]]}]
 
 
 def test_django_drf_route_prefix_prepended(tmp_path):
@@ -326,7 +327,7 @@ def test_django_drf_route_prefix_prepended(tmp_path):
     urls.write_text("router.register('books', BookViewSet)\n", encoding='utf-8')
     class_file = {'BookViewSet': 'src/api/views.py'}
 
-    entries = django_drf.parse([str(urls)], class_file, {'route_prefix': '/v1'})
+    entries, _, _ = django_drf.parse([str(urls)], class_file, {'route_prefix': '/v1'})
     assert entries[0]['label'] == '/v1/books'
 
 
@@ -338,7 +339,7 @@ def test_django_drf_ignore_views_skips_silently(tmp_path):
         encoding='utf-8')
     class_file = {'SpectacularSchemaView': 'src/api/schema.py', 'BookViewSet': 'src/api/views.py'}
 
-    entries = django_drf.parse([str(urls)], class_file, {'ignore_views': ['Spectacular']})
+    entries, _, _ = django_drf.parse([str(urls)], class_file, {'ignore_views': ['Spectacular']})
     assert [e['symbol'] for e in entries] == ['BookViewSet']
 
 
@@ -346,7 +347,7 @@ def test_django_drf_view_not_in_extraction_is_dropped(tmp_path, capsys):
     urls = tmp_path / 'urls.py'
     urls.write_text("router.register('books', BookViewSet)\n", encoding='utf-8')
 
-    entries = django_drf.parse([str(urls)], {}, {})
+    entries, _, _ = django_drf.parse([str(urls)], {}, {})
     assert entries == []
     captured = capsys.readouterr()
     assert 'dropped [view class not found in the extraction]' in captured.err
@@ -371,7 +372,8 @@ class _FakeParserModule:
         self.kind = kind
 
     def parse(self, files, class_file, options):
-        return [{'label': 'made up', 'kind': self.kind, 'path': 'src/x.py', 'symbol': 'X'}]
+        return ([{'label': 'made up', 'kind': self.kind, 'path': 'src/x.py', 'symbol': 'X'}],
+                [[0, '/about/', []]], 1)
 
 
 def _run_fake_parser(monkeypatch, kind):
@@ -381,16 +383,21 @@ def _run_fake_parser(monkeypatch, kind):
 
 
 def test_run_parsers_unknown_kind_warns_and_falls_back_to_other(monkeypatch, capsys):
-    entries = _run_fake_parser(monkeypatch, 'webhook')
+    entries, _, _ = _run_fake_parser(monkeypatch, 'webhook')
     captured = capsys.readouterr()
     assert 'parser fake: unknown kind "webhook", using "other"' in captured.err
     assert entries == [{'label': 'made up', 'kind': 'other', 'i': 7, 'symbol': 'X'}]
 
 
 def test_run_parsers_known_kind_passes_through(monkeypatch, capsys):
-    entries = _run_fake_parser(monkeypatch, 'cron')
+    entries, _, _ = _run_fake_parser(monkeypatch, 'cron')
     assert 'unknown kind' not in capsys.readouterr().err
     assert entries[0]['kind'] == 'cron'
+
+
+def test_a_run_with_no_parser_leaves_nothing_of_the_run_before(monkeypatch):
+    assert _run_fake_parser(monkeypatch, 'cron')[1:] == ([[0, '/about/', []]], 1)
+    assert prep_extra.run_parsers(None, None, {}, {}) == ([], [], 0)
 
 
 # ---------------------------------------------------------------------------
