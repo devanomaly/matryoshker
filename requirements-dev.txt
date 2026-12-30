@@ -1,6 +1,7 @@
 # Development-only dependencies. Neither the pipeline (pure Python standard library,
 # docs/data-contract.md principle 1) nor the viewer nor the pytest suite needs Playwright
-# — only tools/visual_review.py does.
+# — only tools/visual_review.py does. One test drives the map in Chromium when Playwright is
+# there (tests/test_viewer_truth.py) and is skipped when it is not.
 #
 #   pip install -r requirements-dev.txt
 #   python -m playwright install chromium     # one-off browser download

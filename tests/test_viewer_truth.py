@@ -81,6 +81,27 @@ finally:
 print(json.dumps(calls))
 '''
 
+RUN_REQUESTS = WATCH + '''
+os.environ["DJANGO_SETTINGS_MODULE"] = "settings"
+import django
+django.setup()
+from django.test import RequestFactory
+from django.urls import resolve
+out = []
+for verb, address in json.loads(sys.argv[1]):
+    calls, match = [], resolve(address)
+    request = getattr(RequestFactory(), verb.lower())(address)
+    sys.setprofile(watching(calls))
+    try:
+        response = match.func(request, *match.args, **match.kwargs)
+    finally:
+        sys.setprofile(None)
+    view = match.func
+    out.append({"status": response.status_code, "calls": calls,
+                "answers": f"{view.cls.__name__}.{view.actions[verb.lower()]}"})
+print(json.dumps(out))
+'''
+
 
 def python(root, script, *args):
     done = subprocess.run([sys.executable, '-c', script, *args], cwd=root,
@@ -469,3 +490,384 @@ process.stdout.write(JSON.stringify({{callers, boxes: read(entryStarts(INDEX, {{
         return
     compare(boxes, callers, classes,
             [call for call in under if call[0] is not None or call[1] == ('app.py', root)])
+
+
+# ---------------------------------------------------------------- a Django project, end to end
+
+SITE = {'settings.py': (
+    'SECRET_KEY = "x"\nROOT_URLCONF = "urls"\nALLOWED_HOSTS = ["*"]\n'
+    'INSTALLED_APPS = ["django.contrib.contenttypes", "django.contrib.auth", "rest_framework"]\n'),
+    'urls.py': '''
+from django.urls import include, path
+from rest_framework.routers import SimpleRouter
+
+import basex
+import mount
+
+router = SimpleRouter()
+router.register("d", mount.D, basename="d")
+router.register("b", basex.B, basename="b")
+router.register("sub", mount.Sub, basename="sub")
+router.register("base", basex.Base, basename="base")
+router.register("peer", mount.Peer, basename="peer")
+urlpatterns = [path("", include(router.urls))]
+''', 'basex.py': '''
+from django.http import HttpResponse
+from rest_framework import viewsets
+
+from tools import bad
+
+
+class A(viewsets.ViewSet):
+    def go(self):
+        return bad()
+
+
+class B(A):
+    def list(self, request):
+        return HttpResponse(super().go())
+
+
+class Base(viewsets.ViewSet):
+    def list(self, request):
+        return HttpResponse(self.render())
+
+    def render(self):
+        return self.go()
+
+    def go(self):
+        return bad()
+''', 'mount.py': '''
+from django.http import HttpResponse
+
+from basex import A, B, Base
+from tools import good, plain
+
+
+class C(A):
+    def go(self):
+        return good()
+
+
+class D(B, C):
+    pass
+
+
+class Sub(Base):
+    def go(self):
+        return good()
+
+
+class Peer(Base):
+    def list(self, request):
+        return HttpResponse(Base().go() + self.render())
+
+    def go(self):
+        return plain()
+''', 'tools.py': '''
+def bad():
+    return "bad"
+
+
+def good():
+    return "good"
+
+
+def plain():
+    return "plain"
+'''}
+CONFIG = {'repo': 'site', 'commit': '0000000', 'date': '2026-01-01', 'lang': 'en',
+          'categories': [{'id': 'code', 'label': 'Code'}], 'rules': [], 'fallback_category': 'code',
+          'test_category': 'code', 'entry_points': {'parsers': [{'name': 'django-drf', 'files': []}]}}
+# request, the method Django hands it to, and the functions of tools.py it ends in. Between
+# them they make every call the project has, so its `Called by` lists are closed.
+REQUESTS = [('GET', '/d/', 'D.list', {'good'}), ('GET', '/sub/', 'Sub.list', {'good'}),
+            ('GET', '/base/', 'Base.list', {'bad'}), ('GET', '/peer/', 'Peer.list', {'bad', 'plain'}),
+            ('GET', '/b/', 'B.list', {'bad'})]
+
+
+@pytest.fixture(scope='module')
+def site(tmp_path_factory):
+    """The project, what each request ran in it, and its map as one HTML page."""
+    pytest.importorskip('django')
+    pytest.importorskip('rest_framework')
+    skip_without_node()
+    root, out = tmp_path_factory.mktemp('site'), tmp_path_factory.mktemp('built')
+    write(root, SITE)
+    at, classes = declared(SITE)
+    ran = python(root, RUN_REQUESTS, json.dumps([r[:2] for r in REQUESTS]))
+    for (_, _, answers, ends), one in zip(REQUESTS, ran):
+        one['calls'] = named(one['calls'], at)
+        assert (one['status'], one['answers']) == (200, answers)
+        assert {s for _, (path, s), _ in one['calls'] if path == 'tools.py'} == ends
+    (out / 'config.json').write_text(json.dumps(CONFIG), encoding='utf-8')
+    built = subprocess.run(
+        [sys.executable, os.path.join(REPO_ROOT, 'pipeline', 'build.py'), '--repo', str(root),
+         '--config', str(out / 'config.json'), '--out', str(out / 'map.html'),
+         '--extract-out', str(out / 'extract'), '--strict'],
+        capture_output=True, text=True, encoding='utf-8')
+    assert built.returncode == 0, built.stderr
+    page = (out / 'map.html').read_text(encoding='utf-8')
+    data = json.loads(viewer_node.EMBEDDED.search(page).group(2))
+    return {'page': page, 'ran': ran, 'classes': classes,
+            'all': [call for one in ran for call in one['calls']],
+            'runs': {entry['symbol']: {(data['files'][at]['p'], symbol) for at, symbol in entry.get('runs', ())}
+                     for entry in data['entry_points']}}
+
+
+@pytest.mark.parametrize('request_at', range(len(REQUESTS)))
+def test_the_page_opens_what_answered_and_draws_what_ran(site, request_at):
+    """The functions of the built page, under node, on the data embedded in that page."""
+    verb, address, answers, _ = REQUESTS[request_at]
+    page = site['page']
+    depth, kids = re.search(r'const TREE_DEPTH\s*=\s*(\d+),\s*TREE_KIDS\s*=\s*(\d+)', page).groups()
+    said = viewer_node.node(f'''const DATA = {viewer_node.EMBEDDED.search(page).group(2)}, FILES = DATA.files, CALLS = DATA.calls;
+const DEPTH = {depth}, KIDS = {kids};
+{viewer_node.block('graph core', page)}{READ}
+const hit = rankSearch(searchEntries(FILES, DATA.entry_points, DATA.ucs, i => false, DATA.outside_routes), {json.dumps(f"{verb} {address}")})[0];
+const entry = DATA.entry_points[hit.j];
+process.stdout.write(JSON.stringify({{kind: hit.k, symbol: entry.symbol, callers, boxes: read(entryStarts(INDEX, entry))}}));''')
+    assert (said['kind'], said['symbol']) == ('ep', answers)
+    compare(*as_tuples(said), site['classes'], site['ran'][request_at]['calls'], site['all'],
+            site['runs'][answers])
+
+
+# Typing in the search box and reading the screen. `Called by` is read off the panel of each
+# symbol, which the search opens too.
+BROWSE = '''async ([query, symbols]) => {
+  const files = JSON.parse(document.getElementById('data').textContent).files;
+  const input = document.getElementById('search'), results = document.getElementById('results');
+  const type = text => { input.value = text; input.dispatchEvent(new Event('input', {bubbles: true})); };
+  type(query);
+  input.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', bubbles: true}));
+  const detail = document.getElementById('dbody');
+  const out = {symbol: (detail.querySelector('.sym') || {}).textContent, callers: {},
+               shown: results.style.display,
+               boxes: [...document.querySelectorAll('#map g[data-i] title')].map(t => t.textContent.split('\\n'))};
+  for (const [path, symbol] of symbols){
+    type(symbol);
+    const row = [...results.querySelectorAll('button[data-z]')].find(b =>
+      b.querySelector('.p') && b.querySelector('.p').textContent === path && b.lastChild.previousSibling.textContent === symbol);
+    if (!row){ out.callers[path + ' ' + symbol] = null; continue; }
+    row.click();
+    const lists = detail.querySelectorAll('ul');
+    out.callers[path + ' ' + symbol] = [...lists[1].querySelectorAll('li')].map(li => {
+      const a = li.querySelector('a.symlink');
+      return [a.dataset.opensym ? files[+a.dataset.opensym].p : path, a.dataset.sym || a.dataset.selsym,
+              li.textContent];
+    });
+  }
+  return out;
+}'''
+
+
+@pytest.fixture(scope='module')
+def browser():
+    sync_api = pytest.importorskip('playwright.sync_api')
+    with sync_api.sync_playwright() as pw:
+        try:
+            chromium = pw.chromium.launch(
+                executable_path=os.environ.get('MATRYOSHKER_CHROMIUM') or None,
+                args=['--no-sandbox', '--disable-dev-shm-usage'])
+        except sync_api.Error:
+            pytest.skip('no Chromium available to Playwright')
+        yield chromium
+        chromium.close()
+
+
+def opened(browser, html, errors):
+    """The map in a tab. It is handed over in memory: no file is opened, nothing leaves."""
+    page = browser.new_page()
+    page.on('pageerror', lambda error: errors.append(str(error)))
+    page.route('**/*', lambda route: route.fulfill(
+        status=200, content_type='text/html; charset=utf-8', body=html)
+        if route.request.url == 'http://map.test/' else route.abort())
+    page.goto('http://map.test/')
+    return page
+
+
+def on_screen(seen, classes):
+    """What BROWSE read, as `compare` takes it. A box says its file, then its symbols: a
+    method says the class of its object after its name when that is not its own class,
+    and a mention ends with a line in brackets. A row of `Called by` says the same way
+    which classes it holds for. Only the name of a class is on screen."""
+    said = re.compile(r'when the object is a ([\w, ]+)')
+
+    def own(path, sym):
+        return sym.split('.')[0] if '.' in sym or (path, sym) in classes else None
+    boxes = [(lines[0], [(text.split(' · ')[0], (said.search(text) or [0, own(lines[0], text)])[1])
+                         for text in lines[1:] if not text.startswith('(')],
+              lines[-1].startswith('(')) for lines in seen['boxes']]
+
+    def callers(symbol):
+        listed = seen['callers'][' '.join(symbol)]
+        assert listed is not None, f'the search does not find {symbol}'
+        return [(path, name, said.search(text).group(1).split(', ') if said.search(text) else [])
+                for path, name, text in listed if 'mentioned' not in text]
+    return boxes, callers
+
+
+@pytest.mark.parametrize('request_at', range(len(REQUESTS)))
+def test_the_browser_opens_what_answered_and_draws_what_ran(site, browser, request_at):
+    verb, address, answers, _ = REQUESTS[request_at]
+    calls = site['ran'][request_at]['calls']
+    errors = []
+    page = opened(browser, site['page'], errors)
+    wanted = sorted({callee for _, callee, _ in calls}
+                    | {(path, s.split('.')[0]) for _, (path, s), _ in calls if s.endswith('.__init__')})
+    seen = page.evaluate(BROWSE, [f'{verb} {address}', wanted])
+    page.close()
+    assert errors == []
+    assert (seen['symbol'], seen['shown']) == (answers, 'none')
+    boxes, callers = on_screen(seen, site['classes'])
+    assert boxes, 'no call tree on screen'
+    compare(boxes, callers, site['classes'], calls, site['all'], site['runs'][answers])
+
+
+def built(root, out, config, *more):
+    """The map of the project at `root`, built strictly into `out`, as one HTML page."""
+    write(out, {'config.json': json.dumps(config)})
+    done = subprocess.run(
+        [sys.executable, os.path.join(REPO_ROOT, 'pipeline', 'build.py'), '--repo', str(root),
+         '--config', str(out / 'config.json'), '--out', str(out / 'map.html'),
+         '--extract-out', str(out / 'extract'), '--strict', *more],
+        capture_output=True, text=True, encoding='utf-8')
+    assert done.returncode == 0, done.stderr
+    return (out / 'map.html').read_text(encoding='utf-8')
+
+
+# ---------------------------------------------------------------- an address, as it is pasted
+
+ANSWERS = ('accent', 'under', 'slash', 'escaped', 'percent', 'space', 'rest')
+PASTED_SITE = {'settings.py': 'SECRET_KEY = "x"\nROOT_URLCONF = "urls"\nALLOWED_HOSTS = ["*"]\n',
+               'urls.py': '''
+from django.urls import path, re_path
+
+import views
+
+urlpatterns = [
+    path("café/", views.accent),
+    path("café/<str:name>/", views.under),
+    path("a/b/", views.slash),
+    path("a%2Fb/", views.escaped),
+    path("100%/", views.percent),
+    path("x y/", views.space),
+    re_path(r"^(?P<rest>.*)$", views.rest),
+]
+''', 'views.py': 'from django.http import HttpResponse\n' + ''.join(
+    f'\n\ndef {name}(request, **kwargs):\n    return HttpResponse("{name}")\n' for name in ANSWERS)}
+# An address as a browser shows it, and the view that answers it: every route is tried
+# before the one that takes anything, so that one answers whatever is read another way.
+PASTED = {'/caf%C3%A9/': 'accent', '/caf%C3%A9/100%/': 'under', '/a%2Fb/': 'slash',
+          '/a%252Fb/': 'escaped', '/100%25/': 'percent', '/x%20y/': 'space', '/caf%E9/': 'rest'}
+RUN_PASTED = '''
+import json, os, sys
+os.environ["DJANGO_SETTINGS_MODULE"] = "settings"
+import django
+django.setup()
+from django.test import Client
+print(json.dumps({address: Client().get(address).content.decode() for address in json.loads(sys.argv[1])}))
+'''
+
+
+def test_the_page_reads_a_pasted_address_as_django_reads_the_request(tmp_path):
+    """Django matches its routes against the path of a request with the `%XX` of the address
+    read as UTF-8, once, and left alone where they are not. The page has to find the same
+    view for the address pasted whole, scheme and host included."""
+    pytest.importorskip('django')
+    skip_without_node()
+    root, out = tmp_path / 'site', tmp_path / 'built'
+    write(root, PASTED_SITE)
+    served = python(root, RUN_PASTED, json.dumps(list(PASTED)))
+    assert served == PASTED
+    page = built(root, out, CONFIG)
+    said = viewer_node.node(f'''const DATA = {viewer_node.EMBEDDED.search(page).group(2)};
+{viewer_node.block('graph core', page)}
+const entries = searchEntries(DATA.files, DATA.entry_points, DATA.ucs, i => false, DATA.outside_routes);
+const first = text => {{ const hit = rankSearch(entries, text)[0]; return hit.k === 'ep' ? DATA.entry_points[hit.j].symbol : hit.k; }};
+process.stdout.write(JSON.stringify(Object.fromEntries({json.dumps(list(PASTED))}.map(a => [a, first('http://map.test' + a)]))));''')
+    assert said == served
+
+
+# ---------------------------------------------------------------- an address a route may take
+
+DOUBT_SITE = {'settings.py': PASTED_SITE['settings.py'], 'urls.py': '''
+import os
+
+from django.urls import include, path, re_path
+from rest_framework.routers import SimpleRouter
+
+import views
+
+router = SimpleRouter()
+router.register(os.environ.get("SHELF", "books"), views.Books, basename="book")
+
+urlpatterns = [
+    path("first/", views.first),
+    path("api/", include(router.urls)),
+    path("docs/", views.docs),
+    re_path(r"^(?P<rest>.*)$", views.rest),
+]
+''', 'views.py': '''
+from django.http import HttpResponse
+from rest_framework import viewsets
+from rest_framework.response import Response
+
+
+class Books(viewsets.ViewSet):
+    def list(self, request):
+        return Response()
+
+    def retrieve(self, request, pk=None):
+        return Response()
+
+
+def first(request):
+    return HttpResponse()
+
+
+def docs(request):
+    return HttpResponse()
+
+
+def rest(request, rest=None):
+    return HttpResponse()
+'''}
+# An address and what Django resolves it to. The viewset is registered at a prefix only the
+# run knows, so the map shows its routes without knowing what they take. SETTLED are the
+# addresses no route of that router can take: one that Django tries before them answers,
+# or they are not under the mount of the router.
+DOUBT = {'/first/': 'first', '/api/books/': 'Books.list', '/api/books/7/': 'Books.retrieve',
+         '/api/7/': 'rest', '/docs/': 'docs', '/other/': 'rest'}
+SETTLED = ('/first/', '/docs/', '/other/')
+RUN_RESOLVED = '''
+import json, os, sys
+os.environ["DJANGO_SETTINGS_MODULE"] = "settings"
+import django
+django.setup()
+from django.urls import resolve
+def name(view):
+    return f"{view.cls.__name__}.{view.actions['get']}" if hasattr(view, "actions") else view.__name__
+print(json.dumps({address: name(resolve(address).func) for address in json.loads(sys.argv[1])}))
+'''
+
+
+def test_the_page_names_no_later_route_for_an_address_an_unread_one_may_take(tmp_path):
+    """Django asks its routes in order. Where one of them is on the map without its pattern,
+    the page cannot tell which addresses under its mount it takes, whatever its text looks
+    like: for those it names no route that comes later as the one that answers, and says
+    that it does not know. Everywhere else it names the view Django resolves."""
+    pytest.importorskip('rest_framework')
+    skip_without_node()
+    root, out = tmp_path / 'site', tmp_path / 'built'
+    write(root, DOUBT_SITE)
+    resolved = python(root, RUN_RESOLVED, json.dumps(list(DOUBT)))
+    assert resolved == DOUBT
+    page = built(root, out, CONFIG)
+    said = viewer_node.node(f'''const DATA = {viewer_node.EMBEDDED.search(page).group(2)};
+{viewer_node.block('graph core', page)}
+const entries = searchEntries(DATA.files, DATA.entry_points, DATA.ucs, i => false, DATA.outside_routes);
+const first = text => {{ const hit = rankSearch(entries, text)[0]; return hit.k === 'ep' ? DATA.entry_points[hit.j].symbol : hit.why; }};
+process.stdout.write(JSON.stringify(Object.fromEntries({json.dumps(list(DOUBT))}.map(a => [a, first(a)]))));''')
+    assert said == {address: view if address in SETTLED else 'unsure'
+                    for address, view in resolved.items()}
