@@ -21,10 +21,11 @@ All notable changes to this project are documented in this file.
 - **One rule says what a citation resolves to**, for the build, `--strict` and the gate.
   `--strict` now fails on a symbol a Python file does not have, and an entry point that
   names one is marked instead of offering a call tree. `del A.run` or `A.run = None` after
-  the class takes the method away; a seal covers the test a declaration sits under, so a
-  lock with a conditional declaration has to be sealed again. `check.py --html` compares
-  every citation as written, in order: rebuild the map once. A registry, config or lock
-  that is a symbolic link is refused.
+  the class takes the method away; a seal covers every test a declaration sits under and
+  which branch of each it is in, so a lock with a declaration under an `if`, a `try`, a
+  `with`, a `match` or a loop has to be sealed again. `check.py --html` compares every
+  citation as written, in order: rebuild the map once. A registry, config or lock that is
+  a symbolic link is refused.
 - **A seal covers a declaration that starts where the header of its branch ends**: a
   decorated function that is the first statement under an `if` or a `try`, and a statement
   written on the line of the header and continued below. A lock that cites one has to be

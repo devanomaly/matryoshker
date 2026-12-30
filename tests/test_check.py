@@ -464,7 +464,11 @@ def sealed(repo, source, citation='app/loans.py:run'):
     ('import sys\nif sys.argv:\n    @staticmethod\n    def run():\n        return 1\n',
      'return 1', 'return 2'),
     (RUN + 'if run: run = max(run,\n                  len)\n', 'len)', 'abs)'),
-], ids=range(12))
+    # which branch of which statement, when the tests and the declaration read the same
+    ('import sys\nif sys.argv:\n    if sys.path:\n        pass\n    else:\n'
+     '        def run():\n            return 1\n',
+     '    if sys.path:\n        pass\n    else:\n', '    pass\nelse:\n    if sys.path:\n'),
+], ids=range(13))
 def test_every_declaration_behind_the_name_is_sealed(repo, source, old, new):
     sealed(repo, source, 'app/loans.py:A.run' if 'class A' in source else 'app/loans.py:run')
     edit(repo, old, new)

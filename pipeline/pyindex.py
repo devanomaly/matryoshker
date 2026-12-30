@@ -251,10 +251,11 @@ def covered(module, statements):
 
     Each statement from its first decorator and, before it, the header of every `if`,
     `try`, `except`, `with`, `match`, `case` and loop around it: what decides whether a
-    declaration is made is part of what was read. `branches` names the `else`, `except`
-    or `finally` it is under. A literal test decides nothing, since the branch it rules
-    out is not read. A `case` has no place of its own in the tree: it starts at its
-    pattern, indented under its `match`.
+    declaration is made is part of what was read. `branches` names the part of each of
+    them that leads to the statement (`body`, `orelse`, `handlers`, `finalbody`, `cases`),
+    innermost first. A literal test decides nothing, since the branch it rules out is not
+    read. A `case` has no place of its own in the tree: it starts at its pattern, indented
+    under its `match`.
     """
     spans = set()
     for node in statements:
@@ -269,7 +270,7 @@ def covered(module, statements):
                        (above if at is not outer else outer).col_offset, ()))
         first = min([node.lineno] + [d.lineno for d in getattr(node, 'decorator_list', ())])
         spans.add((first, node.end_lineno, node.col_offset,
-                   tuple(field for _, field in around if field != 'body')))
+                   tuple(field for _, field in around)))
     return sorted(spans)
 
 
