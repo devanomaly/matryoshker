@@ -4,6 +4,46 @@ All notable changes to this project are documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- **The Symbols scene shows who calls the file**, not only what it calls.
+
+### Changed
+
+- **Python calls and imports are read from the syntax tree** (`pipeline/pyindex.py`).
+  Imports inside functions, names re-exported by `__init__`, inherited methods and classes
+  handed over as arguments (the usual way to dispatch a task) now make edges. *Called by*
+  lists callers from other files, and both ends of an edge always show it. The order of
+  assignments and the class of the object count, and the build says on stderr which names it
+  left without an edge because they may mean two things. Expect more edges and different
+  *Stars* on the same code.
+- **Python edges say nothing where the source does not decide.** An object made in sight
+  wins over its annotation; an annotation several classes implement leaves a mention of the
+  annotated class, a name bound in code that may not run makes no edge, and both are
+  reported, as is a method read while its module is imported and changed further down
+  (`del A.run`); a call on an attribute of a function is a mention; an absolute import
+  leads only where Python would look (new config key `python_roots`).
+- **Python edges follow the object and the start of the program.** `super(Class, self)` and
+  a named base start where Python does; `on` tells classes of the same name apart by file; a
+  nested function its host does not call leaves mentions, except one given to Django's
+  `transaction.on_commit`; an import that depends on where
+  the program starts, or on pytest's `pythonpath` outside the tests, has no edge and is reported.
+- **Calling a class leads to the constructor that runs.** A constructor inherited from a
+  class of the map has an edge of its own (`Base.__init__`, for the class that was called;
+  a mention when a `__new__` of the map, which may give another object, comes before it),
+  and a class one of whose inherited methods was called is a mention there
+  (`k: "ref"`, `via`), so its call tree no longer opens a constructor nothing ran.
+- **The call tree of an entry point starts at its method.** Two actions of the same view no
+  longer draw the same tree. A name that is only mentioned is a leaf on a dashed line and is
+  not followed as a call.
+- **A call tree follows the class of the object.** Where the code of a base class says
+  `self.go()`, the tree of a subclass draws the `go` of that subclass and not the other one
+  as well, at any depth, and *Called by* names the classes each call holds for.
+
+### Fixed
+
+- A class declared under `if`, `try` or `with` at module level was missing from the map.
+
 ## [1.5.0] - 2026-09-18
 
 ### Added
