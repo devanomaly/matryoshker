@@ -1131,9 +1131,11 @@ def test_the_tree_of_a_cited_method_draws_what_python_runs(cited, citation):
     depth, kids = re.search(r'const TREE_DEPTH\s*=\s*(\d+),\s*TREE_KIDS\s*=\s*(\d+)', page).groups()
     said = viewer_node.node(f'''const DATA = {viewer_node.EMBEDDED.search(page).group(2)}, FILES = DATA.files, CALLS = DATA.calls;
 const DEPTH = {depth}, KIDS = {kids};
-{viewer_node.block('graph core', page)}{READ}
-const root = entryStarts(INDEX, DATA.entry_points.find(e => e.ucs.includes({json.dumps(citation)})));
+{core_of(page)}{READ}
+const entry = DATA.entry_points.find(e => e.ucs.includes({json.dumps(citation)})), root = entryStarts(INDEX, entry);
 const starts = (root.starts || []).map(s => [root.i, s]).concat(root.more || []).map(([i, s]) => [FILES[i].p, s]);
-process.stdout.write(JSON.stringify({{starts, callers, boxes: read(root)}}));''')
+process.stdout.write(JSON.stringify({{starts, callers, boxes: read(root),
+  tree: readTree({{...entry, cls: [entry.i, entry.symbol.split('.')[0]]}})}}));''')
     # the tree starts where the page says the cited method is, whoever called it
     compare(*as_tuples(said), cited['classes'], calls, runs=[tuple(start) for start in said['starts']])
+    compare_tree(*tree_of(said), cited['classes'], calls)
