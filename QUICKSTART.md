@@ -35,9 +35,9 @@ summary omitted; on Windows the paths print with backslashes):
 
 ```
 files=25 imports=33 ucs=6 hops=38 -> out/data.json (10KB)
-entry points: 4 from parsers, 6 declared, 1 fallback, 2 duplicates merged
-entry_points=9 calls: internal=49 cross=71 -> out/extra.json (6KB)
-matryoshker.html: 98KB
+entry points: 13 from parsers, 6 declared, 1 fallback, 6 duplicates merged
+entry_points=14 calls: internal=57 cross=104 -> out/extra.json (12KB)
+matryoshker.html: 133KB
 ```
 
 Open `matryoshker.html` in a browser (double-click it, or serve the directory
@@ -126,8 +126,10 @@ Manual fallback, if you would rather write it by hand:
    else goes to `other`;
 3. mark test folders `gray` + `muted`.
 
-**Routes.** The only bundled entry-point parser is `django-drf` (`router.register` and
-`path(..., X.as_view())`). For any other framework leave `entry_points.parsers` out, as
+**Routes.** The only bundled entry-point parser is `django-drf`. For a Django project,
+`"parsers": [{"name": "django-drf"}]` is enough: it starts at `ROOT_URLCONF` and follows
+the url configuration from there. List `files` to keep only the routes that pass through
+them, and `ignore_views` to leave some views out. For any other framework leave `entry_points.parsers` out, as
 `config/example-ddd.json` does: entry points then come from the use-case registry
 (declared `entry_points`, or the first hop as a fallback). `entry_points=0` on a build
 with no parser and no registry is expected, not an error.

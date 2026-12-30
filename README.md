@@ -168,7 +168,7 @@ is complete, or keep it fresh on its own.
 | import edges between files | use-case name, actor, goal, status |
 | classes, methods, functions with line ranges | the hops: which symbols, in what order, one role each |
 | call edges: followed through the syntax tree in Python, matched by name in other languages | business rules, tests, failure paths (documentation-only fields) |
-| HTTP routes, when a route parser is configured (Django/DRF today) | declared entry points (a command, an event, a scheduled job, a route the parser missed) |
+| HTTP routes and the method each one runs, when a route parser is configured (Django/DRF today) | declared entry points (a command, an event, a scheduled job, a route the parser missed) |
 | the *Stars* ranking, the reverse index file → use-cases, the call trees (derived in the viewer; the first two also read the registry) | the header's `commit` and `date` |
 
 ## What the viewer offers
@@ -189,7 +189,8 @@ More:
 - a reverse index **file → use-cases**: clicking a file lists the UCs that pass through
   it (linked by file, not by route) and jumps back to each one;
 - a status dropdown in the UC panel (local draft, see above);
-- search by file/class/method and a toggle to reveal `muted` categories (tests, hidden
+- a ranked search over routes, use-cases, files, classes and methods — a pasted URL finds
+  its route — and a toggle to reveal `muted` categories (tests, hidden
   by default);
 - Obsidian-style node dragging: Context and Symbols always, Packages only with an active
   UC. Layout is saved to `localStorage` per commit — **per UC** in Packages, per scene
@@ -268,10 +269,10 @@ the data contract).
 
 ## Known limits
 
-- The only bundled entry-point parser is Django/DRF-specific
-  (`router.register` + `path(...as_view)`); other frameworks need a new parser
-  (section 6.3 of the data contract). Without one, entry points come only from the
-  registry.
+- The only bundled entry-point parser is Django/DRF-specific. It reads the url
+  configuration from source (section 6.4 of the data contract), so routes computed at run
+  time are missed. Other frameworks need a new parser (section 6.3); without one, entry
+  points come only from the registry.
 - Extraction requires Node 22+; the extractor is vendored under `extractor/` (a minimal
   derivative of Understand-Anything's phase-1, MIT, commit pinned in `extractor/NOTICE`
   — no external clone, no TypeScript build step at use time). QUICKSTART lists the
