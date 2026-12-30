@@ -1331,7 +1331,9 @@ package with `__init__.py` answers for the whole name:
    there is one, else the folder of the project file. A `pyproject.toml` counts when it
    has `[project]`, `[build-system]` or a table of one of those tools;
 4. bare folders (no `__init__.py`) of that name in the folders of steps 1 and 2, after
-   every regular package.
+   every regular package. They answer together: the next name of the import is looked for
+   in each of them, in the same order and by the same rule, so a file or a package with
+   `__init__.py` in a later one goes ahead of a bare folder in an earlier one.
 
 **Which folder the program is started in is not in the source**, so each candidate of
 step 1 is tried by itself, and the answers must be the same file. `service.py` at the root

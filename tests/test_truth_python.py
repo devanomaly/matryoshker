@@ -874,6 +874,13 @@ LAYOUTS = {
                'tests/run.py': 'import kit.core\n'},
         importer='tests/run.py', name='kit.core', installed=['src'],
         leads='src/kit/core.py'),
+    'a package under a folder with no __init__ goes ahead of a bare folder listed first': dict(
+        files={'first/company_ns/feature/tool.py': '',
+               'second/company_ns/feature/__init__.py': '',
+               'second/company_ns/feature/tool.py': '',
+               'app.py': 'import company_ns.feature.tool\n'},
+        importer='app.py', name='company_ns.feature.tool', roots=['first', 'second'],
+        ahead=['first', 'second'], leads='second/company_ns/feature/tool.py'),
     'a package of the project that has the name of a library module': dict(
         files={'calendar/__init__.py': '', 'calendar/models.py': '',
                'tests/test_dates.py': 'import calendar.models\n'},

@@ -544,19 +544,19 @@ class PyIndex:
     def _along(self, path, dotted, whole=False):
         """The module of a dotted name along a list of folders, the way Python walks them.
 
-        The first folder that has the first name as a file or a package with `__init__`
-        answers for the rest of the name. Folders that have it as a bare directory come
-        after those, each adding its part; with `whole` they do not count.
+        Name by name: the first folder that has the name as a file or a package with
+        `__init__` answers for the rest of the dotted name. When none has, the folders that
+        have it as a bare directory are, together and in their order, where the next name
+        is looked for; with `whole` those of the first name do not count.
         """
-        top, parts = dotted.split('.')[0], []
-        for root in path:
-            head = self._module_at(root, top)
-            if head and not head.endswith('/'):
-                return self._module_at(root, dotted)
-            if head and not whole:
-                parts.append(self._module_at(root, dotted))
-        return next((h for h in parts if h and not h.endswith('/')), None) or \
-            next((h for h in parts if h), None)
+        names = dotted.split('.')
+        for at, name in enumerate(names):
+            heads = [(folder, self._module_at(folder, name)) for folder in path]
+            for folder, head in heads:
+                if head and not head.endswith('/'):
+                    return self._module_at(folder, '.'.join(names[at:]))
+            path = [head[:-1] for _, head in heads if head and not whole]
+        return path[0] + '/' if path else None
 
     def _is_script(self, path):
         """Whether a file says it is run by itself: `if __name__ == '__main__':`."""
