@@ -1934,7 +1934,7 @@ const searchIndex = [];
 F.forEach((f,i)=>{
   searchIndex.push({k:'file', t:f.p, i, sym:null});
   f.c.forEach(c=>{ searchIndex.push({k:'class', t:c[0]+' — '+f.p, i, sym:null});
-    c[3].forEach(m=> searchIndex.push({k:'method', t:c[0]+'.'+m+' — '+f.p, i, sym:m})); });
+    c[3].forEach(m=> searchIndex.push({k:'method', t:c[0]+'.'+m+' — '+f.p, i, sym:c[0]+'.'+m})); });
   f.f.forEach(x=> searchIndex.push({k:'function', t:x[0]+' — '+f.p, i, sym:x[0]}));
 });
 input.addEventListener('input', ()=>{
