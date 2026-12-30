@@ -177,8 +177,11 @@
            max-height:320px; overflow-y:auto;}
   #results button{display:block; width:100%; text-align:left; padding:6px 12px; font-family:"IBM Plex Mono",monospace;
                   font-size:.72rem; border-bottom:1px solid var(--line);}
-  #results button:hover{background:var(--panel-2);}
+  #results button:hover, #results button.on{background:var(--panel-2);}
+  #results button.on{box-shadow:inset 3px 0 0 var(--accent);}
+  #results .p{display:block; color:var(--ink-3); font-size:.64rem;}
   #results .k{color:var(--ink-3); margin-right:6px;}
+  #results button.note{cursor:default; color:var(--ink-2);}
 
   /* ---------- detail panel ---------- */
   #detail .body{padding:10px 14px 30px; font-size:.8rem;}
@@ -448,6 +451,183 @@ function entryStarts(index, ep){
   return {i: ep.i, cls, body: cls[1],
           starts: runs.filter(r => r[0] === ep.i).map(r => r[1]), more: runs.filter(r => r[0] !== ep.i)};
 }
+
+// lower case, no accents: "sessao" finds "Sessão"
+const fold = s => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+const wordsOf = s => s.replace(/([a-z0-9])([A-Z])/g, '$1 $2').replace(/([A-Z])([A-Z][a-z])/g, '$1 $2')
+  .split(/[^\p{L}\p{N}]+/u).filter(Boolean).map(fold);
+const SEARCH_KINDS = ['ep', 'uc', 'class', 'function', 'file', 'method'];
+// Every `routes` item of the map, an entry point's or one of `outside` (the addresses that
+// code outside the map answers), is asked who answers an address. The latter are no result
+// of their own (`out`). An entry with no such item is found by the text of its route only.
+function searchEntries(files, eps, ucs, isMuted, outside){
+  const out = [];
+  const add = (k, label, names, i, more) => out.push(Object.assign(
+    {k, label, i, names: names.map(fold), words: names.flatMap(wordsOf),
+     path: i == null ? '' : fold(files[i].p), muted: i != null && isMuted(i), sym: null}, more));
+  // [place in the resolver, address, verbs, rule, how the pattern begins when the address does not say]
+  const routed = ([at, route, verbs, rx, under]) => ({at, verbs: (verbs || []).map(fold), ...routePattern(route, rx, under)});
+  eps.forEach((ep, j) => {
+    const shown = [ep.route].concat(ep.also || []).filter(Boolean);
+    add('ep', ep.label, [ep.label].concat(shown, ep.symbol ? [ep.symbol, ep.symbol.split('.').pop()] : []),
+        ep.i, {j, routes: (ep.routes || shown.map(r => [null, r])).map(routed)});
+  });
+  if (outside && outside.length) add('out', '', [], null, {routes: outside.map(routed)});
+  ucs.forEach((u, j) => add('uc', u.name, [u.name, u.actor || ''].filter(Boolean),
+                            u.hops.length ? u.hops[0].i : null, {j, muted: false}));
+  files.forEach((f, i) => {
+    add('file', f.p.split('/').pop(), [f.p.split('/').pop(), f.p.split('/').pop().replace(/\.\w+$/, '')], i);
+    for (const c of f.c){
+      add('class', c[0], [c[0]], i, {sym: c[0]});
+      for (const m of c[3]) add('method', c[0] + '.' + m, [c[0] + '.' + m, m], i, {sym: c[0] + '.' + m});
+    }
+    for (const x of f.f) add('function', x[0], [x[0]], i, {sym: x[0]});
+  });
+  return out;
+}
+// 0 exact name, 1 prefix, 2 start of a word inside it, 3 anywhere in it, 4 in the path
+function tokenScore(entry, token){
+  let best = -1;
+  for (const n of entry.names){
+    if (n === token) return 0;
+    if (n.startsWith(token)) best = 1;
+  }
+  if (best > 0) return best;
+  if (entry.words.some(w => w.startsWith(token))) return 2;
+  if (entry.names.some(n => n.includes(token))) return 3;
+  return entry.path.includes(token) ? 4 : -1;
+}
+// One route, read twice. The loose reading finds suggestions and never decides: `whole`
+// takes a complete address and `parts` its segments, whatever the case, the accents and the
+// slashes at the ends; `<pk>` and `{id}` take one segment, `(en|pt)` one of the two, and
+// `<[0-9]+>` is the regular expression it shows. The exact reading says who answers: `rx`
+// is matched from end to end against the address as it is requested, after its first slash. It
+// is the rule the parser gave, else the text itself, where only `<name>` and the converters
+// below stand for something (data-contract 6.5); null when neither can be read. `under`
+// comes with a route whose text is not what its pattern takes: all that is known of the
+// pattern is how it begins.
+const CONVERTERS = {str: '[^/]+', int: '[0-9]+', slug: '[-a-zA-Z0-9_]+', path: '.+',
+                    uuid: '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'};
+function routePattern(route, rule, under){
+  const quote = text => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  // what `<...>` takes: null for a converter this page does not know, undefined for no name
+  const converter = inside => { const named = /^(?:(\w+):)?\w+$/.exec(inside); return named ? CONVERTERS[named[1] || 'str'] || null : undefined; };
+  const slot = inside => {
+    if (converter(inside) !== undefined) return converter(inside) || '[^/]+';
+    try { new RegExp(inside); return `(?:${inside})`; } catch { return '[^/]+'; }
+  };
+  const parts = [''];
+  let choice = 0;
+  const close = () => { if (parts[parts.length - 1]) parts.push(''); };
+  for (let at = 0; at < route.length; at++){
+    const end = route[at] === '<' ? route.indexOf('>', at) : route[at] === '{' ? route.indexOf('}', at) : -1;
+    if (end > 0){ parts[parts.length - 1] += slot(route.slice(at + 1, end)); at = end; }
+    else if (route[at] === '(' && /^[^()]*\|[^()]*\)/.test(route.slice(at + 1))){ parts[parts.length - 1] += '(?:'; choice++; }
+    else if (choice && route[at] === '|') parts[parts.length - 1] += '|';
+    else if (choice && route[at] === ')'){ parts[parts.length - 1] += ')'; choice--; }
+    else if (route[at] === '/' && !choice) close();
+    else parts[parts.length - 1] += quote(fold(route[at]));
+  }
+  close();
+  parts.pop();
+  let exact = rule === '' ? null : rule, rx = null;
+  if (rule == null){
+    const read = route.replace(/^\//, '').split(/<([^<>]*)>/).map((text, n) => n % 2 ? converter(text) : quote(text));
+    exact = read.every(text => text != null) ? read.join('') : null;
+  }
+  if (exact != null) try { rx = new RegExp(`^(?:${exact})$`); } catch { rx = null; }
+  let begins = null;
+  if (under != null) try { begins = new RegExp(`^(?:${under})`); } catch { begins = /^/; }
+  // two routes are the same one when they show the same text and follow the same rule
+  return {address: route + (rule == null ? '' : '\n' + rule), text: route, rx, begins, parts,
+          whole: new RegExp(`^/*${parts.join('/')}/*$`, 'i')};
+}
+// Whether a route takes a complete address, as it is requested: true or false by its exact
+// reading. One that cannot be read may take whatever its loose reading takes: null. One
+// whose text is not its pattern may take any address that begins as the pattern does.
+function routeTakes(pattern, typed){
+  const address = typed.replace(/^\//, '');
+  if (pattern.rx) return pattern.rx.test(address);
+  return (pattern.begins ? pattern.begins.test(address) : pattern.whole.test(fold(typed))) ? null : false;
+}
+// How the loose reading of a route fits what was typed, lower case and without accents:
+// 0 the whole of it, 1 its beginning, -1 neither.
+function routeScore(pattern, query){
+  if (pattern.parts.length && pattern.whole.test(query)) return 0;
+  const want = query.split('/').filter(Boolean), have = pattern.parts;
+  if (!want.length || want.length > have.length) return -1;
+  for (let n = 0; n < want.length; n++){
+    const last = n === want.length - 1 && !query.endsWith('/');
+    if (!(new RegExp(`^(?:${have[n]})$`, 'i').test(want[n]) || (last && have[n].startsWith(want[n])))) return -1;
+  }
+  return 1;
+}
+// Who answers a complete address: the routes are asked in the order the framework tries
+// them, each by its exact reading, and the first that takes it has the answer. `entries`
+// are then the entries of that route, in that order: the ones that say `verb` when one was
+// typed, else the ones that say none. Nothing is proved (`why`, and no entries) when that
+// route is of code outside the map (`outside`) or when one that may take the address and
+// cannot be read comes first (`unsure`). null when no route takes it, and when one with no
+// place in the order may take it: that one could come before any other.
+function routeThatAnswers(entries, typed, verb){
+  const routes = entries.flatMap(e => (e.routes || []).map(r => ({r, e})));
+  if (routes.some(p => p.r.at == null && routeTakes(p.r, typed) !== false)) return null;
+  const placed = routes.filter(p => p.r.at != null).sort((a, b) => a.r.at - b.r.at);
+  for (const {r, e} of placed){
+    const takes = routeTakes(r, typed);
+    if (takes === false) continue;
+    if (takes === null || e.k === 'out') return {why: takes ? 'outside' : 'unsure', route: r, entry: e, entries: []};
+    const same = placed.filter(p => p.r.address === r.address && p.e.k !== 'out');
+    const says = same.filter(p => p.r.verbs.includes(verb));
+    return {route: r, entry: e, entries: (!verb ? same : says.length ? says : same.filter(p => !p.r.verbs.length)).map(p => p.e)};
+  }
+  return null;
+}
+// An address as the framework reads it off a request: a run of `%XX` that is UTF-8 stands
+// for its characters, a slash (`%2F`) like any other, and is read once. A run that is not
+// UTF-8 stays as it was typed.
+const requested = address => address.replace(/(?:%[0-9a-f]{2})+/gi, run => { try { return decodeURIComponent(run); } catch { return run; } });
+// Every entry matching ALL the words of the query, best first. Muted files (tests) lose
+// to an equally good match elsewhere, and only to that. These are suggestions, found by
+// text. A word that starts with a slash is an address, and who answers it is another
+// question (routeThatAnswers): the entries that do come first. When none is proved to, a
+// line that opens nothing says why (`note`) before the entry points that only look like it.
+function rankSearch(entries, raw){
+  let q = raw.trim();
+  const said = /^(get|post|put|patch|delete)\s+(?=\/|https?:)/i.exec(q), verb = said && said[1].toLowerCase();
+  if (said) q = q.slice(said[0].length);
+  q = q.replace(/^https?:\/\/[^/]+/i, '').replace(/[?#].*$/, '');
+  const typed = q.split(/\s+/).filter(Boolean).map(word => word.startsWith('/') ? requested(word) : word);
+  const tokens = typed.map(fold), hits = [];
+  if (!tokens.length) return hits;
+  const address = typed.find(x => x.startsWith('/'));
+  const answer = address ? routeThatAnswers(entries, address, verb) : null;
+  const proved = answer ? answer.entries : [];
+  entries.forEach((e, order) => {
+    if (e.k === 'out') return;
+    const won = proved.indexOf(e);
+    let score = 0;
+    for (const [n, token] of tokens.entries()){
+      let s = won >= 0 && typed[n] === address ? 0 : tokenScore(e, token);
+      if (s && token.includes('/')) for (const route of e.routes || []){
+        const r = routeScore(route, token);
+        if (r >= 0) s = s < 0 ? r : Math.min(s, r);
+      }
+      if (s < 0) return;
+      score += s;
+    }
+    // a suggestion that does not say the verb comes after one that does
+    if (verb && !(e.k === 'ep' && (e.words.includes(verb) || e.routes.some(r => r.verbs.includes(verb))))) score += 1;
+    hits.push({e, won: won < 0 ? proved.length : won, score: score + (e.muted ? 1.5 : 0), order});
+  });
+  hits.sort((a, b) => a.won - b.won || a.score - b.score || SEARCH_KINDS.indexOf(a.e.k) - SEARCH_KINDS.indexOf(b.e.k)
+                      || a.e.label.length - b.e.label.length || a.order - b.order);
+  const note = (why, label, of) => [{k: 'note', why, label, of, i: null, sym: null}];
+  const first = answer && answer.why ? note(answer.why, answer.route.text, answer.entry.label || answer.route.text)
+    : address && !hits.some(h => h.won < proved.length) && hits.some(h => h.e.k === 'ep')
+      ? note('approx', (said ? said[1].toUpperCase() + ' ' : '') + address) : [];
+  return first.concat(hits.map(h => h.e));
+}
 // --- end graph core ---
 const GRAPH = indexCalls(F, CALLS);
 const callsOf = i => GRAPH.out[i];
@@ -459,12 +639,18 @@ const callsOf = i => GRAPH.out[i];
 // (they come from the config) and the cluster key '(root)'.
 const UI_STRINGS = {
   en: {
-    'search.placeholder': 'search file, class, method…',
+    'search.placeholder': 'search endpoint, use-case, class, method, file…',
     'search.none': 'nothing found',
     'search.kind.file': 'file',
     'search.kind.class': 'class',
     'search.kind.method': 'method',
     'search.kind.function': 'function',
+    'search.kind.ep': 'entry point',
+    'search.kind.uc': 'use-case',
+    'search.more': '+{n} more — keep typing to narrow it down',
+    'search.outside': '{route} is answered by code outside this map',
+    'search.unsure': '{label} may answer this address first: its pattern could not be read',
+    'search.approx': 'nothing on this map is known to answer exactly {route}: what follows only looks like it',
     'toggle.stars': 'stars',
     'panel.entry_points': 'Entry points',
     'kind.http': 'HTTP',
@@ -475,6 +661,8 @@ const UI_STRINGS = {
     'kind.other': 'Other',
     'ep.route': 'route {route}',
     'ep.ucs': 'use-cases: {names}',
+    'ep.also': 'also at {routes}',
+    'ep.via': 'inherited: declared in {via}',
     'panel.stars': 'Stars',
     'star.stats': 'UC {uc}/{total} · imp {imp} · calls {calls}',
     'stars.none': 'No file qualifies yet — a file appears here once a use-case, an import or a call points at it.',
@@ -560,12 +748,18 @@ const UI_STRINGS = {
     'export.body': "Local status changes ({n}). Apply them to the status field of the use-cases in the repo's data file (via PR) to make them official:"
   },
   'pt-BR': {
-    'search.placeholder': 'buscar arquivo, classe, método…',
+    'search.placeholder': 'buscar endpoint, use-case, classe, método, arquivo…',
     'search.none': 'nada encontrado',
     'search.kind.file': 'arquivo',
     'search.kind.class': 'classe',
     'search.kind.method': 'método',
     'search.kind.function': 'função',
+    'search.kind.ep': 'ponto de entrada',
+    'search.kind.uc': 'use-case',
+    'search.more': '+{n} — continue digitando para afunilar',
+    'search.outside': '{route} é respondido por código fora deste mapa',
+    'search.unsure': '{label} pode responder a este endereço antes: o padrão não pôde ser lido',
+    'search.approx': 'nada neste mapa responde, com certeza, exatamente a {route}: o que segue é só parecido',
     'toggle.stars': 'estrelas',
     'panel.entry_points': 'Pontos de entrada',
     'kind.http': 'HTTP',
@@ -576,6 +770,8 @@ const UI_STRINGS = {
     'kind.other': 'Outros',
     'ep.route': 'rota {route}',
     'ep.ucs': 'use-cases: {names}',
+    'ep.also': 'também em {routes}',
+    'ep.via': 'herdado: declarado em {via}',
     'panel.stars': 'Estrelas',
     'star.stats': 'UC {uc}/{total} · imp {imp} · cham {calls}',
     'stars.none': 'Nenhum arquivo se qualifica ainda — um arquivo aparece aqui quando um use-case, um import ou uma chamada aponta para ele.',
@@ -1714,7 +1910,9 @@ function entryDetail(j){
   dbody.innerHTML = `<strong>${esc(ep.label)}</strong>
     <div class="muted">${esc(t('kind.' + ep.kind))}</div>` +
     (epRoute(ep) ? `<div class="muted">${esc(t('ep.route', {route: epRoute(ep)}))}</div>` : '') +
+    ((ep.also || []).length ? `<div class="muted">${esc(t('ep.also', {routes: ep.also.join(', ')}))}</div>` : '') +
     (ep.symbol ? `<div class="sym">${esc(ep.symbol)}</div>` : '') +
+    (ep.via ? `<div class="muted">${esc(t('ep.via', {via: ep.via}))}${ep.vi != null ? ' · ' + fileLink(ep.vi) : ''}</div>` : '') +
     `<div class="path">${esc(f.p)}</div>
     <div class="sym">${fileLink(ep.i)}</div>` +
     (names.length ? `<h3>${esc(t('panel.usecases'))}</h3><ul>` + names.map(n=>{
@@ -1876,7 +2074,10 @@ ephdr.addEventListener('click', function(){
 });
 eplist.addEventListener('click', e=>{
   const b = e.target.closest('[data-ep]'); if (!b) return;
-  activeEp = +b.dataset.ep;
+  pickEntryPoint(+b.dataset.ep);
+});
+function pickEntryPoint(j){
+  activeEp = j;
   treeRoot = null;
   flowPick = 'ep';
   const ep = ENTRY_POINTS[activeEp];
@@ -1887,7 +2088,7 @@ eplist.addEventListener('click', e=>{
     selected = ep.i; paintState(); centerOn(ep.i);
   }
   entryDetail(activeEp);
-});
+}
 
 // ==================== stars panel (most central files) ====================
 // A file qualifies only when something points at it: at least one use-case, one inbound
@@ -1930,36 +2131,54 @@ document.getElementById('starlist').addEventListener('click', e=>{
 });
 
 // ==================== search ====================
-const searchIndex = [];
-F.forEach((f,i)=>{
-  searchIndex.push({k:'file', t:f.p, i, sym:null});
-  f.c.forEach(c=>{ searchIndex.push({k:'class', t:c[0]+' — '+f.p, i, sym:null});
-    c[3].forEach(m=> searchIndex.push({k:'method', t:c[0]+'.'+m+' — '+f.p, i, sym:c[0]+'.'+m})); });
-  f.f.forEach(x=> searchIndex.push({k:'function', t:x[0]+' — '+f.p, i, sym:x[0]}));
-});
+// Ranked by rankSearch() (graph core). The index is built on the first use.
+const SEARCH_SHOWN = 40;
+let searchCache = null, searchAt = -1;
+function searchIndex(){ return searchCache || (searchCache = searchEntries(F, ENTRY_POINTS, UCS, i=>isMutedCat(F[i].g), DATA.outside_routes)); }
 input.addEventListener('input', ()=>{
-  const q = input.value.trim().toLowerCase();
+  const q = input.value.trim();
   searchHits = new Set();
+  searchAt = -1;
   if (q.length < 2){ results.style.display='none'; paintState(); return; }
-  const hits = [];
-  for (const e of searchIndex){
-    if (e.t.toLowerCase().includes(q)){ hits.push(e); if (hits.length > 400) break; }
-  }
-  hits.forEach(h=>{ if (pos[h.i]) searchHits.add(h.i); });
-  results.innerHTML = hits.slice(0,12).map((h,z)=>
-    `<button data-z="${z}"><span class="k">${esc(t('search.kind.' + h.k))}</span>${esc(h.t)}</button>`).join('') ||
+  const hits = rankSearch(searchIndex(), q);
+  hits.forEach(h=>{ if (h.i != null && h.k !== 'uc' && pos[h.i]) searchHits.add(h.i); });
+  const rest = hits.length - SEARCH_SHOWN;
+  results.innerHTML = hits.slice(0, SEARCH_SHOWN).map((h,z)=> h.k === 'note'
+    ? `<button data-z="${z}" class="note"><span class="k">!</span>${esc(t('search.' + h.why, {route: h.label, label: h.of}))}</button>`
+    : `<button data-z="${z}"><span class="k">${esc(t('search.kind.' + h.k))}</span>${esc(h.label)}` +
+    (h.k === 'uc' ? '' : `<span class="p">${esc(F[h.i].p)}</span>`) + `</button>`).join('') +
+    (rest > 0 ? `<button disabled>${esc(t('search.more', {n: rest}))}</button>` : '') ||
     `<button disabled><span class="k">—</span>${esc(t('search.none'))}</button>`;
   results.style.display = 'block';
+  results.scrollTop = 0;
   results._hits = hits;
+  if (hits.length) markHit(0);
   paintState();
 });
-results.addEventListener('click', e=>{
-  const b = e.target.closest('button[data-z]'); if (!b) return;
-  const h = results._hits[+b.dataset.z];
+function markHit(n){
+  const rows = results.querySelectorAll('button[data-z]');
+  if (!rows.length) return;
+  searchAt = (n + rows.length) % rows.length;
+  rows.forEach((b,z)=> b.classList.toggle('on', z === searchAt));
+  rows[searchAt].scrollIntoView({block:'nearest'});
+}
+input.addEventListener('keydown', e=>{
+  if (results.style.display !== 'block') return;
+  if (e.key === 'ArrowDown' || e.key === 'ArrowUp'){ e.preventDefault(); markHit(searchAt + (e.key === 'ArrowDown' ? 1 : -1)); }
+  else if (e.key === 'Enter' && searchAt >= 0){ e.preventDefault(); openHit(results._hits[searchAt]); }
+});
+function openHit(h){
+  if (h.k === 'note') return;        // it says where the address goes; choosing is left to the reader
   results.style.display = 'none';
+  if (h.k === 'uc'){ setUC(h.j); return; }
+  if (h.k === 'ep'){ pickEntryPoint(h.j); go('flow'); return; }
   if (!visible(h.i)){ document.getElementById('tgtests').checked = true; showMuted = true; }
   if (h.sym){ go('file', {i:h.i, sym:h.sym}); symDetail(); }
   else { if (scene!=='pac') go('pac'); else render(); selectFile(h.i); centerOn(h.i); }
+}
+results.addEventListener('click', e=>{
+  const b = e.target.closest('button[data-z]'); if (!b) return;
+  openHit(results._hits[+b.dataset.z]);
 });
 document.addEventListener('pointerdown', e=>{
   if (!results.contains(e.target) && e.target !== input) results.style.display = 'none';

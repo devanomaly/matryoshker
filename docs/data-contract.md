@@ -1120,8 +1120,8 @@ import path of the file, ...`). `tests/test_truth_python.py` starts a fresh Pyth
 layout and compares.
 
 In the viewer, the block between the sentinels `graph core` in `viewer/template.html`
-turns `calls` into both directions of every edge, builds the call trees.
-It is a set of pure functions with no DOM, run by `tests/test_viewer_graph.py`
+turns `calls` into both directions of every edge, builds the call trees and ranks the
+search. It is a set of pure functions with no DOM, run by `tests/test_viewer_graph.py`
 under bare `node`. *Calls* of one symbol and *Called by* of another are read off the same
 edge, so they cannot disagree.
 
@@ -1375,12 +1375,18 @@ substituted by the viewer. Keys and texts:
 
 | Key | en | pt-BR |
 |---|---|---|
-| `search.placeholder` | `search file, class, method…` | `buscar arquivo, classe, método…` |
+| `search.placeholder` | `search endpoint, use-case, class, method, file…` | `buscar endpoint, use-case, classe, método, arquivo…` |
 | `search.none` | `nothing found` | `nada encontrado` |
 | `search.kind.file` | `file` | `arquivo` |
 | `search.kind.class` | `class` | `classe` |
 | `search.kind.method` | `method` | `método` |
 | `search.kind.function` | `function` | `função` |
+| `search.kind.ep` | `entry point` | `ponto de entrada` |
+| `search.kind.uc` | `use-case` | `use-case` |
+| `search.more` | `+{n} more — keep typing to narrow it down` | `+{n} — continue digitando para afunilar` |
+| `search.outside` | `{route} is answered by code outside this map` | `{route} é respondido por código fora deste mapa` |
+| `search.unsure` | `{label} may answer this address first: its pattern could not be read` | `{label} pode responder a este endereço antes: o padrão não pôde ser lido` |
+| `search.approx` | `nothing on this map is known to answer exactly {route}: what follows only looks like it` | `nada neste mapa responde, com certeza, exatamente a {route}: o que segue é só parecido` |
 | `toggle.stars` | `stars` | `estrelas` |
 | `panel.entry_points` | `Entry points` | `Pontos de entrada` |
 | `kind.http` | `HTTP` | `HTTP` |
@@ -1391,6 +1397,8 @@ substituted by the viewer. Keys and texts:
 | `kind.other` | `Other` | `Outros` |
 | `ep.route` | `route {route}` | `rota {route}` |
 | `ep.ucs` | `use-cases: {names}` | `use-cases: {names}` |
+| `ep.also` | `also at {routes}` | `também em {routes}` |
+| `ep.via` | `inherited: declared in {via}` | `herdado: declarado em {via}` |
 | `panel.stars` | `Stars` | `Estrelas` |
 | `star.stats` | `UC {uc}/{total} · imp {imp} · calls {calls}` | `UC {uc}/{total} · imp {imp} · cham {calls}` |
 | `stars.none` | `No file qualifies yet — a file appears here once a use-case, an import or a call points at it.` | `Nenhum arquivo se qualifica ainda — um arquivo aparece aqui quando um use-case, um import ou uma chamada aponta para ele.` |
@@ -1491,7 +1499,7 @@ a `localStorage` key, so it MUST be the same string in every language.
   groups with no entries are not rendered. Entries keep the order of the array.
 - Each entry shows `label` and, below it, `symbol` (when not null) and the base name of
   `files[i].p`. When `route` is set and differs from `label`, a third line shows
-  `ep.route`. When `ucs` holds names other than `label` itself, a fourth line shows
+  `ep.route`, and one with `also` names the other addresses (`ep.also`). When `ucs` holds names other than `label` itself, a fourth line shows
   `ep.ucs` with at most three of them joined by ` · `, followed by `+N` for the rest
   (`+N` is a marker, not prose: it is not localized).
 - Clicking an entry sets it active (`activeEp`): in the Context scene the lens dims
@@ -1547,7 +1555,9 @@ Flow then falls back to the active use-case, if there is one.
 
 **The call tree follows symbols.** Its root is the entry point's `symbol` or the tree root,
 even when that calls nothing or the file has no such name: then it is one box. The whole
-file is the root only when no symbol is named. From a symbol it follows the calls inside
+file is the root only when no symbol is named. An inherited method has no code in the
+mounted class, so its tree starts at what it `runs` (6.1), or at `via` when it has
+no `runs`, plus the body of the mounted class; the other methods of that class stay out. From a symbol it follows the calls inside
 the file, collects the cross-file edges it reaches, and repeats from the symbols those
 arrive at, three levels deep. Breadth first: each symbol is opened once, at its shortest
 distance. A box is a file with the symbols the box above reached in it as its second line, so
@@ -1559,7 +1569,7 @@ dashed line, after the calls, and nothing is followed through it. At most 8 chil
 **Every method in the tree runs on an object of some class.** A class is the pair of its
 file and its name (`on`, section 8) from the root to the last box, so two classes of one
 name in two files are two classes; the name alone is only what a tooltip or a row shows. At
-the root it is the class of the symbol: the class itself for one of its
+the root it is the class of the symbol: the mounted class for an inherited route, the class itself for one of its
 methods. A call on the same object (`self`, section 8) keeps that class, however deep, and
 of its edges only the ones that hold for it (`on`) are followed, the edges inside the file
 and the ones that leave it being one set. A `Sub` therefore runs `Sub.go` where the code of
@@ -1681,6 +1691,40 @@ entirely from the embedded object; the pipeline computes nothing for it.
 
 ### 13.7 Search, and the symbol panel
 
+- The search covers entry points (label, every route, symbol), use-cases (name, actor),
+  files, classes, methods and functions. Accents and case do not count. Every word typed
+  must match.
+- Best match first: exact name, then prefix, then the start of a word inside a name
+  (`CamelCase` and `snake_case` are split), then anywhere in it, then the path. Ties go to
+  entry points, use-cases, classes, functions, files, methods, in that order, then to the
+  shorter label. A file of a muted category loses to an equal match elsewhere.
+- **Finding and answering are two questions.** A typed address finds routes by their text,
+  loosely: scheme, host and query string are ignored, case, accents and the slashes at the
+  ends do not count, a segment such as `12` matches `<pk>`, and an address still being typed
+  matches the routes it begins. These are suggestions. Which entry *answers* an address (a
+  word that starts with `/`) is decided apart, on the address as the framework reads it off
+  a request: as it was typed, with each run of `%XX` that is UTF-8 read once as its
+  characters (`%C3%A9` is `é`, `%2F` a slash, `%252F` the text `%2F`) and a run that is not
+  UTF-8 left as typed. The items of
+  `routes` (6.1) and `outside_routes` are asked in the order of their places, and the first
+  that takes it answers. A route takes an address when its `rx` matches it from end to end
+  (6.5), or, with no `rx`, when its text does, read as 6.5 reads it: the case and a slash
+  at the end count. The entries of the route that answers come first: the one that says the
+  HTTP method typed before the address, else the ones that say none.
+- When nothing is proved to answer, the list starts with a line that says why, and the
+  entry points below it are suggestions: `search.outside` when the first route to take the
+  address is one of `outside_routes`; `search.unsure` when a route that may take it comes
+  first and cannot be read (its `rx` is `""` or does not compile, or its text has a
+  converter this page does not know), for an address its text loosely fits, or, when the
+  route says `under` (6.5), for every address that begins with it: no route that comes
+  later is named as the one that answers such an address;
+  `search.approx` when no route takes the address as typed, when the one that does has no
+  entry for the method, or when an entry with no `routes`, hence no place in the order,
+  takes it by the text of its `route`: it could come before any other. That line is
+  selected, and Enter on it opens nothing: the reader picks an entry below it. `routes` and
+  `outside_routes` may both be absent.
+- The list shows a limited number of results and always says how many it left out
+  (`search.more`). Arrow keys move, Enter opens.
 - *Calls* and *Called by* of a symbol list both internal and cross-file edges, each a link
   to the other end; an edge whose other end is in a hidden category is counted
   (`detail.hidden`), and listed as soon as its category is shown. An edge that holds for

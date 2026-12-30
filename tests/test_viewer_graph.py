@@ -50,6 +50,8 @@ def run():
             f'const FILES={json.dumps(FILES)}, CALLS={json.dumps(CALLS)}, '
             f'EPS={json.dumps(EPS)}, UCS={json.dumps(UCS)};\n{core}'
             'const INDEX = indexCalls(FILES, CALLS);\n'
+            "const ENTRIES = searchEntries(FILES, EPS, UCS, i => FILES[i].p.startsWith('tests/'));\n"
+            "const names = q => rankSearch(ENTRIES, q).filter(e => e.k !== 'note').map(e => e.label);\n"
             f'process.stdout.write(JSON.stringify({expression}));\n')
     return call
 
@@ -340,3 +342,204 @@ def test_routes_a_view_inherits_have_their_own_trees(run):
 def test_a_tree_says_how_many_branches_it_left_out(run):
     top = run('buildCallTree(INDEX, {i: 0, starts: null}, 6, 1)')
     assert (len(top['kids']), top['extra']) == (1, 1)
+
+
+@pytest.mark.parametrize('query, first', [
+    ('LoanService', 'LoanService'),               # the class before its file and its test
+    ('loan', 'GET /api/loans/'),
+    ('borrow', 'POST /api/books/<pk>/borrow/'),
+    ('/api/books/12/borrow/', 'POST /api/books/<pk>/borrow/'),
+    ('POST https://shop.example/api/books/7/borrow?x=1', 'POST /api/books/<pk>/borrow/'),
+    ('/v1/books/7/borrow', 'POST /api/books/<pk>/borrow/'),
+    ('sessao', 'Sessão de empréstimo'),
+    ('core mail', 'mail.py'),
+])
+def test_what_was_meant_comes_first(run, query, first):
+    assert run(f'names({json.dumps(query)})')[0] == first
+
+
+# As the django-drf parser writes them: [place in the resolver, address, verbs], and the
+# pattern of the address when it was a regular expression.
+BOOKS = [('Books', [[0, '/api/books', []]]), ('Books.list', [[1, '/api/books/', ['GET']]]),
+         ('Books.create', [[2, '/api/books/', ['POST']]]),
+         ('Books.long_report', [[3, '/api/books/long_report/', ['GET']]]),
+         ('Books.retrieve', [[4, '/api/books/<pk>/', ['GET']],
+                             [9, '/v2/books/<int:pk>/', ['PUT']]]),
+         ('Books.late', [[5, '/api/books/late/', ['GET']]]),
+         ('Shout', [[6, '/API/books/', ['GET']]]),
+         ('Pages', [[20, '/<path:rest>', []]]),
+         ('Site.home', [[7, '/(en|pt)/home/', ['GET'], '(?:en|pt)/home/']]),
+         ('Site.old', [[8, '/v<[0-9]+>/old/', ['GET'], 'v(?:[0-9]+)/old/']])]
+
+
+@pytest.mark.parametrize('query, first', [
+    ('GET /api/books/long_report/', 'Books.long_report'),
+    ('/api/books/12/', 'Books.retrieve'),
+    ('GET /api/books/late/', 'Books.retrieve'),          # `late` is never reached: <pk> is first
+    ('GET /api/books/', 'Books.list'),
+    ('POST /api/books/', 'Books.create'),
+    ('/api/books/', 'Books.list'), ('/api/books', 'Books'),     # the slash at the end counts
+    ('GET /API/books/', 'Shout'),                        # and so does the case
+    ('DELETE /API/books/', ['approx']),                  # the route is Shout's, which has no DELETE
+    ('GET /Api/books/', 'Pages'), ('GET /api/books/late', 'Pages'),
+    ('PUT /v2/books/7/', 'Books.retrieve'),
+    ('GET /v2/books/seven/', 'Pages'),                   # <int:pk> takes digits only
+    ('/en/home/', 'Site.home'), ('/fr/home/', 'Pages'), ('/v3/old/', 'Site.old'),
+])
+def test_an_address_opens_what_answers_it(run, query, first):
+    """The first line is what Enter opens: the entry that answers, or a line that says why
+    none is known to."""
+    entries = [{'label': name, 'kind': 'http', 'i': 0, 'symbol': name, 'route': routes[0][1],
+                'routes': routes} for name, routes in BOOKS]
+    found = run(f"""rankSearch(searchEntries(FILES, {json.dumps(entries)}, [], i => false),
+                    {json.dumps(query)}).map(e => e.k === 'note' ? [e.why] : e.label)""")
+    assert found[0] == first
+
+
+@pytest.mark.parametrize('route, address, score', [
+    ('/a/<pk>/', '/a/7', 0), ('/a/<int:pk>/', '/a/7/', 0), ('/a/<int:pk>/', '/a/x/', -1),
+    ('/a/<path:rest>', '/a/b/c', 0), ('/(en|pt)/a/', '/pt/a/', 0), ('/(en|pt)/a/', '/fr/a/', -1),
+    ('/v<[0-9]+>/a/', '/v2/a/', 0), ('/v<[0-9]+>/a/', '/vx/a/', -1), ('/v.1/a', '/vx1/a', -1),
+    ('/a/{id}/b', '/a/9/b/', 0), ('/a/<pk>/b/', '/a/7', 1), ('/a/books/', '/a/bo', 1),
+    ('/a/books/', '/a/bo/', -1), ('/a/', '/a/b/', -1), ('/x<[a-z>/', '/xb/', 0),
+])
+def test_what_a_route_takes(run, route, address, score):
+    assert run(f'routeScore(routePattern({json.dumps(route)}), {json.dumps(address)})') == score
+
+
+# Routes whose text does not say what they take carry the rule as a fourth item: a regular
+# expression for the address after its first slash, or "" when it could not be written.
+DIGITS = ['digits', [[0, '/obj/<pk>/', ['GET'], r'obj/(\d+)/']]]
+BYNAME = ['byname', [[1, '/obj/<slug:name>/', ['GET']]]]
+
+
+def found(run, routes, query, outside=None):
+    """The labels the search lists for an address; a line that opens nothing is [why, text]."""
+    entries = [{'label': name, 'kind': 'http', 'i': 0, 'symbol': name, 'route': routes[0][1],
+                'routes': routes} for name, routes in routes]
+    return run(f"""rankSearch(searchEntries(FILES, {json.dumps(entries)}, [], i => false,
+                   {json.dumps(outside)}), {json.dumps(query)})
+                   .filter(e => e.k === 'ep' || e.k === 'note').map(e => e.k === 'note' ? [e.why, e.label] : e.label)""")
+
+
+NEAR = ['digits', 'byname']                         # both look like it, and neither is said to answer
+
+
+@pytest.mark.parametrize('query, listed', [
+    ('/obj/42/', ['digits', 'byname']),             # both take it: the first in the order answers
+    ('/obj/foo/', ['byname', 'digits']),            # the rule of `digits` refuses it
+    ('https://shop.example/obj/foo/?page=2', ['byname', 'digits']),
+    # no route takes an address without its last slash, or one that is still being typed
+    ('/obj/42', [['approx', '/obj/42']] + NEAR), ('GET /obj/foo', [['approx', 'GET /obj/foo']] + NEAR),
+    ('/ob', [['approx', '/ob']] + NEAR), ('/obj/4x', [['approx', '/obj/4x']] + NEAR),
+    ('/OBJ/42/', [['approx', '/OBJ/42/']] + NEAR),
+    ('obj/42/', NEAR),                              # no address: a text like any other
+])
+def test_a_route_takes_only_what_its_rule_takes(run, query, listed):
+    """What answers comes first; the rest only looks like the address, and when nothing
+    answers the first line says so."""
+    assert found(run, [DIGITS, BYNAME], query) == listed
+
+
+@pytest.mark.parametrize('routes, query, listed', [
+    # the text of two routes is the same and their rules are not
+    ([['digits', [[0, '/obj/<pk>/', [], r'obj/[0-9]+/']]], ['letters', [[1, '/obj/<pk>/', [], 'obj/[a-z]+/']]]],
+     '/obj/foo/', ['letters', 'digits']),
+    # a rule is read as it is written: this one wants a capital
+    ([['upper', [[0, '/Obj/<pk>/', [], r'Obj/(\d+)/']]], BYNAME], '/obj/42/', ['byname', 'upper']),
+    ([['upper', [[0, '/Obj/<pk>/', [], r'Obj/(\d+)/']]], BYNAME], '/Obj/42/', ['upper', 'byname']),
+    # the rule takes more than the text shows: a part that may be absent
+    ([['archive', [[0, '/archive/', [], r'archive(/\d+)?/']]], ['pages', [[1, '/<path:rest>', []]]]],
+     '/archive/2024/', ['archive', 'pages']),
+    ([['archive', [[0, '/archive/', [], r'archive(/\d+)?/']]], ['pages', [[1, '/<path:rest>', []]]]],
+     '/archive/may/', ['pages']),
+    # the same address under two methods, both with the rule
+    ([['read', [[0, '/obj/<pk>/', ['GET'], r'obj/(\d+)/']]], ['write', [[1, '/obj/<pk>/', ['POST'], r'obj/(\d+)/']]]],
+     'POST /obj/7/', ['write', 'read']),
+])
+def test_the_rule_decides_and_not_the_text(run, routes, query, listed):
+    assert found(run, routes, query) == listed
+
+
+@pytest.mark.parametrize('rule', ['', r'obj/(?P<pk>\d+)/', 'obj/(', None])
+def test_a_rule_that_cannot_be_read_is_said_and_not_guessed(run, rule):
+    """ "" is a rule the parser could not write; one this page cannot compile is no better."""
+    first = ['odd', [[0, '/obj/<pk>/', []] + ([] if rule is None else [rule])]]
+    listed = found(run, [first, BYNAME], '/obj/foo/')
+    if rule is None:                                # no rule at all: the text is the rule
+        assert listed == ['odd', 'byname']
+    else:
+        assert listed == [['unsure', '/obj/<pk>/'], 'odd', 'byname']
+    # an address its text does not fit is not its business
+    assert found(run, [first, BYNAME], '/other/') == []
+    assert found(run, [first, BYNAME], '/ob') == [['approx', '/ob'], 'odd', 'byname']
+
+
+@pytest.mark.parametrize('outside, query, listed', [
+    ([[0, '/same/', []]], '/same/', [['outside', '/same/'], 'hidden']),
+    ([[2, '/same/', []]], '/same/', ['hidden']),                  # the project is asked first
+    ([[0, '/same/', []]], '/sam', [['approx', '/sam'], 'hidden']),   # still being typed
+    ([[0, '/same/<pk>/', [], r'same/(\d+)/']], '/same/', ['hidden']),
+    ([[0, '/<path:rest>', [], '']], '/same/', [['unsure', '/<path:rest>'], 'hidden']),
+    ([[0, '/away/', []]], '/away/', [['outside', '/away/']]),     # nothing of the map answers
+    ([], '/same/', ['hidden']), (None, '/same/', ['hidden']),
+])
+def test_an_address_answered_outside_the_map_opens_nothing_silently(run, outside, query, listed):
+    assert found(run, [['hidden', [[1, '/same/', ['GET']]]]], query, outside) == listed
+
+
+def test_a_line_that_says_where_an_address_goes_is_no_result(run):
+    """It has no file and no entry behind it, so nothing can be opened or filtered by it."""
+    entries = [{'label': 'hidden', 'kind': 'http', 'i': 0, 'symbol': 'hidden', 'routes': [[1, '/same/', []]]}]
+    hits = run(f"""rankSearch(searchEntries(FILES, {json.dumps(entries)}, UCS, i => false, [[0, '/same/', []]]), '/same/')
+                   .map(e => [e.k, e.i, e.j === undefined ? null : e.j, e.sym])""")
+    assert hits == [['note', None, None, None], ['ep', 0, 0, None]]
+    assert run("searchEntries(FILES, EPS, UCS, i => false, [[0, '/same/', []]]).filter(e => e.k === 'out').length") == 1
+    assert run("names('same')") == [] and run("names('/api/books/')")[0] == 'GET /api/books/'
+    # routes that came without a place in the order are found, and prove nothing
+    assert run("rankSearch(ENTRIES, '/api/books/').slice(0, 2).map(e => e.why || e.label)") == [
+        'approx', 'GET /api/books/']
+    # one of them may come before any route that has a place: where it takes the address,
+    # the placed route that takes it too is not proved to answer
+    mixed = EPS + [{'label': 'any', 'kind': 'http', 'i': 0, 'symbol': 'LoanView',
+                    'routes': [[0, '/api/<str:x>/', []]]}]
+    first = "rankSearch(searchEntries(FILES, %s, UCS, i => false), '%s')[0]" % (json.dumps(mixed), '%s')
+    assert run(first % '/api/books/')['why'] == 'approx'
+    assert run(first % '/api/shelves/')['label'] == 'any'
+
+
+@pytest.mark.parametrize('rule, address, takes', [
+    (r'a/(\d+)/', '/a/7/', True), (r'a/(\d+)/', '/a/7', False), (r'a/(\d+)/', '/a/x/', False),
+    (r'a/(\d+)/', '/A/7/', False), (r'a/(\d+)', '/a/7/', False), (r'a/(\d+)', '/a/7', True),
+    # no rule: the text is the rule, and it is read as it is written too
+    (None, '/a/7/', True), (None, '/a/7', False), (None, '/A/7/', False), (None, '/a/7/8/', False),
+    # a rule that cannot be read: maybe, for what the text looks like
+    ('', '/a/x/', None), ('', '/A/x', None), ('', '/b/', False), ('a/(', '/a/x/', None),
+])
+def test_what_a_route_takes_exactly(run, rule, address, takes):
+    assert run(f"routeTakes(routePattern('/a/<pk>/', {json.dumps(rule)}), {json.dumps(address)})") is takes
+
+
+@pytest.mark.parametrize('route, address, takes', [
+    ('/a/<int:pk>/', '/a/7/', True), ('/a/<int:pk>/', '/a/x/', False),
+    ('/a/<slug:s>/', '/a/b-c_1/', True), ('/a/<slug:s>/', '/a/b.c/', False),
+    ('/a/<path:rest>', '/a/b/c', True), ('/a/<str:s>/', '/a/b/c/', False),
+    ('/a/<uuid:u>/', '/a/0f0f0f0f-0f0f-0f0f-0f0f-0f0f0f0f0f0f/', True), ('/a/<uuid:u>/', '/a/7/', False),
+    ('/', '/', True), ('/a.b/', '/axb/', False), ('/a/{id}/', '/a/{id}/', True),
+    # a converter this page does not know, or what is no converter at all: it cannot say
+    ('/a/<hex:n>/', '/a/ff/', None), ('/v<[0-9]+>/', '/v2/', None), ('/a/{id}/', '/a/7/', False),
+])
+def test_an_address_with_no_rule_is_read_as_the_contract_reads_it(run, route, address, takes):
+    assert run(f'routeTakes(routePattern({json.dumps(route)}), {json.dumps(address)})') is takes
+
+
+def test_the_ranking_never_drops_a_match(run):
+    """What the panel shows is capped; what the search found is not."""
+    found = run("names('loan')")
+    assert {'LoanView', 'LoanService', 'LoanServiceTest', 'loans.py', 'test_loans.py',
+            'LoanService.open'} <= set(found)
+
+
+def test_a_test_loses_only_to_an_equal_match(run):
+    assert run("names('LoanServiceTest')")[0] == 'LoanServiceTest'
+    assert run("names('')") == [] and run("names('zzz')") == []
