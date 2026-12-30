@@ -152,7 +152,8 @@ viewer actually do, so nobody reads more into a chip than it carries:
   `--strict` exits 3), a hop whose *symbol* is no longer declared in its file is
   **warned** (`unverified symbol [...]: …`) but still counted, still drawn, and never
   fails `--strict`. A renamed method under a `human-verified` entry is therefore a
-  warning you must read, not an error.
+  warning you must read, not an error, unless the repository runs `pipeline/check.py`,
+  which fails on both.
 - **The header's commit and date are config values** (`commit`, `date` in
   `config/<repo>.json`), typed by hand. Nothing reads git. The live demo shows
   `0000000` because that is what `config/example.json` says.
@@ -163,15 +164,17 @@ viewer actually do, so nobody reads more into a chip than it carries:
 
 ### Keeping a registry current
 
-There is no automatic freshness check yet (the CI gate is `docs/ROADMAP.md` item 2).
-The routine that works with what exists today:
+`pipeline/check.py` fails when a citation no longer resolves, as a pre-commit hook or a
+GitHub action (README, *Keep the registry honest in CI*). It cannot tell whether the
+explanation still holds. The routine for that part:
 
 1. **Same PR.** A change to a file that a use-case cites touches the registry in the
    same pull request — a fixed citation, a new hop, a status set to `outdated`. The
    reverse index in the viewer (*Use-cases passing here* on the file) and
    `grep -n "<path>" data/<repo>/usecases.json` both tell you which entries to look at.
-2. **Rebuild with `--strict` and read stderr.** Dropped citations stop the build; every
-   `unverified symbol` line is a citation to fix before the map is trusted.
+2. **Run the check.** `python pipeline/check.py --repo <repo> --ucs <registry>` names every
+   citation to a file or symbol that is gone. A registry with a `usecases.lock.json` also
+   fails when the cited code changed: re-read those use-cases, then `--seal`.
 3. **Re-read against the extraction.** Select the use-case, open the Symbols scene of
    each hop's file, compare the hop list with *Calls* / *Called by*. Role text that the
    code no longer supports is a human find; nothing warns about it.

@@ -140,7 +140,9 @@ first entry when you have read the code for one behavior.
 fixture, including the build counters to check and what a wrong citation prints;
 [CONTRIBUTING.md](CONTRIBUTING.md) has the hop grammar and the status rule. Build with
 `--strict` once the registry exists: a hop whose file does not resolve then stops the
-build (exit 3) instead of silently drawing a shorter flow.
+build (exit 3) instead of silently drawing a shorter flow. To hold every pull request to
+it, add the pre-commit hook or the GitHub action of the README's *Keep the registry honest
+in CI*: it also fails on a symbol that is gone, and needs no build.
 
 ## 3. The four steps, standalone
 
