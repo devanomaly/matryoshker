@@ -254,6 +254,15 @@ router = Own()
 router.register("books", views.Books, basename="b")
 urlpatterns = router.urls
 '''}, [('GET', '/only/'), ('GET', '/books/'), ('GET', '/books/7/')]),
+    'a router class with a constructor of its own': ({'urls.py': ROUTER + PATHS + '''
+class Own(SimpleRouter):
+    def __init__(self, name):
+        super().__init__(trailing_slash=False)
+router = Own("main")
+router.register("books", views.Books, basename="b")
+urlpatterns = [path("api/", include(router.urls))]
+'''}, [('GET', '/api/books'), ('GET', '/api/books/'), ('GET', '/api/books/7'),
+       ('GET', '/api/books/7/')]),
     'a router that adds to the standard urls': ({'urls.py': ROUTER + PATHS + '''
 class Own(DefaultRouter):
     def get_urls(self):

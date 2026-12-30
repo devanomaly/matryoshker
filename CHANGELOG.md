@@ -55,6 +55,11 @@ All notable changes to this project are documented in this file.
   it. A list handed to code that is not followed, an `@action` whose `detail` is computed
   and a converter whose `to_python` may refuse are no longer guessed: the first two are
   drops that leave an unknown in their place, the third an empty `rx`.
+- **A router that is not the REST framework's own gives no definite address.** A nested
+  router called through an alias, a subclass or keyword arguments keeps its routes under
+  the parent's registration, and the routes of any router whose constructor is a library's,
+  or the project's own `__init__`, carry an empty `rx` instead of a pattern that was
+  guessed.
 - **Python edges say nothing where the source does not decide.** An object made in sight
   wins over its annotation; an annotation several classes implement leaves a mention of the
   annotated class, a name bound in code that may not run makes no edge, and both are

@@ -805,7 +805,15 @@ registrations of the other router, with the routes the router that received them
 alias counts and a homonym does not. HTTP methods may be in a constant.
 
 **Router classes.** A router gives the standard routes only when the `get_urls` that runs
-is the REST framework's own. A class of the project that defines `get_urls` is read when
+is the REST framework's own, and the patterns of those routes only when the constructor
+is: a `SimpleRouter` or a `DefaultRouter`, by whatever name the module imports it, or a
+class of the project with no other base outside the project and no `__init__` of its own.
+The routes of a router made any other way (a class of a library, a name the source does
+not resolve) are emitted with an empty `rx`, at the address the source shows. One whose
+class is a `Nested*Router` hangs them off its parent's registration, read from
+`parent_router` and `parent_prefix`, by name or by position, and from `lookup`; a part the
+call does not show reads `{}` in the address. A class of the project that defines
+`get_urls` is read when
 it builds one list in a straight line (literals, `+`, `+=`, `.append`, `.extend`, `.insert`,
 a second name for the list, a helper function or method of the project):
 `super().get_urls()` there is what the next
@@ -827,8 +835,9 @@ a format suffix is never left out for its address alone. When a change to a list
 pattern at a place the source does not give (`insert` at a computed index), stderr says
 where, and the pattern is emitted with an empty `rx`: it hides nothing and nothing hides it.
 So is a pattern under a prefix the source does not show: one given to `i18n_patterns` or
-to a decorator, a route of a nested router, a viewset registered at a prefix or looked up
-by a pattern that is not literal.
+to a decorator, a route of a router that is not made by the REST framework's own
+constructor (a nested one included), a viewset registered at a prefix or looked up by a
+pattern that is not literal.
 
 **What it emits**, all of `kind` `http`:
 
