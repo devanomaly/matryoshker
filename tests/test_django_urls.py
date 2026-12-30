@@ -370,9 +370,9 @@ def test_a_nested_router_under_a_mount_keeps_its_routes_through_a_strict_build(t
     is called in the module and however it is given its arguments: Django serves
     `/api/parents/1/children/` for each of these and answers 404 at `/api/children/`. None
     is a drop, so `--strict` lets the build go on. The patterns are the library's own: each
-    of these routes says that it does not know what it takes, and where the source does not
-    show the parent's registration (`shown`) its address is not the one of a router mounted
-    alone."""
+    of these routes says that it does not know what it takes beyond the mount, and where the
+    source does not show the parent's registration (`shown`) its address is not the one of
+    a router mounted alone."""
     files = dict(NESTED, **{'urls.py': NESTED['urls.py'] % made})
     step(tmp_path, 'prep_extra.py', 'extra.json', *extraction(tmp_path, files), '--strict')
     extra = json.loads((tmp_path / 'extra.json').read_text(encoding='utf-8'))
@@ -382,9 +382,9 @@ def test_a_nested_router_under_a_mount_keeps_its_routes_through_a_strict_build(t
     assert [(symbol, route[1:]) for route, symbol in routes[:2]] == [
         ('Parents.list', ['/api/parents', ['GET'], 'api/parents/']),
         ('Parents.retrieve', ['/api/parents/<pk>', ['GET'], 'api/parents/(?:[^/.]+)/'])]
-    nested = [(symbol, route[1], route[3]) for route, symbol in routes[2:]]
-    assert [(symbol, rx) for symbol, _, rx in nested] == [
-        ('Children.list', ''), ('Children.retrieve', '')]
+    nested = [(symbol, route[1], route[3:]) for route, symbol in routes[2:]]
+    assert [(symbol, rest) for symbol, _, rest in nested] == [
+        ('Children.list', ['', 'api/']), ('Children.retrieve', ['', 'api/'])]
     if shown:
         assert [address for _, address, _ in nested] == [
             '/api/parents/<parent_pk>/children', '/api/parents/<parent_pk>/children/<pk>']

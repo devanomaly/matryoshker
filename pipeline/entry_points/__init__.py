@@ -14,9 +14,10 @@ indices. It may add `route` (when the label is more than the route), `via` (the 
 that really declares the symbol, when it is inherited), `via_path` (its file), `runs`
 (the (path, symbol) pairs an inherited symbol leads to in the project) and `routes`, a list
 of [place in the framework's order, address, verbs], with the pattern of the address as a
-fourth item when the address does not show all of it. `outside` lists, in the same form,
-the routes answered by code the map does not hold. `drops` is how many routes the parser
-could not map; it reports each on stderr itself, and `--strict` counts them.
+fourth item when the address does not show all of it, and after an empty one the pattern of
+the part that is known, when the address is not the source's. `outside` lists, in the same
+form, the routes answered by code the map does not hold. `drops` is how many routes the
+parser could not map; it reports each on stderr itself, and `--strict` counts them.
 
 Reference: docs/data-contract.md, section 6.
 """

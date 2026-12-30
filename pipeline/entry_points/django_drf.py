@@ -18,7 +18,8 @@ always takes is left out, and so is one that nothing mounts; both are listed on 
 A pattern answered outside the project (a framework view, an installed package) keeps its
 place in that order and goes to `outside_routes`, since it can take an address from a
 route of the map. A route whose address does not show all its pattern demands carries the
-pattern as well (`rx`).
+pattern as well (`rx`), and one whose address the source does not show carries how its
+pattern begins (`under`).
 
 What is specific to the framework is the tables below and the names `path`, `include`,
 `register`, `as_view` and `action`, recognized through any alias; resolving a name to its
@@ -430,8 +431,8 @@ def path_piece(route, endpoint, converters):
     return UNKNOWN if found is None else Piece(found.text, found.settled, plain)
 
 
-class Mount(namedtuple('Mount', 'route shape maybe rx groups plain loose suffix',
-                       defaults=('', '', False, '', 0, True, False, False))):
+class Mount(namedtuple('Mount', 'route shape maybe rx groups plain loose suffix under',
+                       defaults=('', '', False, '', 0, True, False, False, None))):
     """Where a pattern hangs.
 
     `route` is its address as shown and `shape` the same as `covers` compares it. `maybe`:
@@ -439,6 +440,8 @@ class Mount(namedtuple('Mount', 'route shape maybe rx groups plain loose suffix'
     to get this far, None when it has no portable form, with `groups` groups in it; `plain`
     says that `route` alone tells as much. `loose`: its place among the other patterns, or
     what it takes, is not known. `suffix`: the REST framework adds a format suffix here.
+    `under`: the pattern of the prefix as far as the source shows it, when `route` goes on
+    with something the source does not show; else None.
     """
 
     def shown(self, route, shape):
@@ -465,8 +468,9 @@ class Mount(namedtuple('Mount', 'route shape maybe rx groups plain loose suffix'
 
     def unsure(self):
         """The same place under a prefix the source does not show: what it takes is not
-        known."""
-        return self._replace(rx=None, plain=False, loose=True)
+        known, only that Django matched the prefix this far before it tried it."""
+        under = self.rx if self.rx is not None else self.under or ''
+        return self._replace(rx=None, plain=False, loose=True, under=under)
 
     def below(self):
         """Where the routes of a viewset registered here begin: after one slash."""
@@ -474,10 +478,11 @@ class Mount(namedtuple('Mount', 'route shape maybe rx groups plain loose suffix'
 
     def item(self, place, verbs):
         """`[place, address, verbs]`, and the pattern when the address is not all of it:
-        '' when there is no telling whether this is what answers."""
+        '' when there is no telling whether this is what answers, then with `under` when
+        the address itself is not what the source shows."""
         route = '/' + self.route.lstrip('/')
         if self.loose or self.rx is None:
-            return [place, route, list(verbs), '']
+            return [place, route, list(verbs), ''] + ([] if self.under is None else [self.under])
         return [place, route, list(verbs)] + ([] if self.plain else [self.rx])
 
 
@@ -1297,14 +1302,15 @@ class Urls:
     def _subtree(self, chain, mount, name):
         """Patterns this parser does not see, mounted at `mount`: an installed package, or
         source it could not follow. Whether they take an address under it is not known, so
-        they neither hide a later pattern nor are hidden. `name` says what answers, None
-        when it was reported already."""
+        they neither hide a later pattern nor are hidden. Their addresses, the mount and
+        anything after it, show what is known of them as far as the mount's own did. `name`
+        says what answers, None when it was reported already."""
         if name is not None:
             self.external.append((mount.route, name))
         self.mounts += 1
         for rest in ('', '<path:rest>'):
-            self._add(chain, None, None, mount.shown(rest, rest).unsure(), pattern=rest,
-                      outside=name or '')
+            self._add(chain, None, None, mount.shown(rest, rest).unsure()._replace(
+                under=mount.under), pattern=rest, outside=name or '')
 
     # ------------------------------------------------------------ routers
 

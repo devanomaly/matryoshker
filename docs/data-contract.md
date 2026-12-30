@@ -635,7 +635,7 @@ points and no `urls.py`. The v1 `endpoints` key no longer exists.
 | `also` | array of strings, optional | The other routes the same symbol is mounted at. Absent when there is one. |
 | `via` | string, optional | Set when `symbol` is inherited: where the behavior is really declared — `Class.method` of a file of the map, or the name of a framework class. |
 | `vi` | integer, optional | File of `via`, when it is in the map. |
-| `routes` | array of `[place, address, verbs]` or `[place, address, verbs, rx]`, optional | Every address a parser gave for this symbol: its place in the order the framework tries them, the address, and the HTTP methods it answers there (`[]` when not known). `rx` is there only when the address as it reads does not say exactly what it takes: the pattern of 6.5, or `""` when no pattern can say it. The same address may come twice with two patterns. The search decides with it which entry answers an address (13.7). |
+| `routes` | array of `[place, address, verbs]`, `[place, address, verbs, rx]` or `[place, address, verbs, "", under]`, optional | Every address a parser gave for this symbol: its place in the order the framework tries them, the address, and the HTTP methods it answers there (`[]` when not known). `rx` is there only when the address as it reads does not say exactly what it takes: the pattern of 6.5, or `""` when no pattern can say it. `under` comes after an empty `rx` when the address itself is not what the source shows: the pattern of the part that is known (6.5). The same address may come twice with two patterns. The search decides with it which entry answers an address (13.7). |
 | `broken` | `"no_symbol"` \| `"ambiguous_symbol"`, optional | Set when a use-case cites `symbol` and the file is proved not to have it (5.4): the registry names that place, and nothing can be drawn from it. Such an entry never has `via`, `vi` or `runs`. An entry that cites a whole file (`symbol: null`) never has it. |
 | `runs` | array of `[file, symbol]`, optional | Set when `symbol` is inherited: the methods of the project that serving it runs on the same object — its declaration and the hooks reached from it, each where it is declared. Its call tree starts there (13.4). |
 
@@ -837,7 +837,9 @@ where, and the pattern is emitted with an empty `rx`: it hides nothing and nothi
 So is a pattern under a prefix the source does not show: one given to `i18n_patterns` or
 to a decorator, a route of a router that is not made by the REST framework's own
 constructor (a nested one included), a viewset registered at a prefix or looked up by a
-pattern that is not literal.
+pattern that is not literal. Such a route says how its pattern begins (`under`, 6.5): the
+prefix Django had matched where the source stopped showing it, which is the mount of the
+list, of the `include` or of the router.
 
 **What it emits**, all of `kind` `http`:
 
@@ -859,7 +861,8 @@ the pattern really takes travels beside it as `rx` (6.5).
 named in `ignore_views` — is an item of `outside_routes` (section 8), in its place. A
 subtree the parser cannot see into — an included package, `admin.site.urls`, `static(...)`,
 anything it could not follow — is two items with an empty `rx`: its mount, and its mount
-followed by `<path:rest>`.
+followed by `<path:rest>`. Their text is what is known of them; they say `under` only when
+the mount itself hangs under a prefix the source does not show.
 
 An inherited method also says what it `runs`: methods reached through `self` and `super()`,
 looked up from the mounted class, so an override counts and the version it replaces does
@@ -915,6 +918,12 @@ that **Python's `re` and a JavaScript `RegExp` (with no flag, or with `u`) read 
   its text does not show and refuse some that it shows; a reader takes it for a candidate
   and concludes nothing from it. The same holds for a route whose place is not known and
   for a subtree the parser cannot see into (6.4).
+- **`""` followed by `under`** (an item of five): the address is not what the source shows
+  either, so its text says nothing of what the route takes. `under` is a pattern of the
+  same kind for the part that is known, matched at the start only: the route may answer any
+  address that begins with it (`re.match(under, address[1:])`,
+  `new RegExp('^(?:' + under + ')').test(address.slice(1))`), and no other. An empty `under`
+  is any address.
 
 `pipeline/entry_points/portable.py` writes it from the pattern as the parser of `re`
 itself reads it, so an escape or a class means what Python means:
@@ -2135,7 +2144,9 @@ entirely from the embedded object; the pipeline computes nothing for it.
   entry points below it are suggestions: `search.outside` when the first route to take the
   address is one of `outside_routes`; `search.unsure` when a route that may take it comes
   first and cannot be read (its `rx` is `""` or does not compile, or its text has a
-  converter this page does not know), for an address its text loosely fits;
+  converter this page does not know), for an address its text loosely fits, or, when the
+  route says `under` (6.5), for every address that begins with it: no route that comes
+  later is named as the one that answers such an address;
   `search.approx` when no route takes the address as typed, when the one that does has no
   entry for the method, or when an entry with no `routes`, hence no place in the order,
   takes it by the text of its `route`: it could come before any other. That line is
@@ -2199,5 +2210,5 @@ defaulting `route` to `null` and `ucs` to `[]`.
 |---|---|
 | 2026-09 | Entry points: `route` and `ucs` added (6.1); the merge keeps every source's contribution instead of discarding all but the first, so a declared label survives a route parser (6.2); the sort gained `route` as its first text key; the panel shows the route and the declaring use-cases (13.3) with the new UI strings `ep.route` and `ep.ucs` (13.2). |
 | 2026-09 | Frames: a use-case may declare the call stack behind its hops (4.4), emitted as the optional `ucs[].frames` (7.4) with a derived depth, a status capped at the use-case's and an edge checked against the import graph in five proof states. A registry without `frames` produces the same `data.json` bytes as before. `--strict` also fails on a dropped frame and on a hop no frame cites (10.3, 11); the Flow scene gains an opt-in stack view behind a toggle (13.5) with the `flow.stack.*` and `detail.frames` UI strings (13.2). |
-| 2026-12 | Python files are read again with `ast` when `--repo` is given (8.2): imports inside functions and through `__init__`, inheritance, and classes handed over as arguments; `calls` edges may carry a trailing `extra` object. The `django-drf` parser follows the project's url configuration (6.4) and emits one entry per method; entry points may carry `also`, `via` and `vi` (6.1). New `check.py` (10.7). Viewer: call trees start at the symbol (13.4), ranked search over routes and use-cases (13.7), callers from other files, a legend for dashed edges (13.5). Inherited routes carry `runs` (6.1), so each one has its own call tree, and every parsed route is in `routes` with its place and verbs. A cited path no longer falls back to a file of the same name in another folder (5.3), and a bare file name is a file at the root. A route may carry the pattern of what it takes, and `outside_routes` lists the addresses code outside the map answers (6.1, 6.5); an edge may say `self`, whose object decides the method (8); a use-case may list its `broken` citations (7); `python_roots` names import folders (3.1). `<` is embedded as `\u003c` (8). An `extra.json` without the new keys still loads, and a build without `--repo` resolves calls as before. |
+| 2026-12 | Python files are read again with `ast` when `--repo` is given (8.2): imports inside functions and through `__init__`, inheritance, and classes handed over as arguments; `calls` edges may carry a trailing `extra` object. The `django-drf` parser follows the project's url configuration (6.4) and emits one entry per method; entry points may carry `also`, `via` and `vi` (6.1). New `check.py` (10.7). Viewer: call trees start at the symbol (13.4), ranked search over routes and use-cases (13.7), callers from other files, a legend for dashed edges (13.5). Inherited routes carry `runs` (6.1), so each one has its own call tree, and every parsed route is in `routes` with its place and verbs. A cited path no longer falls back to a file of the same name in another folder (5.3), and a bare file name is a file at the root. A route may carry the pattern of what it takes, or how that pattern begins when its address is not what the source shows (`under`), and `outside_routes` lists the addresses code outside the map answers (6.1, 6.5); an edge may say `self`, whose object decides the method (8); a use-case may list its `broken` citations (7); `python_roots` names import folders (3.1). `<` is embedded as `\u003c` (8). An `extra.json` without the new keys still loads, and a build without `--repo` resolves calls as before. |
 | 2026-12 | Citations: one rule says what a citation resolves to, for the build, `--strict` and `check.py` (5.4). `--strict` fails on a symbol a Python file is proved not to have (10.3, 10.4, 11). Entry points may carry `broken` (6.1) and use-cases carry `sum` (7.4), which `check.py --html` compares: a map built before has to be built again. In Python a later `del A.run` or `A.run = None` takes the method away and a literal test is read as Python runs it; a seal also covers the conditions a declaration sits under, so a lock with such a declaration has to be sealed again. `check.py` refuses a registry, config, lock or map that is a symbolic link (10.7). |

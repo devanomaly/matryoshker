@@ -1066,3 +1066,87 @@ const starts = (root.starts || []).map(s => [root.i, s]).concat(root.more || [])
 process.stdout.write(JSON.stringify({{starts, callers, boxes: read(root)}}));''')
     # the tree starts where the page says the cited method is, whoever called it
     compare(*as_tuples(said), cited['classes'], calls, runs=[tuple(start) for start in said['starts']])
+
+
+# ---------------------------------------------------------------- an address a route may take
+
+DOUBT_SITE = {'settings.py': PASTED_SITE['settings.py'], 'urls.py': '''
+import os
+
+from django.urls import include, path, re_path
+from rest_framework.routers import SimpleRouter
+
+import views
+
+router = SimpleRouter()
+router.register(os.environ.get("SHELF", "books"), views.Books, basename="book")
+
+urlpatterns = [
+    path("first/", views.first),
+    path("api/", include(router.urls)),
+    path("docs/", views.docs),
+    re_path(r"^(?P<rest>.*)$", views.rest),
+]
+''', 'views.py': '''
+from django.http import HttpResponse
+from rest_framework import viewsets
+from rest_framework.response import Response
+
+
+class Books(viewsets.ViewSet):
+    def list(self, request):
+        return Response()
+
+    def retrieve(self, request, pk=None):
+        return Response()
+
+
+def first(request):
+    return HttpResponse()
+
+
+def docs(request):
+    return HttpResponse()
+
+
+def rest(request, rest=None):
+    return HttpResponse()
+'''}
+# An address and what Django resolves it to. The viewset is registered at a prefix only the
+# run knows, so the map shows its routes without knowing what they take. SETTLED are the
+# addresses no route of that router can take: one that Django tries before them answers,
+# or they are not under the mount of the router.
+DOUBT = {'/first/': 'first', '/api/books/': 'Books.list', '/api/books/7/': 'Books.retrieve',
+         '/api/7/': 'rest', '/docs/': 'docs', '/other/': 'rest'}
+SETTLED = ('/first/', '/docs/', '/other/')
+RUN_RESOLVED = '''
+import json, os, sys
+os.environ["DJANGO_SETTINGS_MODULE"] = "settings"
+import django
+django.setup()
+from django.urls import resolve
+def name(view):
+    return f"{view.cls.__name__}.{view.actions['get']}" if hasattr(view, "actions") else view.__name__
+print(json.dumps({address: name(resolve(address).func) for address in json.loads(sys.argv[1])}))
+'''
+
+
+def test_the_page_names_no_later_route_for_an_address_an_unread_one_may_take(tmp_path):
+    """Django asks its routes in order. Where one of them is on the map without its pattern,
+    the page cannot tell which addresses under its mount it takes, whatever its text looks
+    like: for those it names no route that comes later as the one that answers, and says
+    that it does not know. Everywhere else it names the view Django resolves."""
+    pytest.importorskip('rest_framework')
+    skip_without_node()
+    root, out = tmp_path / 'site', tmp_path / 'built'
+    write(root, DOUBT_SITE)
+    resolved = python(root, RUN_RESOLVED, json.dumps(list(DOUBT)))
+    assert resolved == DOUBT
+    page = built(root, out, CONFIG)
+    said = viewer_node.node(f'''const DATA = {viewer_node.EMBEDDED.search(page).group(2)};
+{viewer_node.block('graph core', page)}
+const entries = searchEntries(DATA.files, DATA.entry_points, DATA.ucs, i => false, DATA.outside_routes);
+const first = text => {{ const hit = rankSearch(entries, text)[0]; return hit.k === 'ep' ? DATA.entry_points[hit.j].symbol : hit.why; }};
+process.stdout.write(JSON.stringify(Object.fromEntries({json.dumps(list(DOUBT))}.map(a => [a, first(a)]))));''')
+    assert said == {address: view if address in SETTLED else 'unsure'
+                    for address, view in resolved.items()}
