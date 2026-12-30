@@ -127,6 +127,14 @@ def takes(route, address):
     return re.fullmatch(''.join(parts), address) is not None
 
 
+def fits(route, address):
+    """Whether an address may be one of a route the map is not sure of: one that begins as
+    its pattern is known to begin, else one its address reads like."""
+    if route[4:]:
+        return re.match(route[4], address[1:]) is not None
+    return takes(route[:3], address)
+
+
 def in_order(entries, outside=()):
     """Every route of the map with what it leads to, as the framework tries them. The entry
     of a class is left out when its methods have their own."""
@@ -145,7 +153,7 @@ def answer(entries, verb, address, outside=()):
     routes, unsure = in_order(entries, outside), []
     for route, symbol in routes:
         taken = takes(route, address)
-        if taken is None and takes(route[:3], address):
+        if taken is None and fits(route, address):
             unsure.append(symbol if not route[2] or verb in route[2] else '405')
         if not taken:
             continue
@@ -254,6 +262,15 @@ router = Own()
 router.register("books", views.Books, basename="b")
 urlpatterns = router.urls
 '''}, [('GET', '/only/'), ('GET', '/books/'), ('GET', '/books/7/')]),
+    'a router class with a constructor of its own': ({'urls.py': ROUTER + PATHS + '''
+class Own(SimpleRouter):
+    def __init__(self, name):
+        super().__init__(trailing_slash=False)
+router = Own("main")
+router.register("books", views.Books, basename="b")
+urlpatterns = [path("api/", include(router.urls))]
+'''}, [('GET', '/api/books'), ('GET', '/api/books/'), ('GET', '/api/books/7'),
+       ('GET', '/api/books/7/')]),
     'a router that adds to the standard urls': ({'urls.py': ROUTER + PATHS + '''
 class Own(DefaultRouter):
     def get_urls(self):
@@ -1058,7 +1075,8 @@ urlpatterns.insert(int(os.environ.get("AT", 0)), path("items/new/", views.push))
 def test_patterns_under_a_prefix_the_source_does_not_show_take_no_route_and_lose_none(tmp_path):
     """`i18n_patterns` serves what it is given under the language of the request, which no
     source says. Its patterns are on the map without saying what they take: the one written
-    after them at the same address still answers, and they do after one written before."""
+    after them at the same address still answers, and they do after one written before. No
+    address that gets as far as them is settled by a pattern written later."""
     write(tmp_path, {'views.py': VIEWS, 'urls.py': PATHS + '''
 from django.conf.urls.i18n import i18n_patterns
 urlpatterns = [path("one/", views.plain)] + i18n_patterns(
@@ -1066,12 +1084,13 @@ urlpatterns = [path("one/", views.plain)] + i18n_patterns(
 '''})
     entries = parse(str(tmp_path), ['urls.py']).entries
     assert [(symbol, route[1], route[3:]) for route, symbol in in_order(entries)] == [
-        ('plain', '/one/', []), ('push', '/one/', ['']), ('First.get', '/two/', ['']),
+        ('plain', '/one/', []), ('push', '/one/', ['', '']), ('First.get', '/two/', ['', '']),
         ('plain', '/two/', [])]
-    probes = [('GET', '/one/'), ('GET', '/two/')]
+    probes = [('GET', '/one/'), ('GET', '/two/'), ('POST', '/en-us/one/'), ('GET', '/en-us/two/')]
     told = [answer(entries, *probe) for probe in probes]
-    assert told == ['plain', '? First.get | plain']
-    real = ask(tmp_path, ASK, probes + [('POST', '/en-us/one/'), ('GET', '/en-us/two/')])
+    assert told == ['plain', '? 405 | First.get | plain', '? push | 405 | None',
+                    '? 405 | First.get | None']
+    real = ask(tmp_path, ASK, probes)
     assert all(agree(*pair) for pair in zip(told, real))
     assert real[2:] == ['push', 'First.get']
 

@@ -476,8 +476,8 @@ function searchEntries(files, eps, ucs, isMuted, outside){
   const add = (k, label, names, i, more) => out.push(Object.assign(
     {k, label, i, names: names.map(fold), words: names.flatMap(wordsOf),
      path: i == null ? '' : fold(files[i].p), muted: i != null && isMuted(i), sym: null}, more));
-  // [place in the resolver, address, verbs, rule]
-  const routed = ([at, route, verbs, rx]) => ({at, verbs: (verbs || []).map(fold), ...routePattern(route, rx)});
+  // [place in the resolver, address, verbs, rule, how the pattern begins when the address does not say]
+  const routed = ([at, route, verbs, rx, under]) => ({at, verbs: (verbs || []).map(fold), ...routePattern(route, rx, under)});
   eps.forEach((ep, j) => {
     const shown = [ep.route].concat(ep.also || []).filter(Boolean);
     add('ep', ep.label, [ep.label].concat(shown, ep.symbol ? [ep.symbol, ep.symbol.split('.').pop()] : []),
@@ -514,10 +514,12 @@ function tokenScore(entry, token){
 // `<[0-9]+>` is the regular expression it shows. The exact reading says who answers: `rx`
 // is matched from end to end against the address as it is requested, after its first slash. It
 // is the rule the parser gave, else the text itself, where only `<name>` and the converters
-// below stand for something (data-contract 6.5); null when neither can be read.
+// below stand for something (data-contract 6.5); null when neither can be read. `under`
+// comes with a route whose text is not what its pattern takes: all that is known of the
+// pattern is how it begins.
 const CONVERTERS = {str: '[^/]+', int: '[0-9]+', slug: '[-a-zA-Z0-9_]+', path: '.+',
                     uuid: '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'};
-function routePattern(route, rule){
+function routePattern(route, rule, under){
   const quote = text => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   // what `<...>` takes: null for a converter this page does not know, undefined for no name
   const converter = inside => { const named = /^(?:(\w+):)?\w+$/.exec(inside); return named ? CONVERTERS[named[1] || 'str'] || null : undefined; };
@@ -545,15 +547,19 @@ function routePattern(route, rule){
     exact = read.every(text => text != null) ? read.join('') : null;
   }
   if (exact != null) try { rx = new RegExp(`^(?:${exact})$`); } catch { rx = null; }
+  let begins = null;
+  if (under != null) try { begins = new RegExp(`^(?:${under})`); } catch { begins = /^/; }
   // two routes are the same one when they show the same text and follow the same rule
-  return {address: route + (rule == null ? '' : '\n' + rule), text: route, rx, parts,
+  return {address: route + (rule == null ? '' : '\n' + rule), text: route, rx, begins, parts,
           whole: new RegExp(`^/*${parts.join('/')}/*$`, 'i')};
 }
 // Whether a route takes a complete address, as it is requested: true or false by its exact
-// reading. One that cannot be read may take whatever its loose reading takes: null.
+// reading. One that cannot be read may take whatever its loose reading takes: null. One
+// whose text is not its pattern may take any address that begins as the pattern does.
 function routeTakes(pattern, typed){
-  if (pattern.rx) return pattern.rx.test(typed.replace(/^\//, ''));
-  return pattern.whole.test(fold(typed)) ? null : false;
+  const address = typed.replace(/^\//, '');
+  if (pattern.rx) return pattern.rx.test(address);
+  return (pattern.begins ? pattern.begins.test(address) : pattern.whole.test(fold(typed))) ? null : false;
 }
 // How the loose reading of a route fits what was typed, lower case and without accents:
 // 0 the whole of it, 1 its beginning, -1 neither.

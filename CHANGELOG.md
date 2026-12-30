@@ -57,6 +57,16 @@ All notable changes to this project are documented in this file.
   it. A list handed to code that is not followed, an `@action` whose `detail` is computed
   and a converter whose `to_python` may refuse are no longer guessed: the first two are
   drops that leave an unknown in their place, the third an empty `rx`.
+- **A router that is not the REST framework's own gives no definite address.** A nested
+  router called through an alias, a subclass or keyword arguments keeps its routes under
+  the parent's registration, and the routes of any router whose constructor is a library's,
+  or the project's own `__init__`, carry an empty `rx` instead of a pattern that was
+  guessed.
+- **Search names no later route for an address an unread one may take.** A route under a
+  prefix the source does not show (a nested router, `i18n_patterns`, a viewset registered
+  at a computed prefix) says how its pattern begins (`under`, a fifth item of `routes`), and
+  for every address that begins so the page says that this route may answer first, instead
+  of naming the fallback written after it. Data contract, sections 6.1, 6.5 and 13.7.
 - **Python edges say nothing where the source does not decide.** An object made in sight
   wins over its annotation; an annotation several classes implement leaves a mention of the
   annotated class, a name bound in code that may not run makes no edge, and both are
