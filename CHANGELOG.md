@@ -8,6 +8,36 @@ All notable changes to this project are documented in this file.
 
 - **Search finds routes and use-cases**, ranks exact names first, finds a route from a
   pasted URL and always says how many results it left out.
+- **A freshness gate for the registry.** `pipeline/check.py` fails when a use-case cites a
+  file or a symbol the code no longer has, whatever its status; marking it `outdated` is
+  the way out. It needs Python and git, no Node and no extraction. `.pre-commit-hooks.yaml`
+  and `action.yml` make it one line in another repository. Opt-in on top of it: `--seal`
+  fingerprints the code each verified use-case cites, and a later change to that code fails
+  the check until someone re-reads it; `--require-lock` makes that mandatory. Data contract,
+  section 10.7.
+- **The gate checks what a name means once its module has run**, seals every statement
+  behind it without touching a string, excuses only a use-case marked `outdated` as a whole
+  (and so does `--strict`), applies only the exclusion files the commit carries, and no
+  longer takes a comment for a symbol. The map lists the citations that broke
+  (`ucs[].broken`).
+- **One rule says what a citation resolves to**, for the build, `--strict` and the gate.
+  `--strict` now fails on a symbol a Python file does not have, and an entry point that
+  names one is marked instead of offering a call tree. `del A.run` or `A.run = None` after
+  the class takes the method away; a seal covers every test a declaration sits under and
+  which branch of each it is in, so a lock with a declaration under an `if`, a `try`, a
+  `with`, a `match` or a loop has to be sealed again. `check.py --html` compares every
+  citation as written, in order: rebuild the map once. A registry, config or lock that is
+  a symbolic link is refused.
+- **A seal covers a declaration that starts where the header of its branch ends**: a
+  decorated function that is the first statement under an `if` or a `try`, and a statement
+  written on the line of the header and continued below. A lock that cites one has to be
+  sealed again.
+- **The gate reads an exclusion pattern that ends in `/**/`, or that has a backslash before
+  a slash, as the extractor does**: `a/**/` leaves out everything under `a`, so a citation
+  into it fails the gate as it fails `--strict`, and `a\/` leaves out nothing in `a`, so a
+  citation into it passes both.
+- **The action takes `config` and `lock`**, for a config or a lock file that is not beside
+  the registry, as the hook takes `--config` and `--lock`.
 - **The Symbols scene shows who calls the file**, not only what it calls.
 
 ### Changed
@@ -62,6 +92,11 @@ All notable changes to this project are documented in this file.
   the project come in their place as `outside_routes`. A router's own `get_urls`, list
   changes by place and constants in `include` are followed like Django runs them; what
   cannot be followed is a drop, never a silence or a failed build. Data contract, 6.4, 6.5.
+- **A citation means the path it says.** `old/views.py:run` used to fall back to any other
+  `views.py` when the file was gone; now it is dropped, and the reason names the other file.
+  When the cited file is missing, a file mentioned in the role no longer takes its place. A
+  bare file name is a file at the root, and with `hop_path_prefixes` a path that is two
+  files is dropped as ambiguous. A registry that relied on either has to write the whole path.
 - **The call tree of an entry point starts at its method.** Two actions of the same view no
   longer draw the same tree. A name that is only mentioned is a leaf on a dashed line and is
   not followed as a call.
@@ -77,6 +112,9 @@ All notable changes to this project are documented in this file.
 
 - A pasted address with `%XX` in it (`/caf%C3%A9/`) was matched as written, not as the
   framework reads it, and opened the route that takes anything instead of `café/`.
+- An entry point cited by the name of a method alone (`app.py:work`), or through a class
+  that inherits the method (`app.py:Sub.hook`), drew a call tree of one box. The first is
+  one entry with `Owner.work`; the second says where the method is declared and starts there.
 - A class declared under `if`, `try` or `with` at module level was missing from the map.
 
 ## [1.5.0] - 2026-09-18

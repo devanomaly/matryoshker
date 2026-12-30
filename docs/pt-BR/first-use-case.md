@@ -211,7 +211,8 @@ files=25 imports=33 ucs=7 hops=42 -> out/data.json (11KB)
 ```
 
 O hop ainda conta (`4/4`, `hops=42`), ainda é desenhado no mapa com o nome errado, e o
-código de saída é **0 mesmo com `--strict`**. O único rastro é aquela linha de stderr.
+código de saída é **0 mesmo com `--strict`**. O único rastro é aquela linha de stderr
+(`pipeline/check.py`, a trava de frescor, falha nesse caso).
 Leia o stderr.
 
 **Um arquivo errado** — hop 2 citado como `lending/domain/renewal_policy.py:can_renew`:

@@ -45,6 +45,9 @@ jobs:
       - name: Run the test suite
         run: python -m pytest -q tests
 
+      - name: The bundled registry still describes the bundled code
+        run: python pipeline/check.py --repo examples/sample-drf --ucs examples/sample-drf/usecases.json
+
   # Builds the demo map with both bundled configs and drives it in a real browser, so a
   # reviewer can download the HTML and read the metrics table instead of trusting numbers
   # pasted from a throwaway script. Ubuntu only on purpose: this is one job, not a matrix

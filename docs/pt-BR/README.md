@@ -212,7 +212,10 @@ e, aplicada a uma entrada, na seção 9 de [first-use-case.md](first-use-case.md
   moram no arquivo do próprio seletor não aparece lá — a cena Fluxo mostra.
 - Um mapa é um snapshot de um build. Mantê-lo fresco por branch exige gerar o HTML no CI
   e hospedar; o workflow de Pages incluído faz isso só para o `main` deste repositório.
-- A frescura do registro é uma rotina humana; o gate de CI que reconferiria as citações
-  a cada PR está no roadmap ([`docs/ROADMAP.md`](../ROADMAP.md)), não implementado.
+- `pipeline/check.py` (hook de pre-commit e action do GitHub, veja *Keep the registry
+  honest in CI* no [README em inglês](../../README.md)) falha quando um use-case cita um
+  arquivo ou símbolo que não existe mais. O caminho citado vale como está escrito: um
+  arquivo de mesmo nome em outra pasta não o substitui. Se os papéis, a ordem e as regras continuam
+  verdadeiros é uma rotina humana.
 
 Roadmap, atribuição do extractor e licença (MIT): veja o [README em inglês](../../README.md).
