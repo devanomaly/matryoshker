@@ -671,7 +671,9 @@ PATHS = ['omit', 'omit/a.py', 'x/omit/a.py', 'x/omit', 'top', 'x/top', 'top/y.py
          'page.vue', 'q1.py', 'q12.py', 'ac.py', 'cc.py', 'zd.py', 'yd.py', 'keep/omit/in.py',
          'keep/no.py', 'keep/yes.py', '#h.py', 'trail.py', 'gen1/a.py', 'gen1', 'src/ok.py',
          'dist/a.js', 'x/node_modules/a.js', 'poetry.lock', 'OMIT/a.py', 'w/a.py', 'w/x/a.py',
-         'x/w/a.py', 'esc/a.py', 'esc\\/a.py', 'mid/dle.py']
+         'x/w/a.py', 'esc/a.py', 'mid/dle.py']
+if os.sep == '/':
+    PATHS.append('esc\\/a.py')                # a file name holds a backslash only there
 
 
 @pytest.mark.skipif(shutil.which('node') is None or not os.path.isdir(
