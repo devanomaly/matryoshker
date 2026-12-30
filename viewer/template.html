@@ -200,6 +200,8 @@
         font-family:"IBM Plex Mono",monospace; font-size:.62rem; font-weight:700; display:flex; align-items:center; justify-content:center;}
   .hr-sym{font-family:"IBM Plex Mono",monospace; font-size:.7rem; color:var(--accent-ink); word-break:break-all;}
   .hr-role{font-size:.72rem; color:var(--ink-2);}
+  .brokenrow{margin:6px 0;}
+  .brokenrow .hr-sym{color:var(--crit);}
   .empty{padding:20px 14px; color:var(--ink-3); font-size:.78rem;}
 </style>
 
@@ -554,6 +556,16 @@ const UI_STRINGS = {
     'detail.local': '· local',
     'detail.hops': 'Hops ({n})',
     'detail.frames': 'Stack ({n})',
+    'detail.broken': 'Broken citations ({n})',
+    'detail.broken.hop': 'hop',
+    'detail.broken.frame': 'frame',
+    'detail.broken.entry': 'entry point',
+    'detail.broken.no_citation': 'no file is cited',
+    'detail.broken.leading_slash': 'the path starts with "/"',
+    'detail.broken.no_file': 'the file is not on this map',
+    'detail.broken.ambiguous_file': 'the path is more than one file of this map',
+    'detail.broken.no_symbol': 'the file does not declare this name',
+    'detail.broken.ambiguous_symbol': 'several classes of the file have a method of this name',
     'detail.rules': 'Rules involved',
     'detail.entry_point': 'Entry point',
     'export.title': 'Export statuses',
@@ -655,6 +667,16 @@ const UI_STRINGS = {
     'detail.local': '· local',
     'detail.hops': 'Hops ({n})',
     'detail.frames': 'Pilha ({n})',
+    'detail.broken': 'Citações quebradas ({n})',
+    'detail.broken.hop': 'hop',
+    'detail.broken.frame': 'frame',
+    'detail.broken.entry': 'ponto de entrada',
+    'detail.broken.no_citation': 'nenhum arquivo é citado',
+    'detail.broken.leading_slash': 'o caminho começa com "/"',
+    'detail.broken.no_file': 'o arquivo não está neste mapa',
+    'detail.broken.ambiguous_file': 'o caminho é mais de um arquivo deste mapa',
+    'detail.broken.no_symbol': 'o arquivo não declara esse nome',
+    'detail.broken.ambiguous_symbol': 'várias classes do arquivo têm um método com esse nome',
     'detail.rules': 'Regras envolvidas',
     'detail.entry_point': 'Ponto de entrada',
     'export.title': 'Exportar status',
@@ -1715,6 +1737,7 @@ function entryDetail(j){
     <div class="muted">${esc(t('kind.' + ep.kind))}</div>` +
     (epRoute(ep) ? `<div class="muted">${esc(t('ep.route', {route: epRoute(ep)}))}</div>` : '') +
     (ep.symbol ? `<div class="sym">${esc(ep.symbol)}</div>` : '') +
+    (ep.broken ? `<div class="brokenrow"><span class="hr-role">${esc(t('detail.broken.' + ep.broken))}</span></div>` : '') +
     `<div class="path">${esc(f.p)}</div>
     <div class="sym">${fileLink(ep.i)}</div>` +
     (names.length ? `<h3>${esc(t('panel.usecases'))}</h3><ul>` + names.map(n=>{
@@ -1788,6 +1811,14 @@ uclist.addEventListener('click', e=>{
   const j = +b.dataset.j;
   setUC(j === activeUC ? -1 : j);
 });
+// The citations of a use-case that did not hold when the map was built (7.4), as written
+// in the registry and with the reason. Plain text: there is no file or symbol to open.
+function brokenRows(u){
+  if (!u.broken) return '';
+  return `<h3>${esc(t('detail.broken', {n: u.broken.length}))}</h3>` + u.broken.map(b =>
+    `<div class="brokenrow"><span class="hr-sym">${esc(b.c)}</span><br>` +
+    `<span class="hr-role">${esc(t('detail.broken.' + b.k))} · ${esc(t('detail.broken.' + b.why))}</span></div>`).join('');
+}
 // opts.pick === false repaints the panel for the use-case already active without
 // claiming the Flow source (the status-change refresh); a real selection omits it.
 function setUC(j, opts={}){
@@ -1819,6 +1850,7 @@ function setUC(j, opts={}){
           <span class="hopn" style="${f.e !== 'call' ? 'color:var(--accent)' : ''}">${esc(STACK_GLYPH[f.e] || '\u00B7')}</span>
           <span><span class="hr-sym">${esc(baseName(F[f.i].p))}${f.s ? ' : ' + esc(f.s) : ''}</span> <span class="muted" style="font-size:.62rem">${esc(f.reg)}</span><br>
           <span class="hr-role">${esc(f.r)}</span></span></div>`).join('') : '') +
+      brokenRows(u) +
       (u.rules.length ? `<h3>${esc(t('detail.rules'))}</h3><div class="sym muted">${esc(u.rules.join(', '))}</div>` : '');
   } else if (selected < 0){
     dtitle.textContent = t('detail.title');

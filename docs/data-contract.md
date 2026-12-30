@@ -1577,6 +1577,16 @@ substituted by the viewer. Keys and texts:
 | `detail.local` | `· local` | `· local` |
 | `detail.hops` | `Hops ({n})` | `Hops ({n})` |
 | `detail.frames` | `Stack ({n})` | `Pilha ({n})` |
+| `detail.broken` | `Broken citations ({n})` | `Citações quebradas ({n})` |
+| `detail.broken.hop` | `hop` | `hop` |
+| `detail.broken.frame` | `frame` | `frame` |
+| `detail.broken.entry` | `entry point` | `ponto de entrada` |
+| `detail.broken.no_citation` | `no file is cited` | `nenhum arquivo é citado` |
+| `detail.broken.leading_slash` | `the path starts with "/"` | `o caminho começa com "/"` |
+| `detail.broken.no_file` | `the file is not on this map` | `o arquivo não está neste mapa` |
+| `detail.broken.ambiguous_file` | `the path is more than one file of this map` | `o caminho é mais de um arquivo deste mapa` |
+| `detail.broken.no_symbol` | `the file does not declare this name` | `o arquivo não declara esse nome` |
+| `detail.broken.ambiguous_symbol` | `several classes of the file have a method of this name` | `várias classes do arquivo têm um método com esse nome` |
 | `detail.rules` | `Rules involved` | `Regras envolvidas` |
 | `detail.entry_point` | `Entry point` | `Ponto de entrada` |
 | `export.title` | `Export statuses` | `Exportar status` |
@@ -1613,7 +1623,8 @@ a `localStorage` key, so it MUST be the same string in every language.
   `i` titled `flow.call_tree_title` with `label = "<label> · <symbol>"` (or just
   `<label>` when `symbol` is null).
 - The detail panel for an active entry point (title `detail.entry_point`) shows label,
-  kind, the `ep.route` line when `route` differs from the label, symbol, the file link
+  kind, the `ep.route` line when `route` differs from the label, symbol, why its citation
+  did not hold when it has `broken` (`detail.broken.<why>`, 13.4), the file link
   and — when `ucs` is non-empty — every name in `ucs` under a heading reusing
   `panel.usecases`, each name a link that selects that use-case. A name is looked up in
   `ucs[]` by exact match; a name with no match is rendered as plain text. This list is
@@ -1654,7 +1665,10 @@ Flow then falls back to the active use-case, if there is one.
 
 **The call tree follows symbols.** Its root is the entry point's `symbol` or the tree root,
 even when that calls nothing or the file has no such name: then it is one box. The whole
-file is the root only when no symbol is named. From a symbol it follows the calls inside
+file is the root only when no symbol is named. An entry point whose citation did not hold
+(`broken`, 6.1) has no tree: under its title the Flow scene says why
+(`detail.broken.<why>`), and no call of the file is drawn as if it were its own. An inherited method has no code in the
+mounted class, so its tree starts at `via`, plus the body of the mounted class; the other methods of that class stay out. From a symbol it follows the calls inside
 the file, collects the cross-file edges it reaches, and repeats from the symbols those
 arrive at, three levels deep. Breadth first: each symbol is opened once, at its shortest
 distance. A box is a file with the symbols the box above reached in it as its second line, so
@@ -1726,7 +1740,10 @@ source follows whatever is left.
 - The **detail panel** is unaffected: it lists the registry's own lines in JSON order,
   prefix visible, because that is what an author needs when correcting the file. With
   frames it adds a second, indented list under `detail.frames`, one row per frame with
-  its edge glyph and its `reg` text.
+  its edge glyph and its `reg` text. With `broken` (7.4) it adds a third under
+  `detail.broken`: each citation as the registry writes it, then what it is and why it did
+  not hold (`detail.broken.<k>`, `detail.broken.<why>`). Those rows are plain text and
+  open nothing: there is no file, or no symbol, to go to.
 - Clicking a node of the Flow scene (a level box or a stack row) opens that file's panel
   in place of the use-case's. While a use-case is active, the file panel opens with
   `detail.usecase` and a link carrying the use-case's name; one click repaints the
