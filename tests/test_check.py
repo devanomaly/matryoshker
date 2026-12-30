@@ -660,12 +660,13 @@ def test_a_citation_into_an_excluded_folder_is_not_on_the_map(repo):
 
 PATTERNS = ['omit/', '/top', 'a/b', 'deep/**', '**/any/x.py', 'm/**/n.py', '*.Vue', 'q?.py',
             '[ab]c.py', '[!z]d.py', '!keep/omit/in.py', 'keep/*', '!keep/yes.py', r'\#h.py',
-            '# a comment', ' ', 'trail.py ', 'gen*/']
+            '# a comment', ' ', 'trail.py ', 'gen*/', 'w/**/']
 PATHS = ['omit', 'omit/a.py', 'x/omit/a.py', 'x/omit', 'top', 'x/top', 'top/y.py', 'a/b/c.py',
          'x/a/b/c.py', 'deep/a/b.py', 'deep', 'any/x.py', 'q/any/x.py', 'm/n.py', 'm/1/2/n.py',
          'page.vue', 'q1.py', 'q12.py', 'ac.py', 'cc.py', 'zd.py', 'yd.py', 'keep/omit/in.py',
          'keep/no.py', 'keep/yes.py', '#h.py', 'trail.py', 'gen1/a.py', 'gen1', 'src/ok.py',
-         'dist/a.js', 'x/node_modules/a.js', 'poetry.lock', 'OMIT/a.py']
+         'dist/a.js', 'x/node_modules/a.js', 'poetry.lock', 'OMIT/a.py', 'w/a.py', 'w/x/a.py',
+         'x/w/a.py']
 
 
 @pytest.mark.skipif(shutil.which('node') is None or not os.path.isdir(

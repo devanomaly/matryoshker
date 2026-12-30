@@ -29,6 +29,9 @@ All notable changes to this project are documented in this file.
   decorated function that is the first statement under an `if` or a `try`, and a statement
   written on the line of the header and continued below. A lock that cites one has to be
   sealed again.
+- **The gate reads an exclusion pattern that ends in `/**/` as the extractor does**: `a/**/`
+  leaves out everything under `a`, so a citation into it fails the gate as it fails
+  `--strict`.
 - **Search finds routes and use-cases**, ranks exact names first, finds a route from a
   pasted URL and always says how many results it left out. The entry points panel gains a
   filter, and the routes of one view are folded under it.
