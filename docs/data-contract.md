@@ -2086,7 +2086,10 @@ entirely from the embedded object; the pipeline computes nothing for it.
   loosely: scheme, host and query string are ignored, case, accents and the slashes at the
   ends do not count, a segment such as `12` matches `<pk>`, and an address still being typed
   matches the routes it begins. These are suggestions. Which entry *answers* an address (a
-  word that starts with `/`) is decided apart, on the address as it was typed: the items of
+  word that starts with `/`) is decided apart, on the address as the framework reads it off
+  a request: as it was typed, with each run of `%XX` that is UTF-8 read once as its
+  characters (`%C3%A9` is `é`, `%2F` a slash, `%252F` the text `%2F`) and a run that is not
+  UTF-8 left as typed. The items of
   `routes` (6.1) and `outside_routes` are asked in the order of their places, and the first
   that takes it answers. A route takes an address when its `rx` matches it from end to end
   (6.5), or, with no `rx`, when its text does, read as 6.5 reads it: the case and a slash

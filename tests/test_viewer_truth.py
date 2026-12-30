@@ -892,3 +892,63 @@ def test_the_browser_opens_the_entry_points_and_has_no_panel_for_none(site, brow
     assert not any(page.is_visible(part) for part in ('#ephdr', '#epfilter', '#eplist'))
     page.close()
     assert errors == []
+
+
+# ---------------------------------------------------------------- an address, as it is pasted
+
+ANSWERS = ('accent', 'under', 'slash', 'escaped', 'percent', 'space', 'rest')
+PASTED_SITE = {'settings.py': 'SECRET_KEY = "x"\nROOT_URLCONF = "urls"\nALLOWED_HOSTS = ["*"]\n',
+               'urls.py': '''
+from django.urls import path, re_path
+
+import views
+
+urlpatterns = [
+    path("café/", views.accent),
+    path("café/<str:name>/", views.under),
+    path("a/b/", views.slash),
+    path("a%2Fb/", views.escaped),
+    path("100%/", views.percent),
+    path("x y/", views.space),
+    re_path(r"^(?P<rest>.*)$", views.rest),
+]
+''', 'views.py': 'from django.http import HttpResponse\n' + ''.join(
+    f'\n\ndef {name}(request, **kwargs):\n    return HttpResponse("{name}")\n' for name in ANSWERS)}
+# An address as a browser shows it, and the view that answers it: every route is tried
+# before the one that takes anything, so that one answers whatever is read another way.
+PASTED = {'/caf%C3%A9/': 'accent', '/caf%C3%A9/100%/': 'under', '/a%2Fb/': 'slash',
+          '/a%252Fb/': 'escaped', '/100%25/': 'percent', '/x%20y/': 'space', '/caf%E9/': 'rest'}
+RUN_PASTED = '''
+import json, os, sys
+os.environ["DJANGO_SETTINGS_MODULE"] = "settings"
+import django
+django.setup()
+from django.test import Client
+print(json.dumps({address: Client().get(address).content.decode() for address in json.loads(sys.argv[1])}))
+'''
+
+
+def test_the_page_reads_a_pasted_address_as_django_reads_the_request(tmp_path):
+    """Django matches its routes against the path of a request with the `%XX` of the address
+    read as UTF-8, once, and left alone where they are not. The page has to find the same
+    view for the address pasted whole, scheme and host included."""
+    pytest.importorskip('django')
+    skip_without_node()
+    root, out = tmp_path / 'site', tmp_path / 'built'
+    write(root, PASTED_SITE)
+    served = python(root, RUN_PASTED, json.dumps(list(PASTED)))
+    assert served == PASTED
+    write(out, {'config.json': json.dumps(CONFIG)})
+    built = subprocess.run(
+        [sys.executable, os.path.join(REPO_ROOT, 'pipeline', 'build.py'), '--repo', str(root),
+         '--config', str(out / 'config.json'), '--out', str(out / 'map.html'),
+         '--extract-out', str(out / 'extract'), '--strict'],
+        capture_output=True, text=True, encoding='utf-8')
+    assert built.returncode == 0, built.stderr
+    page = (out / 'map.html').read_text(encoding='utf-8')
+    said = viewer_node.node(f'''const DATA = {viewer_node.EMBEDDED.search(page).group(2)};
+{viewer_node.block('graph core', page)}
+const entries = searchEntries(DATA.files, DATA.entry_points, DATA.ucs, i => false, DATA.outside_routes);
+const first = text => {{ const hit = rankSearch(entries, text)[0]; return hit.k === 'ep' ? DATA.entry_points[hit.j].symbol : hit.k; }};
+process.stdout.write(JSON.stringify(Object.fromEntries({json.dumps(list(PASTED))}.map(a => [a, first('http://map.test' + a)]))));''')
+    assert said == served

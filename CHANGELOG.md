@@ -87,6 +87,8 @@ All notable changes to this project are documented in this file.
 
 ### Fixed
 
+- A pasted address with `%XX` in it (`/caf%C3%A9/`) was matched as written, not as the
+  framework reads it, and opened the route that takes anything instead of `café/`.
 - A class declared under `if`, `try` or `with` at module level was missing from the map.
 - A name in the code containing `<!--<script>` stopped the map from opening.
 
