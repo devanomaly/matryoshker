@@ -629,7 +629,7 @@ points and no `urls.py`. The v1 `endpoints` key no longer exists.
 | `label` | string, non-empty | What the panel shows. A label a use-case author declared, when there is one; else the route a parser produced; else the use-case name. |
 | `kind` | `"http"` \| `"command"` \| `"event"` \| `"cli"` \| `"cron"` \| `"other"` | Group in the panel. |
 | `i` | integer, `0 <= i < nfiles` | File where execution enters. Everything the viewer does with an entry point starts from this index. |
-| `symbol` | string \| null | Declaring symbol (view class, handler, function) when known. |
+| `symbol` | string \| null | Declaring symbol (view class, handler, function) when known. A method of a Python file cited without its class is written `Class.method`, as the call edges name it (6.2). |
 | `route` | string \| null | The route a parser produced for this entry point — its own, or the one of the class it is a method of. `null` when no parser contributed. Kept next to `label` so turning a parser on never destroys a written label. |
 | `ucs` | array of strings | Names of the use-cases this entry point belongs to (they declared it, or it is their first-hop fallback), in registry order, each at most once. `[]` when only parsers contributed. |
 | `also` | array of strings, optional | The other routes the same symbol is mounted at. Absent when there is one. |
@@ -650,6 +650,12 @@ Three optional sources, merged **in this order**:
    with a stderr report and never produce a node. One whose symbol is proved missing
    (5.4) is kept, with `broken`. Each declared entry carries the name of the use-case
    that declared it.
+   In a Python file read from `--repo`, a cited method is named by the declaration the
+   citation was checked against (5.4), so that its call tree starts at code: one cited by
+   its name alone (`app.py:work`) gets its class (`Owner.work`), and one its class
+   inherits (`app.py:Sub.hook`) keeps the class that was cited, the one of the object,
+   and says where the method is declared in `via` and `vi`. The fallback below is named
+   the same way.
 3. **Fallback**: for every use-case with **zero resolvable declared entry points**
    (including use-cases with an empty `entry_points`), its **first resolved hop** becomes
    an entry point with `kind: "other"`, `label` = use-case `name`, `symbol` = the hop's
@@ -1933,7 +1939,7 @@ even when that calls nothing or the file has no such name: then it is one box. T
 file is the root only when no symbol is named. An entry point whose citation did not hold
 (`broken`, 6.1) has no tree: under its title the Flow scene says why
 (`detail.broken.<why>`), and no call of the file is drawn as if it were its own. An inherited method has no code in the
-mounted class, so its tree starts at what it `runs` (6.1), or at `via` when a parser gives
+mounted class, so its tree starts at what it `runs` (6.1), or at `via` when it has
 no `runs`, plus the body of the mounted class; the other methods of that class stay out. From a symbol it follows the calls inside
 the file, collects the cross-file edges it reaches, and repeats from the symbols those
 arrive at, three levels deep. Breadth first: each symbol is opened once, at its shortest
