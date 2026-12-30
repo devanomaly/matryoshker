@@ -387,7 +387,8 @@ class Code:
             source, name, spans = found
             lines, last = [], 0
             for first, end, indent, branches in spans:
-                if first > last:                    # not inside the one before
+                first = max(first, last + 1)        # only the lines not counted yet
+                if first <= end:
                     lines += [f'<{branch}>' for branch in branches]
                     lines += self._python(source, first, end, indent)
                     last = end

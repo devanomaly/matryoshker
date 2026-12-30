@@ -458,7 +458,12 @@ def sealed(repo, source, citation='app/loans.py:run'):
     (A_RUN, 'return 1\n', 'return 1\n\n\nif not A:\n    A.run = None\n'),
     ('import sys\nmatch sys.argv:\n    case [_]:\n        def run():\n            return 1\n'
      '    case _:\n        def run():\n            return 2\n', 'case [_]', 'case [_, _]'),
-], ids=range(10))
+    # a statement that starts where the header of its branch ends: at its decorator, and on
+    # the line of the header
+    ('import sys\nif sys.argv:\n    @staticmethod\n    def run():\n        return 1\n',
+     'return 1', 'return 2'),
+    (RUN + 'if run: run = max(run,\n                  len)\n', 'len)', 'abs)'),
+], ids=range(12))
 def test_every_declaration_behind_the_name_is_sealed(repo, source, old, new):
     sealed(repo, source, 'app/loans.py:A.run' if 'class A' in source else 'app/loans.py:run')
     edit(repo, old, new)
