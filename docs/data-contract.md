@@ -1255,7 +1255,9 @@ target. It also adds declarations the extractor does not see (a class under `if`
   inside a comprehension past its first iterable, in an `assert` (left out by `python -O`)
   or in the guard of a `case` is one possible value of the name next to the one it had. A
   `while` loop ends on its test, and a guard that fails hands what it bound to the next
-  `case`. Where the test of an `if`, a `while` or a conditional expression held, every
+  `case`. A `finally` runs on every way out of its `try`, an exception or a `return` from
+  anywhere in it as much as its end: a name the statement binds may hold there what it
+  held before and anything it was given inside. Where the test of an `if`, a `while` or a conditional expression held, every
   operand of its `and` ran; where it failed, every operand of its `or` did. A name given
   `a if test else b` or `a or b` may be either.
 - **The object wins over the annotation.** `obj: Base = Child()` is a `Child`, for a local

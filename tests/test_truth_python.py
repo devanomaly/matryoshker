@@ -539,6 +539,17 @@ def go():
         chosen()
         chosen = real
 ''', 'chosen', ['tools.py:run', 'tools.py:real']),
+    'a `finally` a `return` reaches before the name changes': ('''
+from tools import run, other
+def go(flag=True):
+    cb = run
+    try:
+        if flag:
+            return
+        cb = other
+    finally:
+        cb()
+''', 'cb', ['tools.py:run', 'tools.py:other']),
     'the second operand of `and`': ('''
 from tools import run, other
 def go(flag=False):
