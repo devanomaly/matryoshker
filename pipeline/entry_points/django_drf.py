@@ -464,8 +464,9 @@ class Mount(namedtuple('Mount', 'route shape maybe rx groups plain loose suffix'
         return self._replace(rx=rx, plain=self.plain and piece.plain and other is None)
 
     def unsure(self):
-        """The same place under a prefix the source does not show."""
-        return self._replace(rx=None, plain=False)
+        """The same place under a prefix the source does not show: what it takes is not
+        known."""
+        return self._replace(rx=None, plain=False, loose=True)
 
     def below(self):
         """Where the routes of a viewset registered here begin: after one slash."""
@@ -1301,8 +1302,8 @@ class Urls:
             self.external.append((mount.route, name))
         self.mounts += 1
         for rest in ('', '<path:rest>'):
-            self._add(chain, None, None, mount.shown(rest, rest)._replace(loose=True).unsure(),
-                      pattern=rest, outside=name or '')
+            self._add(chain, None, None, mount.shown(rest, rest).unsure(), pattern=rest,
+                      outside=name or '')
 
     # ------------------------------------------------------------ routers
 
