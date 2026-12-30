@@ -341,30 +341,56 @@ class Children(viewsets.ViewSet):
 from django.urls import include, path
 from rest_framework.routers import SimpleRouter
 from rest_framework_nested.routers import NestedSimpleRouter
+from rest_framework_nested.routers import NestedSimpleRouter as Under
 from views import Children, Parents
+
+class Own(NestedSimpleRouter):
+    pass
+
 router = SimpleRouter()
 router.register("parents", Parents, basename="parent")
-nested = NestedSimpleRouter(router, "parents", lookup="parent")
+SAID = {"parent_router": router, "parent_prefix": "parents", "lookup": "parent"}
+nested = %s
 nested.register("children", Children, basename="child")
 urlpatterns = [path("api/", include(router.urls)), path("api/", include(nested.urls))]
 '''}
 
 
-def test_a_nested_router_under_a_mount_keeps_its_routes_through_a_strict_build(tmp_path):
+@pytest.mark.parametrize('made, shown', [
+    ('NestedSimpleRouter(router, "parents", lookup="parent")', True),
+    ('NestedSimpleRouter(parent_router=router, parent_prefix="parents", lookup="parent")', True),
+    ('Under(router, "parents", lookup="parent")', True),
+    ('Own(router, "parents", lookup="parent")', True),
+    ('NestedSimpleRouter(**SAID)', False),
+])
+def test_a_nested_router_under_a_mount_keeps_its_routes_through_a_strict_build(tmp_path, made,
+                                                                               shown):
     """The routes of a router nested in another hang off the parent's registration, under
-    the mount of the include and in the order Django tries them. None is a drop, so
-    `--strict` lets the build go on. The patterns are the library's own: each of these
-    routes says that it does not know what it takes."""
-    step(tmp_path, 'prep_extra.py', 'extra.json', *extraction(tmp_path, NESTED), '--strict')
+    the mount of the include and in the order Django tries them, whatever the constructor
+    is called in the module and however it is given its arguments: Django serves
+    `/api/parents/1/children/` for each of these and answers 404 at `/api/children/`. None
+    is a drop, so `--strict` lets the build go on. The patterns are the library's own: each
+    of these routes says that it does not know what it takes beyond the mount, and where the
+    source does not show the parent's registration (`shown`) its address is not the one of
+    a router mounted alone."""
+    files = dict(NESTED, **{'urls.py': NESTED['urls.py'] % made})
+    step(tmp_path, 'prep_extra.py', 'extra.json', *extraction(tmp_path, files), '--strict')
     extra = json.loads((tmp_path / 'extra.json').read_text(encoding='utf-8'))
     assert 'outside_routes' not in extra
     routes = sorted((route, e['symbol']) for e in extra['entry_points']
                     if '.' in e['symbol'] for route in e['routes'])
-    assert [(symbol, route[1:]) for route, symbol in routes] == [
+    assert [(symbol, route[1:]) for route, symbol in routes[:2]] == [
         ('Parents.list', ['/api/parents', ['GET'], 'api/parents/']),
-        ('Parents.retrieve', ['/api/parents/<pk>', ['GET'], 'api/parents/(?:[^/.]+)/']),
-        ('Children.list', ['/api/parents/<parent_pk>/children', ['GET'], '']),
-        ('Children.retrieve', ['/api/parents/<parent_pk>/children/<pk>', ['GET'], ''])]
+        ('Parents.retrieve', ['/api/parents/<pk>', ['GET'], 'api/parents/(?:[^/.]+)/'])]
+    nested = [(symbol, route[1], route[3:]) for route, symbol in routes[2:]]
+    assert [(symbol, rest) for symbol, _, rest in nested] == [
+        ('Children.list', ['', 'api/']), ('Children.retrieve', ['', 'api/'])]
+    if shown:
+        assert [address for _, address, _ in nested] == [
+            '/api/parents/<parent_pk>/children', '/api/parents/<parent_pk>/children/<pk>']
+    else:
+        assert not {address for _, address, _ in nested} & {
+            '/api/children', '/api/children/<pk>'}
 
 
 def test_each_parser_numbers_its_outside_routes_after_the_ones_before(tmp_path):

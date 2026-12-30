@@ -18,7 +18,8 @@ always takes is left out, and so is one that nothing mounts; both are listed on 
 A pattern answered outside the project (a framework view, an installed package) keeps its
 place in that order and goes to `outside_routes`, since it can take an address from a
 route of the map. A route whose address does not show all its pattern demands carries the
-pattern as well (`rx`).
+pattern as well (`rx`), and one whose address the source does not show carries how its
+pattern begins (`under`).
 
 What is specific to the framework is the tables below and the names `path`, `include`,
 `register`, `as_view` and `action`, recognized through any alias; resolving a name to its
@@ -430,8 +431,8 @@ def path_piece(route, endpoint, converters):
     return UNKNOWN if found is None else Piece(found.text, found.settled, plain)
 
 
-class Mount(namedtuple('Mount', 'route shape maybe rx groups plain loose suffix',
-                       defaults=('', '', False, '', 0, True, False, False))):
+class Mount(namedtuple('Mount', 'route shape maybe rx groups plain loose suffix under',
+                       defaults=('', '', False, '', 0, True, False, False, None))):
     """Where a pattern hangs.
 
     `route` is its address as shown and `shape` the same as `covers` compares it. `maybe`:
@@ -439,6 +440,8 @@ class Mount(namedtuple('Mount', 'route shape maybe rx groups plain loose suffix'
     to get this far, None when it has no portable form, with `groups` groups in it; `plain`
     says that `route` alone tells as much. `loose`: its place among the other patterns, or
     what it takes, is not known. `suffix`: the REST framework adds a format suffix here.
+    `under`: the pattern of the prefix as far as the source shows it, when `route` goes on
+    with something the source does not show; else None.
     """
 
     def shown(self, route, shape):
@@ -465,8 +468,9 @@ class Mount(namedtuple('Mount', 'route shape maybe rx groups plain loose suffix'
 
     def unsure(self):
         """The same place under a prefix the source does not show: what it takes is not
-        known."""
-        return self._replace(rx=None, plain=False, loose=True)
+        known, only that Django matched the prefix this far before it tried it."""
+        under = self.rx if self.rx is not None else self.under or ''
+        return self._replace(rx=None, plain=False, loose=True, under=under)
 
     def below(self):
         """Where the routes of a viewset registered here begin: after one slash."""
@@ -474,10 +478,11 @@ class Mount(namedtuple('Mount', 'route shape maybe rx groups plain loose suffix'
 
     def item(self, place, verbs):
         """`[place, address, verbs]`, and the pattern when the address is not all of it:
-        '' when there is no telling whether this is what answers."""
+        '' when there is no telling whether this is what answers, then with `under` when
+        the address itself is not what the source shows."""
         route = '/' + self.route.lstrip('/')
         if self.loose or self.rx is None:
-            return [place, route, list(verbs), '']
+            return [place, route, list(verbs), ''] + ([] if self.under is None else [self.under])
         return [place, route, list(verbs)] + ([] if self.plain else [self.rx])
 
 
@@ -1197,8 +1202,9 @@ class Urls:
         """The routes of a module whose mount the project does not show, at `mount`."""
         for call, env, routed in self._unmounted(path):
             if routed:
-                self._safely(path, call, mount, (path,), lambda: self._registered(
-                    path, call, mount, (path,), env, self._router_shape(path, call.func.value)))
+                start, *shape = self._router_shape(path, call.func.value, mount)
+                self._safely(path, call, start, (path,), lambda: self._registered(
+                    path, call, start, (path,), env, shape))
             else:
                 self._part(path, Part(call, env), mount, (path,))
 
@@ -1296,30 +1302,17 @@ class Urls:
     def _subtree(self, chain, mount, name):
         """Patterns this parser does not see, mounted at `mount`: an installed package, or
         source it could not follow. Whether they take an address under it is not known, so
-        they neither hide a later pattern nor are hidden. `name` says what answers, None
-        when it was reported already."""
+        they neither hide a later pattern nor are hidden. Their addresses, the mount and
+        anything after it, show what is known of them as far as the mount's own did. `name`
+        says what answers, None when it was reported already."""
         if name is not None:
             self.external.append((mount.route, name))
         self.mounts += 1
         for rest in ('', '<path:rest>'):
-            self._add(chain, None, None, mount.shown(rest, rest).unsure(), pattern=rest,
-                      outside=name or '')
+            self._add(chain, None, None, mount.shown(rest, rest).unsure()._replace(
+                under=mount.under), pattern=rest, outside=name or '')
 
     # ------------------------------------------------------------ routers
-
-    def _nested_prefix(self, router, prefix, seen=()):
-        """Where the routes of a router start: a nested one hangs off its parent's."""
-        values = self.index.modules[router[0]].values.get(router[1], [])
-        call = next((v for v in values if isinstance(v, ast.Call)), None)
-        if call is None or 'Nested' not in callee(call) or len(call.args) < 2 or router in seen:
-            return prefix
-        parent = self._variable(router[0], call.args[0])
-        start = self._nested_prefix(parent, prefix, seen + (router,)) if parent else prefix
-        env = {'': self.index.modules[router[0]]}
-        lookup = argument(call, 2, 'lookup')
-        name = self._text(router[0], lookup, env) if lookup is not None else 'nested_1'
-        base = self._text(router[0], call.args[1], env)
-        return start.shown(f'{base}/<{name}_pk>/', f'{base}/{token("[^/.]+")}/')
 
     def _router_value(self, path, node):
         """(module, call) that made a router, or (path, None)."""
@@ -1538,25 +1531,50 @@ class Urls:
         self._add(chain, None, None, prefix.shown('', '$').ends(path_piece('', True, {}), other),
                   pattern='', outside='rest_framework.routers.APIRootView')
 
-    def _router_shape(self, path, node):
-        """(the end of a router's addresses, are they regular expressions) from the call
-        that made the router variable `node` names."""
+    def _router_shape(self, path, node, mount, seen=()):
+        """(where its routes start, the end of its addresses, are they regular expressions)
+        for the router `node` names in `path`, mounted at `mount`: what the class it is made
+        of and the call that made it say.
+
+        The patterns this parser writes are the ones a router of the REST framework builds:
+        a `SimpleRouter`, a `DefaultRouter`, or a class of the project that has no other
+        base outside the project and no `__init__` of its own. A router made any other way
+        keeps its routes on the map, at the address the source shows and unsure of what they
+        take. One nested in another (`Nested*Router(parent_router, parent_prefix,
+        lookup=...)`, whose own arguments come after those two) hangs off its parent's
+        registration, and a part of it the call does not show reads `{}`.
+        """
+        kind = self._router_class(path, node)
+        bases = self.index.external_bases(*kind) if isinstance(kind, tuple) else [kind]
         where, made = self._router_value(path, node)
+        nested = made is not None and made not in seen and any(
+            'Nested' in str(base).split('.')[-1] for base in bases)
         said = []
-        for at, name in enumerate(('trailing_slash', 'use_regex_path')):
+        for at, name in enumerate(('trailing_slash', 'use_regex_path'), 2 * nested):
             value = argument(made, at, name) if made else None
             value = self._constant(where, value)[1] if value is not None else None
             said.append(not (isinstance(value, ast.Constant) and not value.value))
-        return '/' if said[0] else '', said[1]
+        shape = '/' if said[0] else '', said[1]
+        if set(bases) <= DRF_ROUTERS and (
+                kind in DRF_ROUTERS or self.index.find_method(*kind, '__init__') is None):
+            return (mount,) + shape
+        if nested:
+            parent = argument(made, 0, 'parent_router')
+            if parent is not None:
+                mount = self._router_shape(where, parent, mount, seen + (made,))[0]
+            env = {'': self.index.modules[where]}
+            lookup = next((k.value for k in made.keywords if k.arg == 'lookup'), None)
+            name = self._text(where, lookup, env) if lookup is not None else 'nested_1'
+            base = self._text(where, argument(made, 1, 'parent_prefix'), env)
+            mount = mount.shown(f'{base}/<{name}_pk>/', f'{base}/{token("[^/.]+")}/')
+        return (mount.unsure(),) + shape
 
     def _standard(self, router, prefix, chain):
         """The routes a router builds for what its registry holds. A registry copied from
         another router brings that one's registrations and nothing else of it: the routes
         are built here, the way this router builds them."""
-        start = self._nested_prefix(router, prefix)
-        if start is not prefix:                 # a third-party router: its patterns are its own
-            start = start.unsure()
-        shape = self._router_shape(router[0], ast.Name(id=router[1], ctx=ast.Load()))
+        start, *shape = self._router_shape(
+            router[0], ast.Name(id=router[1], ctx=ast.Load()), prefix)
 
         def registry(holder, chain, seen):
             for path, line in self.hidden.get(holder, ()):

@@ -251,10 +251,11 @@ def covered(module, statements):
 
     Each statement from its first decorator and, before it, the header of every `if`,
     `try`, `except`, `with`, `match`, `case` and loop around it: what decides whether a
-    declaration is made is part of what was read. `branches` names the `else`, `except`
-    or `finally` it is under. A literal test decides nothing, since the branch it rules
-    out is not read. A `case` has no place of its own in the tree: it starts at its
-    pattern, indented under its `match`.
+    declaration is made is part of what was read. `branches` names the part of each of
+    them that leads to the statement (`body`, `orelse`, `handlers`, `finalbody`, `cases`),
+    innermost first. A literal test decides nothing, since the branch it rules out is not
+    read. A `case` has no place of its own in the tree: it starts at its pattern, indented
+    under its `match`.
     """
     spans = set()
     for node in statements:
@@ -269,7 +270,7 @@ def covered(module, statements):
                        (above if at is not outer else outer).col_offset, ()))
         first = min([node.lineno] + [d.lineno for d in getattr(node, 'decorator_list', ())])
         spans.add((first, node.end_lineno, node.col_offset,
-                   tuple(field for _, field in around if field != 'body')))
+                   tuple(field for _, field in around)))
     return sorted(spans)
 
 
@@ -1011,6 +1012,27 @@ class PyIndex:
                 return hit
         return None
 
+    def _changed_later(self, base, path, node):
+        """Whether an attribute read while its module is imported is one the module goes on
+        to change, on a class the object gets it from.
+
+        The read finds each class as it is at that line, and the classes kept are as the
+        module leaves them (`ClassInfo`). Where something else stands behind the name by
+        then, what was read is not what is kept: no answer, and the place is put on record
+        with the attributes that change.
+        """
+        flow = self.modules[path].flow
+        early = flow.early.get(id(node))
+        if early is None or base.kind not in ('class', 'instance') or base.rest:
+            return False
+        stands = lambda held: behind(flow, node.attr, held)[0] or held
+        changed = [f'{path}:{name}' for name in (
+            f'{cls}.{node.attr}' for file, cls in self.mro(base.path, base.name) if file == path)
+            if name in flow.final and stands(flow.final[name]) != stands(early.get(name, NOWHERE))]
+        if changed:
+            self.ambiguous[path, node.lineno, source_text(node)] = changed
+        return bool(changed)
+
     def _dispatched(self, base, found, path, node):
         """`found`, what an attribute of `base` is, unless the object decides.
 
@@ -1054,8 +1076,9 @@ class PyIndex:
                 else self._settle(path, node.id, held, node)
         if isinstance(node, ast.Attribute):
             base = self.resolve_expr(path, node.value)
-            return self._dispatched(base, self._attribute(base, node.attr), path, node) \
-                if base is not None else None
+            if base is None or self._changed_later(base, path, node):
+                return None
+            return self._dispatched(base, self._attribute(base, node.attr), path, node)
         if isinstance(node, ast.Await):
             return self.resolve_expr(path, node.value)
         if isinstance(node, (ast.IfExp, ast.BoolOp, ast.NamedExpr)):
@@ -1146,7 +1169,8 @@ class PyIndex:
         outside, or the inherited method when the edge goes to the class that was used).
         `self` says the call is made on the caller's own object, and `on` lists the classes
         of the object for which the call leads there, each as (file, class). A class that
-        is called has an edge of its own and one to each constructor it inherits; a class
+        is called has an edge of its own and one to each constructor it inherits, the
+        `__init__` only named (`k`) when the class has a `__new__` of the project; a class
         whose inherited method was called is named (`k`, `via`) unless it is called too.
         """
         module = self.modules.get(path)
@@ -1368,12 +1392,15 @@ class CallCollector:
         else:
             self._add(caller, entity.path, entity.symbol, line, kind, via)
         if entity.kind == 'class' and not via and not kind:
-            # Sub() where the constructor is inherited: it runs on a Sub, as any method does
+            # Sub() where the constructor is inherited: it runs on a Sub, as any method does.
+            # A `__new__` of the project may give an object of another class, and Python
+            # then runs no `__init__`: past one, the inherited `__init__` is only named.
             made = (entity.path, entity.name)
             for name in ('__new__', '__init__'):
                 owner = self.index.find_method(*made, name)
                 if owner not in (None, made):
                     self._add(caller, owner[0], f'{owner[1]}.{name}', line, kind, '', [made])
+                kind = owner and 'ref'
         if entity.owner is not None and entity.owner != own:
             # Book.make() where make is inherited: the call reaches Base.make, and the class
             # that was used is Book. It is named there and not called: nothing makes a Book.

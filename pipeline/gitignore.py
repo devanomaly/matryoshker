@@ -34,6 +34,8 @@ def compile_pattern(line):
 
     A pattern for folders only keeps its slash, and a folder is matched with one after its
     path: `**/` means zero or more folders at the end of a pattern as it does in the middle.
+    A backslash makes the character after it a plain one, except a slash, which always
+    separates folders: a backslash before one is a backslash.
     """
     line = line.rstrip('\r\n')
     while line.endswith(' ') and not line.endswith(ESCAPE + ' '):
@@ -71,7 +73,7 @@ def compile_pattern(line):
             out.append(f'(?!/)[{inside}]')
             at = end + 1
         else:
-            if char == ESCAPE and at + 1 < len(line):
+            if char == ESCAPE and line[at + 1:at + 2] not in ('', '/'):
                 at += 1
                 char = line[at]
             out.append(re.escape(char))

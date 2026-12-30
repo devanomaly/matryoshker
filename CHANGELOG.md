@@ -21,17 +21,19 @@ All notable changes to this project are documented in this file.
 - **One rule says what a citation resolves to**, for the build, `--strict` and the gate.
   `--strict` now fails on a symbol a Python file does not have, and an entry point that
   names one is marked instead of offering a call tree. `del A.run` or `A.run = None` after
-  the class takes the method away; a seal covers the test a declaration sits under, so a
-  lock with a conditional declaration has to be sealed again. `check.py --html` compares
-  every citation as written, in order: rebuild the map once. A registry, config or lock
-  that is a symbolic link is refused.
+  the class takes the method away; a seal covers every test a declaration sits under and
+  which branch of each it is in, so a lock with a declaration under an `if`, a `try`, a
+  `with`, a `match` or a loop has to be sealed again. `check.py --html` compares every
+  citation as written, in order: rebuild the map once. A registry, config or lock that is
+  a symbolic link is refused.
 - **A seal covers a declaration that starts where the header of its branch ends**: a
   decorated function that is the first statement under an `if` or a `try`, and a statement
   written on the line of the header and continued below. A lock that cites one has to be
   sealed again.
-- **The gate reads an exclusion pattern that ends in `/**/` as the extractor does**: `a/**/`
-  leaves out everything under `a`, so a citation into it fails the gate as it fails
-  `--strict`.
+- **The gate reads an exclusion pattern that ends in `/**/`, or that has a backslash before
+  a slash, as the extractor does**: `a/**/` leaves out everything under `a`, so a citation
+  into it fails the gate as it fails `--strict`, and `a\/` leaves out nothing in `a`, so a
+  citation into it passes both.
 - **The action takes `config` and `lock`**, for a config or a lock file that is not beside
   the registry, as the hook takes `--config` and `--lock`.
 - **Search finds routes and use-cases**, ranks exact names first, finds a route from a
@@ -63,18 +65,30 @@ All notable changes to this project are documented in this file.
   it. A list handed to code that is not followed, an `@action` whose `detail` is computed
   and a converter whose `to_python` may refuse are no longer guessed: the first two are
   drops that leave an unknown in their place, the third an empty `rx`.
+- **A router that is not the REST framework's own gives no definite address.** A nested
+  router called through an alias, a subclass or keyword arguments keeps its routes under
+  the parent's registration, and the routes of any router whose constructor is a library's,
+  or the project's own `__init__`, carry an empty `rx` instead of a pattern that was
+  guessed.
+- **Search names no later route for an address an unread one may take.** A route under a
+  prefix the source does not show (a nested router, `i18n_patterns`, a viewset registered
+  at a computed prefix) says how its pattern begins (`under`, a fifth item of `routes`), and
+  for every address that begins so the page says that this route may answer first, instead
+  of naming the fallback written after it. Data contract, sections 6.1, 6.5 and 13.7.
 - **Python edges say nothing where the source does not decide.** An object made in sight
   wins over its annotation; an annotation several classes implement leaves a mention of the
   annotated class, a name bound in code that may not run makes no edge, and both are
-  reported; a call on an attribute of a function is a mention; an absolute import leads
-  only where Python would look (new config key `python_roots`).
+  reported, as is a method read while its module is imported and changed further down
+  (`del A.run`); a call on an attribute of a function is a mention; an absolute import
+  leads only where Python would look (new config key `python_roots`).
 - **Python edges follow the object and the start of the program.** `super(Class, self)` and
   a named base start where Python does; `on` tells classes of the same name apart by file; a
   nested function its host does not call leaves mentions, except one given to Django's
   `transaction.on_commit`; an import that depends on where
   the program starts, or on pytest's `pythonpath` outside the tests, has no edge and is reported.
 - **Calling a class leads to the constructor that runs.** A constructor inherited from a
-  class of the map has an edge of its own (`Base.__init__`, for the class that was called),
+  class of the map has an edge of its own (`Base.__init__`, for the class that was called;
+  a mention when a `__new__` of the map, which may give another object, comes before it),
   and a class one of whose inherited methods was called is a mention there
   (`k: "ref"`, `via`), so its call tree no longer opens a constructor nothing ran.
 - **A citation means the path it says.** `old/views.py:run` used to fall back to any other

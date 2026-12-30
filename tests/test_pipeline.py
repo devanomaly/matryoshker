@@ -329,7 +329,8 @@ def test_canonical_status_unknown_value_warns_and_defaults(capsys):
 
 def test_django_drf_router_register(tmp_path):
     urls = tmp_path / 'urls.py'
-    urls.write_text("router.register('books', BookViewSet)\n", encoding='utf-8')
+    urls.write_text("from rest_framework.routers import SimpleRouter\nrouter = SimpleRouter()\n"
+                    "router.register('books', BookViewSet)\n", encoding='utf-8')
     class_file = {'BookViewSet': 'src/api/views.py'}
 
     entries, _, _ = django_drf.parse([str(urls)], class_file, {})

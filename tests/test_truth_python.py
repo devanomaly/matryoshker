@@ -31,14 +31,17 @@ def indexed(root, files, **options):
 
 
 def executed(root, caller, monkeypatch):
-    """{(file, function name)} called from `caller` while `app.go()` runs."""
+    """{(file, function name, first line)} called from `caller` while `app.go()` runs.
+
+    `<module>` is the code a module runs when `go` imports it."""
     monkeypatch.syspath_prepend(str(root))
     monkeypatch.setattr(sys, 'dont_write_bytecode', True)
     before, seen = set(sys.modules), set()
 
     def watch(frame, event, _arg):
         host = frame.f_back
-        while host is not None and host.f_code.co_name.startswith(('<', '_inner')):
+        while host is not None and host.f_code.co_name != caller \
+                and host.f_code.co_name.startswith(('<', '_inner')):
             host = host.f_back              # a lambda or a nested function: its host
         if event != 'call' or host is None:
             return
@@ -512,6 +515,26 @@ def test_a_class_has_the_methods_its_module_leaves_it(tmp_path, monkeypatch, own
     assert index.runs('shapes.py', 'Child', 'run') == found
     cited = pyindex.declaration(index, 'shapes.py', 'Child.run')
     assert ([cited[:2]] if cited else []) == found
+
+
+@pytest.mark.parametrize('call', ['Child().run()', 'Child.run(Child())'])
+def test_a_module_that_changes_a_class_calls_it_as_it_was_until_then(tmp_path, monkeypatch, call):
+    """A call a module makes while it is imported runs the method the class had at that
+    line, and one made afterwards the method the module left. The class kept is the one
+    the module leaves, so the second has its edge and the first has none to a method: the
+    place is put on record with the names that have several meanings."""
+    lines = ['class Base:', '    def run(self): return "base"',
+             'class Child(Base):', '    def run(self): return "child"',
+             f'FIRST = {call}', f'def later(): return {call}', 'del Child.run']
+    index = indexed(tmp_path, {'shapes.py': '\n'.join(lines) + '\n',
+                               'app.py': 'def go():\n    import shapes\n    shapes.later()\n'})
+    ran = lambda caller: {line for _, name, line in executed(tmp_path, caller, monkeypatch)
+                          if name == 'run'}
+    methods = lambda caller: [edge[2:4] for edge in said_to_run(index, 'shapes.py', caller)
+                              if '.' in edge[2]]
+    assert (ran('<module>'), ran('later')) == ({4}, {2})
+    assert (methods('<module>'), methods('later')) == ([], [('Base.run', 6)])
+    assert [place[:2] for place in index.ambiguous] == [('shapes.py', 5)]
 
 
 UNDECIDED = {
