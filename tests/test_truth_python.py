@@ -767,6 +767,24 @@ def go(flag=False):
     bound = Left().run if flag else Right().run
     return bound()
 ''', 'bound', ['app.py:Left.run', 'app.py:Right.run']),
+    'a method the object was given another value for': ('''
+from shapes import Base
+from tools import real
+class Mine(Base):
+    def __init__(self):
+        self.run = real
+def go():
+    return Mine().run()
+''', 'Mine().run', ['app.py:Mine.run', 'tools.py:real']),
+    'a method the object is given another value for in code that did not run': ('''
+from shapes import Base
+from tools import real
+class Mine(Base):
+    def swap(self):
+        self.run = real
+def go():
+    return Mine().run()
+''', 'Mine().run', ['app.py:Mine.run', 'tools.py:real']),
 }
 
 

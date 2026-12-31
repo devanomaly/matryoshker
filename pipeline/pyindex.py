@@ -450,6 +450,12 @@ def is_property(node):
     return decorated(node, 'property', 'cached_property')
 
 
+def takes_assignment(node):
+    """Whether a method is a part of a property (`@go.setter`): an assignment to the name
+    on an object runs the property, and the object holds nothing under the name."""
+    return decorated(node, 'setter', 'getter', 'deleter')
+
+
 class PyIndex:
     """The parsed Python modules of one extraction."""
 
@@ -1045,12 +1051,28 @@ class PyIndex:
     def _dispatched(self, base, found, path, node):
         """`found`, what an attribute of `base` is, unless the object decides.
 
+        A method of its classes is hidden on an object that was given the name itself
+        (`self.go = other` in one of their methods) once that has run, and whether it has
+        is not in the source: no answer, and the method and what was given are put on
+        record. A property takes the assignment itself and goes on answering.
+
         An object known by its annotation may be of a subclass. When one of those gives
         the name a meaning of its own, which one holds is not in the source: the answer is
         the object with the attribute left over, and the candidates are put on record.
         With a single implementation the annotation is as good as the object.
         """
-        if not (base.typed and base.kind == 'instance') or base.rest or found.rest:
+        if base.kind != 'instance' or base.rest or found.rest:
+            return found
+        attr, here = node.attr, (base.path, base.name)
+        owner = self.find_method(*here, attr) if found.kind == 'method' else None
+        if owner and not takes_assignment(self.class_info(*owner).methods[attr]) and any(
+                info and attr in info.self_attrs
+                for info in (self.class_info(*cls) for cls in self.mro(*here))):
+            given = self._once(here + (attr,), lambda: self._find_held(base, attr))
+            if given is not None and not given.rest:
+                self._agreed([found, given], path, node, source_text(node))
+            return None
+        if not base.typed:
             return found
         holders = []
         for cls in [(base.path, base.name)] + self.descendants(base.path, base.name):
