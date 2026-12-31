@@ -1036,12 +1036,21 @@ target. It also adds declarations the extractor does not see (a class under `if`
   in, `super(Class, self).go()` past `Class`, all three in the resolution order of the
   object; `Base.go(self)`, with `Base` one of the bases, is the `go` of `Base` whatever the
   object. A `super(...)` whose class the source does not give (`super(type(self), self)`)
-  makes no edge, and is reported with the names that have several meanings.
+  makes no edge, and is reported with the names that have several meanings. All of this is
+  for Python's own `super`: where the method, a function around it or the module gave the
+  name a value (`super = Other`, a parameter), a call of it is a call of that value.
 - A method called on another object says the class of that object when it is not the one
   that declares the method (`Sub().list()` with `list` declared in `Base`:
   `on: [[2, "Sub"]]`, `Sub` being declared in `files[2]`). The class it was called on gets
   a mention (`k: "ref"`, `via: ["list"]`): it is named there, and calling one of its
   methods makes no object. The edge is a call only when the same caller calls the class too.
+- **A method the object may hold another value for makes no edge.** `self.go = other` in a
+  method of its classes hides their `go` on the object once that has run, and whether it
+  has where `obj.go()` is read is not in the source: no edge, and the place is reported
+  with the method and what was assigned. A property with a setter takes the assignment
+  itself and is read as without it. Not seen: an assignment from outside the class
+  (`obj.go = other`); and a `self.go()` written in a base class keeps its edge for every
+  class that inherits the code, one that assigns `self.go` included.
 - **An edge to a class without `k` says that the class is called**, which runs its
   constructor. The one the class declares is read off that edge (13.4). One it inherits
   from a class of the map (`__new__`, `__init__`) is found as any inherited method is and
@@ -1076,9 +1085,13 @@ target. It also adds declarations the extractor does not see (a class under `if`
   from a dictionary, `getattr` with a computed name: the map shows nothing rather than a
   guess, so a missing edge is not proof that nothing is called. A name or an expression
   that may mean two declarations (an import in each branch of an `if`, a choice between two
-  functions, a method two classes implement) has no edge either; those, and names that go
+  functions, a method two classes implement) has no edge either. Nor has one inherited
+  method read on an object of either of two classes (`Left().go if flag else Right().go`):
+  what `go` calls on its own object depends on the class, so the method is a mention
+  (`k: "ref"`) with both classes in `on`. Those, and names that go
   through too many modules, are counted on stderr by `prep_extra.py`, each with its place
-  and its candidates. The map itself does not show them yet.
+  and its candidates, a method by the class it was read on. The map itself does not show
+  them yet.
 - A file that does not parse (Python 2, a template) is reported once and falls back to the
   name matching.
 
