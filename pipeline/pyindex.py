@@ -69,6 +69,9 @@ class Entity:
     `Task.delay` on a class with no `delay` of its own is the class with rest ('delay',).
     `typed` marks an instance known by an annotation alone: the object may be of any
     subclass, where one made in sight (`Book()`) is of that class and no other.
+    Two answers are the same thing (`key`) when all of that but `rest` and `typed` is: one
+    inherited method read on objects of two classes is two, since what it goes on to call
+    on its own object depends on the class.
     """
 
     __slots__ = ('kind', 'path', 'name', 'method', 'owner', 'rest', 'typed')
@@ -80,11 +83,17 @@ class Entity:
 
     @property
     def key(self):
-        return (self.kind, self.path, self.name, self.method)
+        return (self.kind, self.path, self.name, self.method, self.owner)
 
     @property
     def symbol(self):
         return f'{self.name}.{self.method}' if self.method else self.name
+
+    @property
+    def told(self):
+        """`file:symbol` as a report names it: by the class it was looked up on."""
+        file, name = self.owner or (self.path, self.name)
+        return f'{file}:{name}.{self.method}' if self.method else f'{file}:{name}'
 
     def with_rest(self, *names):
         return Entity(self.kind, self.path, self.name, self.method, self.owner,
@@ -650,7 +659,7 @@ class PyIndex:
                 found[entity.key] = entity
         if len(found) > 1 and node is not None and any(e.path for e in found.values()):
             self.ambiguous[path, node.lineno, text] = [
-                f'{e.path}:{e.symbol}' if e.path else e.name for e in found.values()]
+                e.told if e.path else e.name for e in found.values()]
         return next(iter(found.values())) if len(found) == 1 else None
 
     def _once(self, key, answer):

@@ -1071,9 +1071,13 @@ target. It also adds declarations the extractor does not see (a class under `if`
   from a dictionary, `getattr` with a computed name: the map shows nothing rather than a
   guess, so a missing edge is not proof that nothing is called. A name or an expression
   that may mean two declarations (an import in each branch of an `if`, a choice between two
-  functions, a method two classes implement) has no edge either; those, and names that go
+  functions, a method two classes implement) has no edge either. Nor has one inherited
+  method read on an object of either of two classes (`Left().go if flag else Right().go`):
+  what `go` calls on its own object depends on the class, so the method is a mention
+  (`k: "ref"`) with both classes in `on`. Those, and names that go
   through too many modules, are counted on stderr by `prep_extra.py`, each with its place
-  and its candidates. The map itself does not show them yet.
+  and its candidates, a method by the class it was read on. The map itself does not show
+  them yet.
 - A file that does not parse (Python 2, a template) is reported once and falls back to the
   name matching.
 
