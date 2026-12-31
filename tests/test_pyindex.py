@@ -213,6 +213,29 @@ def test_an_annotation_does_not_choose_what_a_subclass_sets_again(project):
                                                             'app.py:Heir.part']}
 
 
+def test_a_property_takes_what_an_object_assigns_to_its_name(project):
+    """`self.size = run` runs the setter of the property, so the object holds nothing
+    that hides it: reading it is drawn as when the object assigns to another name."""
+    box = '''
+        from tools import run
+        class Box:
+            def __init__(self):
+                self.NAME = run
+            @property
+            def size(self): return self.kept
+            @size.setter
+            def size(self, value): self.kept = value
+        def start():
+            return Box().size()
+        '''
+    drawn = []
+    for name in ('size', 'kept'):
+        index = project({'tools.py': 'def run(): pass\n', 'app.py': box.replace('NAME', name)})
+        drawn.append(edges(index, 'app.py'))
+        assert index.ambiguous == {}
+    assert drawn[0] == drawn[1]
+
+
 QUEUE = {'line.py': '''
     def task(fn):
         fn.delay = lambda *args: fn(*args)
