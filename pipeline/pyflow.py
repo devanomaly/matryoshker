@@ -10,7 +10,7 @@ from what a `Flow` leaves:
   ends       the same for the body of each class, by the id of its statement
   early      {id of an attribute read while the module is imported, when the module writes
              to an attribute of that name: {"Class.name": its bindings at that line}}
-  owners     the class each `super(...)` call is written in
+  owners     the class each call of the built-in `super` is written in
 
 Reference: docs/data-contract.md, section 8.2.
 """
@@ -237,7 +237,8 @@ class Flow:
             env.update(merge(sides))
         else:
             if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) \
-                    and node.func.id == 'super' and block.owner:
+                    and node.func.id == 'super' and block.owner \
+                    and pythons_own('super', self._held('super', block, env)):
                 self.owners[id(node)] = block.owner
             if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) \
                     and f'{node.value.id}.{node.attr}' in env:
@@ -489,6 +490,16 @@ def merge(envs):
         return envs[0] if envs else None
     return {name: frozenset().union(*(env.get(name, env.get('*', NOWHERE)) for env in envs))
             for name in set().union(*envs)}
+
+
+def pythons_own(name, held):
+    """Whether a name that has these bindings where it is read is still the built-in.
+
+    It is when nothing gave it a value: an `import *` is taken not to, and an import of
+    the name from `builtins` is the built-in itself.
+    """
+    return all(b.kind == 'star' and pythons_own(name, b.before)
+               or b.kind == 'import' and b.value == ('builtins', name) for b in held)
 
 
 def binds_inside(node):
