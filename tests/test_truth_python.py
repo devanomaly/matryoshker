@@ -411,6 +411,33 @@ def go():
         return obj.run(), heir.run()
     return _inner(Lone(), Heir())
 '''},
+    'a name spelled super that a method gave a class': {'app.py': '''
+from shapes import Base, Lone
+class Mine(Base):
+    def go(self):
+        super = Lone
+        return super().run()
+def go():
+    return Mine().go()
+'''},
+    'a name spelled super that the module gave a class': {'app.py': '''
+from shapes import Base, Lone
+super = Lone
+class Mine(Base):
+    def go(self):
+        return super().run()
+def go():
+    return Mine().go()
+'''},
+    'super imported from builtins, under an import of everything': {'app.py': '''
+from builtins import super
+from shapes import *
+class Mine(Base):
+    def go(self):
+        return super().run()
+def go():
+    return Mine().go()
+'''},
     'a chain of twelve re-exports': dict(
         {'app.py': 'from s0 import run\ndef go():\n    run()\n', 's12.py': 'def run(): pass\n'},
         **{f's{n}.py': f'from s{n + 1} import run\n' for n in range(12)}),
