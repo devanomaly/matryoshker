@@ -40,7 +40,10 @@ All notable changes to this project are documented in this file.
   annotated class, a name bound in code that may not run makes no edge, and both are
   reported, as is a method read while its module is imported and changed further down
   (`del A.run`); a call on an attribute of a function is a mention; an absolute import
-  leads only where Python would look (new config key `python_roots`).
+  leads only where Python would look (new config key `python_roots`). One inherited method
+  read on an object of either of two classes (`Left().go if flag else Right().go`) is a
+  mention too, and is reported with both. A method the object may hold another value for
+  (`self.go = other` in a method of its class) has no edge and is reported.
 - **Python edges follow the object and the start of the program.** `super(Class, self)` and
   a named base start where Python does; `on` tells classes of the same name apart by file; a
   nested function its host does not call leaves mentions, except one given to Django's
@@ -77,6 +80,9 @@ All notable changes to this project are documented in this file.
 
 - A pasted address with `%XX` in it (`/caf%C3%A9/`) was matched as written, not as the
   framework reads it, and opened the route that takes anything instead of `café/`.
+- A Python method cited as an entry point by its name alone (`app.py:work`) and with its
+  class (`app.py:Owner.work`) made two entries. It is one entry, written `Owner.work`, and
+  its call tree starts at that method.
 - A class declared under `if`, `try` or `with` at module level was missing from the map.
 
 ## [1.5.0] - 2026-09-18
