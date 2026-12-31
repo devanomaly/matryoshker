@@ -69,6 +69,9 @@ class Entity:
     `Task.delay` on a class with no `delay` of its own is the class with rest ('delay',).
     `typed` marks an instance known by an annotation alone: the object may be of any
     subclass, where one made in sight (`Book()`) is of that class and no other.
+    Two answers are the same thing (`key`) when all of that but `rest` and `typed` is: one
+    inherited method read on objects of two classes is two, since what it goes on to call
+    on its own object depends on the class.
     """
 
     __slots__ = ('kind', 'path', 'name', 'method', 'owner', 'rest', 'typed')
@@ -80,11 +83,17 @@ class Entity:
 
     @property
     def key(self):
-        return (self.kind, self.path, self.name, self.method)
+        return (self.kind, self.path, self.name, self.method, self.owner)
 
     @property
     def symbol(self):
         return f'{self.name}.{self.method}' if self.method else self.name
+
+    @property
+    def told(self):
+        """`file:symbol` as a report names it: by the class it was looked up on."""
+        file, name = self.owner or (self.path, self.name)
+        return f'{file}:{name}.{self.method}' if self.method else f'{file}:{name}'
 
     def with_rest(self, *names):
         return Entity(self.kind, self.path, self.name, self.method, self.owner,
@@ -441,6 +450,12 @@ def is_property(node):
     return decorated(node, 'property', 'cached_property')
 
 
+def takes_assignment(node):
+    """Whether a method is a part of a property (`@go.setter`): an assignment to the name
+    on an object runs the property, and the object holds nothing under the name."""
+    return decorated(node, 'setter', 'getter', 'deleter')
+
+
 class PyIndex:
     """The parsed Python modules of one extraction."""
 
@@ -650,7 +665,7 @@ class PyIndex:
                 found[entity.key] = entity
         if len(found) > 1 and node is not None and any(e.path for e in found.values()):
             self.ambiguous[path, node.lineno, text] = [
-                f'{e.path}:{e.symbol}' if e.path else e.name for e in found.values()]
+                e.told if e.path else e.name for e in found.values()]
         return next(iter(found.values())) if len(found) == 1 else None
 
     def _once(self, key, answer):
@@ -1036,12 +1051,28 @@ class PyIndex:
     def _dispatched(self, base, found, path, node):
         """`found`, what an attribute of `base` is, unless the object decides.
 
+        A method of its classes is hidden on an object that was given the name itself
+        (`self.go = other` in one of their methods) once that has run, and whether it has
+        is not in the source: no answer, and the method and what was given are put on
+        record. A property takes the assignment itself and goes on answering.
+
         An object known by its annotation may be of a subclass. When one of those gives
         the name a meaning of its own, which one holds is not in the source: the answer is
         the object with the attribute left over, and the candidates are put on record.
         With a single implementation the annotation is as good as the object.
         """
-        if not (base.typed and base.kind == 'instance') or base.rest or found.rest:
+        if base.kind != 'instance' or base.rest or found.rest:
+            return found
+        attr, here = node.attr, (base.path, base.name)
+        owner = self.find_method(*here, attr) if found.kind == 'method' else None
+        if owner and not takes_assignment(self.class_info(*owner).methods[attr]) and any(
+                info and attr in info.self_attrs
+                for info in (self.class_info(*cls) for cls in self.mro(*here))):
+            given = self._once(here + (attr,), lambda: self._find_held(base, attr))
+            if given is not None and not given.rest:
+                self._agreed([found, given], path, node, source_text(node))
+            return None
+        if not base.typed:
             return found
         holders = []
         for cls in [(base.path, base.name)] + self.descendants(base.path, base.name):
