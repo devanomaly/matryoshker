@@ -42,6 +42,9 @@ All notable changes to this project are documented in this file.
 
 ### Fixed
 
+- A Python method cited as an entry point by its name alone (`app.py:work`) and with its
+  class (`app.py:Owner.work`) made two entries. It is one entry, written `Owner.work`, and
+  its call tree starts at that method.
 - A class declared under `if`, `try` or `with` at module level was missing from the map.
 
 ## [1.5.0] - 2026-09-18
