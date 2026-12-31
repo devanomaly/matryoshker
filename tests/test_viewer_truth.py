@@ -469,3 +469,103 @@ process.stdout.write(JSON.stringify({{callers, boxes: read(entryStarts(INDEX, {{
         return
     compare(boxes, callers, classes,
             [call for call in under if call[0] is not None or call[1] == ('app.py', root)])
+
+
+CONFIG = {'repo': 'site', 'commit': '0000000', 'date': '2026-01-01', 'lang': 'en',
+          'categories': [{'id': 'code', 'label': 'Code'}], 'rules': [], 'fallback_category': 'code',
+          'test_category': 'code', 'entry_points': {'parsers': [{'name': 'django-drf', 'files': []}]}}
+
+
+def built(root, out, config, *more):
+    """The map of the project at `root`, built strictly into `out`, as one HTML page."""
+    write(out, {'config.json': json.dumps(config)})
+    done = subprocess.run(
+        [sys.executable, os.path.join(REPO_ROOT, 'pipeline', 'build.py'), '--repo', str(root),
+         '--config', str(out / 'config.json'), '--out', str(out / 'map.html'),
+         '--extract-out', str(out / 'extract'), '--strict', *more],
+        capture_output=True, text=True, encoding='utf-8')
+    assert done.returncode == 0, done.stderr
+    return (out / 'map.html').read_text(encoding='utf-8')
+
+
+# ---------------------------------------------------------------- a method, as it is cited
+
+CITED_SITE = {'base.py': '''
+from tools import bad
+
+
+class Base:
+    def hook(self):
+        return self.step()
+
+    def step(self):
+        return bad()
+''', 'app.py': '''
+from base import Base
+from tools import good
+
+
+class Owner:
+    def work(self):
+        return good()
+
+
+class Sub(Base):
+    def step(self):
+        return good()
+''', 'tools.py': TOOLS}
+# What a use-case may cite as the place its story enters the code, and the class of app.py
+# Python is asked to run that method on: a method with its class, and by its name alone.
+# The last one is cited as a hop only: the first hop of a use-case that declares no entry
+# point is its entry point.
+CITED = {'app.py:Owner.work': 'Owner', 'app.py:work': 'Owner', 'app.py:step': 'Sub'}
+HOP_ONLY = 'app.py:step'
+RUN_CITED = WATCH + '''
+import app
+out = []
+for cls, method in json.loads(sys.argv[1]):
+    calls, thing = [], getattr(app, cls)()
+    sys.setprofile(watching(calls))
+    try:
+        getattr(thing, method)()
+    finally:
+        sys.setprofile(None)
+    out.append(calls)
+print(json.dumps(out))
+'''
+
+
+@pytest.fixture(scope='module')
+def cited(tmp_path_factory):
+    """The project, the map a strict build makes of it with one use-case for each
+    citation, and what Python ran for each."""
+    skip_without_node()
+    root, out = tmp_path_factory.mktemp('cited'), tmp_path_factory.mktemp('built')
+    write(root, CITED_SITE)
+    at, classes = declared(CITED_SITE)
+    ran = python(root, RUN_CITED, json.dumps(
+        [[cls, citation.split(':')[1].split('.')[-1]] for citation, cls in CITED.items()]))
+    write(out, {'ucs.json': json.dumps([
+        {'name': citation, 'hops': [citation], 'entry_points': [] if citation == HOP_ONLY else [citation]}
+        for citation in CITED])})
+    page = built(root, out, dict(CONFIG, entry_points={'parsers': []}), '--ucs', str(out / 'ucs.json'))
+    return {'page': page, 'classes': classes,
+            'ran': {citation: named(calls, at) for citation, calls in zip(CITED, ran)}}
+
+
+@pytest.mark.parametrize('citation', CITED)
+def test_the_tree_of_a_cited_method_draws_what_python_runs(cited, citation):
+    """A citation the strict build takes names a method Python can run, and the tree of
+    its entry point is that run: the method where it is declared, on an object of the
+    class that was cited."""
+    page, calls = cited['page'], cited['ran'][citation]
+    assert any(callee[0] == 'tools.py' for _, callee, _ in calls), 'the case proves nothing'
+    depth, kids = re.search(r'const TREE_DEPTH\s*=\s*(\d+),\s*TREE_KIDS\s*=\s*(\d+)', page).groups()
+    said = viewer_node.node(f'''const DATA = {viewer_node.EMBEDDED.search(page).group(2)}, FILES = DATA.files, CALLS = DATA.calls;
+const DEPTH = {depth}, KIDS = {kids};
+{viewer_node.block('graph core', page)}{READ}
+const root = entryStarts(INDEX, DATA.entry_points.find(e => e.ucs.includes({json.dumps(citation)})));
+const starts = (root.starts || []).map(s => [root.i, s]).concat(root.more || []).map(([i, s]) => [FILES[i].p, s]);
+process.stdout.write(JSON.stringify({{starts, callers, boxes: read(root)}}));''')
+    # the tree starts where the page says the cited method is, whoever called it
+    compare(*as_tuples(said), cited['classes'], calls, runs=[tuple(start) for start in said['starts']])

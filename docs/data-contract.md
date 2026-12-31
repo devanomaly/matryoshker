@@ -581,7 +581,7 @@ points and no `urls.py`. The v1 `endpoints` key no longer exists.
 | `label` | string, non-empty | What the panel shows. A label a use-case author declared, when there is one; else the route a parser produced; else the use-case name. |
 | `kind` | `"http"` \| `"command"` \| `"event"` \| `"cli"` \| `"cron"` \| `"other"` | Group in the panel. |
 | `i` | integer, `0 <= i < nfiles` | File where execution enters. Everything the viewer does with an entry point starts from this index. |
-| `symbol` | string \| null | Declaring symbol (view class, handler, function) when known. |
+| `symbol` | string \| null | Declaring symbol (view class, handler, function) when known. A method of a Python file cited without its class is written `Class.method`, as the call edges name it (6.2). |
 | `route` | string \| null | The route a parser produced for this entry point — its own, or the one of the class it is a method of. `null` when no parser contributed. Kept next to `label` so turning a parser on never destroys a written label. |
 | `ucs` | array of strings | Names of the use-cases this entry point belongs to (they declared it, or it is their first-hop fallback), in registry order, each at most once. `[]` when only parsers contributed. |
 
@@ -595,6 +595,11 @@ Three optional sources, merged **in this order**:
    in registry order, citations in declaration order. Unresolved citations are dropped
    with a stderr report and never produce a node. Each declared entry carries the name
    of the use-case that declared it.
+   In a Python file read from `--repo`, a cited method is named the way the call edges
+   name it (8.2), so that its call tree starts at code: one cited by its name alone
+   (`app.py:work`) gets its class (`Owner.work`) when no function or class of the file
+   has that name and one class of the file declares the method. The fallback below is
+   named the same way.
 3. **Fallback**: for every use-case with **zero resolvable declared entry points**
    (including use-cases with an empty `entry_points`), its **first resolved hop** becomes
    an entry point with `kind: "other"`, `label` = use-case `name`, `symbol` = the hop's
