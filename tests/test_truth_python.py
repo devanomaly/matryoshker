@@ -730,17 +730,30 @@ def go(flag=False):
         obj = Other()
     return obj.run()
 ''', 'obj', ['shapes.py:Child', 'shapes.py:Other']),
+    'one inherited method, read on an object of either of two classes': ('''
+from shapes import Lone
+class Left(Lone):
+    pass
+class Right(Lone):
+    pass
+def go(flag=False):
+    bound = Left().run if flag else Right().run
+    return bound()
+''', 'bound', ['app.py:Left.run', 'app.py:Right.run']),
 }
 
 
 def declared(index, target):
-    """{(file, name, line)} a report means by `file:function`, `file:Class.method` or,
-    for `file:Class`, any method of that class."""
+    """{(file, name, line)} a report means by `file:function`, `file:Class.method` (the
+    method that class finds, its own or an inherited one) or, for `file:Class`, any method
+    of that class."""
     path, _, symbol = target.partition(':')
     owner, _, name = symbol.rpartition('.')
     if not owner and symbol in index.modules[path].classes:
         return {(path, method, first_line(index, path, symbol, method))
                 for method in index.modules[path].classes[symbol].methods}
+    if owner:
+        path, owner = index.find_method(path, owner, name)
     return {(path, name, first_line(index, path, owner, name))}
 
 
