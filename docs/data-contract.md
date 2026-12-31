@@ -1317,7 +1317,9 @@ target. It also adds declarations the extractor does not see (a class under `if`
   in, `super(Class, self).go()` past `Class`, all three in the resolution order of the
   object; `Base.go(self)`, with `Base` one of the bases, is the `go` of `Base` whatever the
   object. A `super(...)` whose class the source does not give (`super(type(self), self)`)
-  makes no edge, and is reported with the names that have several meanings.
+  makes no edge, and is reported with the names that have several meanings. All of this is
+  for Python's own `super`: where the method, a function around it or the module gave the
+  name a value (`super = Other`, a parameter), a call of it is a call of that value.
 - A method called on another object says the class of that object when it is not the one
   that declares the method (`Sub().list()` with `list` declared in `Base`:
   `on: [[2, "Sub"]]`, `Sub` being declared in `files[2]`). The class it was called on gets
