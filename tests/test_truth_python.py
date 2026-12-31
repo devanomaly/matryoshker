@@ -411,6 +411,33 @@ def go():
         return obj.run(), heir.run()
     return _inner(Lone(), Heir())
 '''},
+    'a name spelled super that a method gave a class': {'app.py': '''
+from shapes import Base, Lone
+class Mine(Base):
+    def go(self):
+        super = Lone
+        return super().run()
+def go():
+    return Mine().go()
+'''},
+    'a name spelled super that the module gave a class': {'app.py': '''
+from shapes import Base, Lone
+super = Lone
+class Mine(Base):
+    def go(self):
+        return super().run()
+def go():
+    return Mine().go()
+'''},
+    'super imported from builtins, under an import of everything': {'app.py': '''
+from builtins import super
+from shapes import *
+class Mine(Base):
+    def go(self):
+        return super().run()
+def go():
+    return Mine().go()
+'''},
     'a chain of twelve re-exports': dict(
         {'app.py': 'from s0 import run\ndef go():\n    run()\n', 's12.py': 'def run(): pass\n'},
         **{f's{n}.py': f'from s{n + 1} import run\n' for n in range(12)}),
@@ -730,17 +757,48 @@ def go(flag=False):
         obj = Other()
     return obj.run()
 ''', 'obj', ['shapes.py:Child', 'shapes.py:Other']),
+    'one inherited method, read on an object of either of two classes': ('''
+from shapes import Lone
+class Left(Lone):
+    pass
+class Right(Lone):
+    pass
+def go(flag=False):
+    bound = Left().run if flag else Right().run
+    return bound()
+''', 'bound', ['app.py:Left.run', 'app.py:Right.run']),
+    'a method the object was given another value for': ('''
+from shapes import Base
+from tools import real
+class Mine(Base):
+    def __init__(self):
+        self.run = real
+def go():
+    return Mine().run()
+''', 'Mine().run', ['app.py:Mine.run', 'tools.py:real']),
+    'a method the object is given another value for in code that did not run': ('''
+from shapes import Base
+from tools import real
+class Mine(Base):
+    def swap(self):
+        self.run = real
+def go():
+    return Mine().run()
+''', 'Mine().run', ['app.py:Mine.run', 'tools.py:real']),
 }
 
 
 def declared(index, target):
-    """{(file, name, line)} a report means by `file:function`, `file:Class.method` or,
-    for `file:Class`, any method of that class."""
+    """{(file, name, line)} a report means by `file:function`, `file:Class.method` (the
+    method that class finds, its own or an inherited one) or, for `file:Class`, any method
+    of that class."""
     path, _, symbol = target.partition(':')
     owner, _, name = symbol.rpartition('.')
     if not owner and symbol in index.modules[path].classes:
         return {(path, method, first_line(index, path, symbol, method))
                 for method in index.modules[path].classes[symbol].methods}
+    if owner:
+        path, owner = index.find_method(path, owner, name)
     return {(path, name, first_line(index, path, owner, name))}
 
 
