@@ -604,7 +604,9 @@ Three optional sources, merged **in this order**:
    name it (8.2), so that its call tree starts at code: one cited by its name alone
    (`app.py:work`) gets its class (`Owner.work`) when no function or class of the file
    has that name and one class of the file declares the method. The fallback below is
-   named the same way.
+   named the same way. A method cited through a class that only inherits it
+   (`app.py:Sub.hook`, `hook` declared in a base class) stays as cited: nothing in the
+   call edges has that name, so its call tree is one box.
 3. **Fallback**: for every use-case with **zero resolvable declared entry points**
    (including use-cases with an empty `entry_points`), its **first resolved hop** becomes
    an entry point with `kind: "other"`, `label` = use-case `name`, `symbol` = the hop's
