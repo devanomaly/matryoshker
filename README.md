@@ -279,6 +279,11 @@ the data contract).
 - In Python, a call is followed through imports, inheritance and local names (section 8.2
   of the data contract). A call on an untyped parameter, or through a computed name, makes
   no edge: a missing edge does not prove that nothing is called.
+- An entry point cited through a class that only inherits the method (`app.py:Sub.hook`,
+  with `hook` declared in a base class) draws a call tree of one box: the
+  citation is not followed to the class that declares the method. The build says
+  `unverified symbol` for it only where the same citation is also a hop. Pull request
+  #29 starts the tree at the declaring method.
 - The other languages the extractor parses go through a name matching tuned for Python:
   edges are noisier (their builtins are not skipped) or thinner (`this.method()` resolves
   on `this`). Files, imports, symbols and
