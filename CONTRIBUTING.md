@@ -85,9 +85,10 @@ key list and the five edge-proof states are in `docs/data-contract.md` sections 
 Frames are a **derived reading of the code, not a second thing to curate**: they are
 produced outside this repository (by an agent or a script reading the code — no generator
 ships here) and re-produced whenever a file one of the use-case's hops cites changes.
-`--strict` catches a frame whose file is gone and a hop no frame cites; it does not catch
-a renamed symbol (a warning) or a `fail` edge (a red row to read). Leave the key out
-entirely and nothing about your build changes.
+`--strict` catches a frame whose file is gone, a symbol a Python file is proved not to have
+and a hop no frame cites; it does not catch a symbol missed in another language (a warning)
+or a `fail` edge (a red row to read). Leave the key out entirely and nothing about your build
+changes.
 
 #### What `prep_data.py` checks — and what it does not
 
@@ -97,10 +98,11 @@ entirely and nothing about your build changes.
   stderr: **the exit code is 0 even when every hop of a use-case was dropped**, so "it
   ran without error" proves nothing — what matters is that `hops=` in the final line
   matches what you wrote.
-- It checks the symbol after the colon only as a **warning** (`unverified symbol [...]`
-  on stderr) — it does not drop the hop. `file.py:MethodThatDoesNotExist` still resolves,
-  still counts toward the total, and still shows up on the map as if it were real. Double
-  check the symbol yourself, in the file.
+- A symbol after the colon that is not found prints `unverified symbol [...]` on stderr
+  and does not drop the hop: `file.py:MethodThatDoesNotExist` still resolves, still counts
+  toward the total, and still shows up on the map. `--strict` exits 3 for it when the file
+  is Python and the build read it (`--repo`), and the map then lists it as a broken citation.
+  In any other file it is only a warning: check the symbol yourself, in the file.
 - With none of the accepted separators, the whole line becomes the citation and **the
   role disappears without a warning**. With a separator, the role is truncated at 140
   characters.
@@ -150,9 +152,10 @@ viewer actually do, so nobody reads more into a chip than it carries:
   as written. The mechanical signals are on stderr: a hop whose *file* no longer
   resolves is **dropped** (`dropped [file not found in the extraction]: …`, and
   `--strict` exits 3), a hop whose *symbol* is no longer declared in its file is
-  **warned** (`unverified symbol [...]: …`) but still counted, still drawn, and never
-  fails `--strict`. A renamed method under a `human-verified` entry is therefore a
-  warning you must read, not an error.
+  **warned** (`unverified symbol [...]: …`) but still counted and still drawn. `--strict`
+  exits 3 for it too when the file is Python and the build read it (`--repo`). In any other
+  file a renamed method under a `human-verified` entry is a warning you must read, not a
+  build error; `pipeline/check.py` fails on both.
 - **The header's commit and date are config values** (`commit`, `date` in
   `config/<repo>.json`), typed by hand. Nothing reads git. The live demo shows
   `0000000` because that is what `config/example.json` says.
@@ -163,15 +166,17 @@ viewer actually do, so nobody reads more into a chip than it carries:
 
 ### Keeping a registry current
 
-There is no automatic freshness check yet (the CI gate is `docs/ROADMAP.md` item 2).
-The routine that works with what exists today:
+`pipeline/check.py` fails when a citation no longer resolves, as a pre-commit hook or a
+GitHub action (README, *Keep the registry honest in CI*). It cannot tell whether the
+explanation still holds. The routine for that part:
 
 1. **Same PR.** A change to a file that a use-case cites touches the registry in the
    same pull request — a fixed citation, a new hop, a status set to `outdated`. The
    reverse index in the viewer (*Use-cases passing here* on the file) and
    `grep -n "<path>" data/<repo>/usecases.json` both tell you which entries to look at.
-2. **Rebuild with `--strict` and read stderr.** Dropped citations stop the build; every
-   `unverified symbol` line is a citation to fix before the map is trusted.
+2. **Run the check.** `python pipeline/check.py --repo <repo> --ucs <registry>` names every
+   citation to a file or symbol that is gone. A registry with a `usecases.lock.json` also
+   fails when the cited code changed: re-read those use-cases, then `--seal`.
 3. **Re-read against the extraction.** Select the use-case, open the Symbols scene of
    each hop's file, compare the hop list with *Calls* / *Called by*. Role text that the
    code no longer supports is a human find; nothing warns about it.

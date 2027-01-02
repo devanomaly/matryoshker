@@ -83,7 +83,7 @@ def merge_entry_points(parsed, declared, fallback):
     precedent source (declared > parsers > fallback), the first kind that is not
     'other' in that same order, the route a parser produced for it or for its class,
     the other routes it answers at (`also`), where an inherited one is declared (`via`,
-    `vi`, `runs`) and
+    `vi`, `runs`), why its symbol is not there (`broken`, and then none of those three) and
     the names of the use-cases it belongs to, in registry order. The result
     is sorted by (kind, route or label, label, symbol, index).
 
@@ -121,7 +121,7 @@ def merge_entry_points(parsed, declared, fallback):
                     target['kind'] = kind
                     kind_rank[key] = rank
             target = merged[at[key]]
-            for extra in ('via', 'vi', 'runs'):
+            for extra in ('via', 'vi', 'runs', 'broken'):
                 if entry.get(extra) is not None:
                     target.setdefault(extra, entry[extra])
             if entry.get('routes'):
@@ -143,6 +143,9 @@ def merge_entry_points(parsed, declared, fallback):
 
     for key, index in at.items():
         merged[index]['ucs'] = sorted(ucs[key], key=ucs[key].get)
+        if 'broken' in merged[index]:       # a symbol that is not there leads nowhere
+            for extra in ('via', 'vi', 'runs'):
+                merged[index].pop(extra, None)
 
     def sort_key(entry):
         kind = entry['kind']

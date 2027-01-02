@@ -686,6 +686,18 @@ def opened(browser, html, errors):
     return page
 
 
+def changed(html, change):
+    """The map with its embedded data changed in place by `change`."""
+    data = viewer_node.EMBEDDED.search(html)
+    embedded = json.loads(data.group(2))
+    change(embedded)
+    return html.replace(data.group(2), json.dumps(embedded).replace('<', '\\u003c'))
+
+
+def file_at(embedded, path):
+    return [f['p'] for f in embedded['files']].index(path)
+
+
 def on_screen(seen, classes):
     """What BROWSE read, as `compare` takes it. A box says its file, then its symbols: a
     method says the class of its object after its name when that is not its own class,
@@ -722,6 +734,205 @@ def test_the_browser_opens_what_answered_and_draws_what_ran(site, browser, reque
     boxes, callers = on_screen(seen, site['classes'])
     assert boxes, 'no call tree on screen'
     compare(boxes, callers, site['classes'], calls, site['all'], site['runs'][answers])
+
+
+# Routes as a parser writes them when the text of an address does not say what it takes
+# (data-contract 6.1): a rule as the fourth item, and addresses answered outside the map.
+RULES = [('GET /obj/<pk>/', 'bad', [[90, '/obj/<pk>/', ['GET'], r'obj/(\d+)/']]),
+         ('GET /obj/<slug:name>/', 'good', [[91, '/obj/<slug:name>/', ['GET']]]),
+         ('GET /same/', 'plain', [[93, '/same/', ['GET']]]),
+         ('GET /odd/<x>/', 'bad', [[94, '/odd/<x>/', ['GET'], '']]),
+         ('GET /odd/<slug:x>/', 'good', [[95, '/odd/<slug:x>/', ['GET']]]),
+         ('GET /Case/', 'bad', [[96, '/Case/', ['GET']]]), ('GET /case/', 'good', [[97, '/case/', ['GET']]]),
+         ('GET /bar/', 'bad', [[98, '/bar/', ['GET']]]), ('GET /bar', 'good', [[99, '/bar', ['GET']]])]
+TYPE = '''([text, keys]) => {
+  const input = document.getElementById('search'), results = document.getElementById('results');
+  document.getElementById('dbody').innerHTML = '';
+  input.value = text;
+  input.dispatchEvent(new Event('input', {bubbles: true}));
+  const rows = [...results.querySelectorAll('button[data-z]')].map(b => [b.className, b.textContent]);
+  for (const key of keys) input.dispatchEvent(new KeyboardEvent('keydown', {key, bubbles: true}));
+  return {rows, open: results.style.display === 'block',
+          symbol: (document.querySelector('#dbody .sym') || {}).textContent || null,
+          why: (document.querySelector('#dbody .brokenrow') || {}).textContent || null,
+          boxes: document.querySelectorAll('#world g[data-i]').length,
+          drawn: [...document.querySelectorAll('#world text')].map(t => t.textContent)};
+}'''
+
+
+def test_the_browser_says_where_an_address_goes_before_it_opens_anything(site, browser):
+    def more_routes(embedded):
+        tools = file_at(embedded, 'tools.py')
+        embedded['entry_points'] += [{'label': label, 'kind': 'http', 'i': tools, 'symbol': symbol,
+                                      'route': routes[0][1], 'ucs': [], 'routes': routes}
+                                     for label, symbol, routes in RULES]
+        # a citation of a name the file does not have, as the pipeline marks it
+        embedded['entry_points'].append({'label': 'Wipes the disk', 'kind': 'other', 'i': tools,
+                                         'symbol': 'gone', 'route': None, 'ucs': [], 'broken': 'no_symbol'})
+        embedded['outside_routes'] = [[92, '/same/', []]]
+    errors = []
+    page = opened(browser, changed(site['page'], more_routes), errors)
+
+    def typed(text, *keys):
+        return page.evaluate(TYPE, [text, list(keys)])
+    assert typed('/obj/42/', 'Enter')['symbol'] == 'bad'
+    assert typed('/obj/foo/', 'Enter')['symbol'] == 'good'
+    # what answers is first; the other only looks like the address
+    assert [text for _, text in typed('/obj/foo/')['rows']] == [
+        'entry pointGET /obj/<slug:name>/tools.py', 'entry pointGET /obj/<pk>/tools.py']
+    # the case and the slash at the end are part of an address
+    assert [typed(address, 'Enter')['symbol'] for address in ('GET /case/', 'GET /Case/', '/bar/', '/bar')] == [
+        'good', 'bad', 'bad', 'good']
+    # nothing takes the address as it was typed: the list says so, and Enter alone opens nothing
+    near = typed('GET /CASE/', 'Enter')
+    assert near['rows'][0] == ['note on', '!nothing on this map is known to answer exactly GET /CASE/: '
+                                          'what follows only looks like it']
+    assert [text for _, text in near['rows'][1:]] == [
+        'entry pointGET /Case/tools.py', 'entry pointGET /case/tools.py']
+    assert (near['open'], near['symbol']) == (True, None)
+    assert typed('GET /CASE/', 'ArrowDown', 'Enter')['symbol'] == 'bad'
+    # code outside the map answers first: the list says so, and Enter alone opens nothing
+    outside = typed('/same/', 'Enter')
+    assert outside['rows'][0] == ['note on', '!/same/ is answered by code outside this map']
+    assert (outside['open'], outside['symbol']) == (True, None)
+    assert typed('/same/', 'ArrowDown', 'Enter')['symbol'] == 'plain'
+    # a rule that could not be written: its route may answer, and the next one may too
+    unsure = typed('GET /odd/x/', 'Enter')
+    assert unsure['rows'][0][1] == '!GET /odd/<x>/ may answer this address first: its pattern could not be read'
+    assert [text for _, text in unsure['rows'][1:]] == [
+        'entry pointGET /odd/<x>/tools.py', 'entry pointGET /odd/<slug:x>/tools.py']
+    assert (unsure['open'], unsure['symbol']) == (True, None)
+    # an entry point that cites a name its file does not have says so, and has no tree:
+    # the calls of the rest of the file are not its calls
+    broken = typed('gone', 'Enter')
+    assert (broken['symbol'], broken['why'], broken['boxes']) == (
+        'gone', 'the file does not declare this name', 0)
+    assert broken['drawn'][1:] == ['the file does not declare this name']
+    assert typed('/obj/42/', 'Enter')['boxes'] == 1
+    page.close()
+    assert errors == []
+
+
+# ---------------------------------------------------------------- selections, as a reader makes them
+
+STORY = 'Reader lists what is there'
+EMBEDDED = "() => JSON.parse(document.getElementById('data').textContent)"
+
+
+def with_stories(embedded):
+    """Two use-cases as the pipeline writes them (data-contract 7.4). The only hop of the
+    second is in basex.py, and its stack goes on into tools.py, which no hop cites."""
+    frame = {'e': 'call', 'r': '', 'reg': '', 'st': 'inferred', 'en': '', 'sr': '', 'why': '', 'ok': True}
+    base, tools = file_at(embedded, 'basex.py'), file_at(embedded, 'tools.py')
+    story = {'actor': 'Reader', 'goal': '', 'seam': False, 'rules': [], 'status': 'inferred'}
+    embedded['ucs'] = [
+        dict(story, name='Reader borrows', hops=[{'i': file_at(embedded, 'mount.py'), 's': 'Sub.go', 'r': 'lends'}]),
+        dict(story, name=STORY, hops=[{'i': base, 's': 'Base.list', 'r': 'answers'}], frames=[
+            dict(frame, id='S1', parent=None, e='entry', i=base, s='Base.list', d=0, proof='entry'),
+            dict(frame, id='S2', parent='S1', i=tools, s='bad', d=1, proof='import')])]
+
+
+CHOOSE_STORY = '#uclist .uc[data-j="1"]'
+
+
+@pytest.fixture
+def stories(site, browser):
+    """The map of the site with those use-cases, in a tab. No error of the page goes unseen."""
+    errors = []
+    page = opened(browser, changed(site['page'], with_stories), errors)
+    yield page
+    page.close()
+    assert errors == []
+
+
+def test_the_browser_draws_in_flow_the_selection_made_last(stories):
+    """A use-case, an entry point and a call tree may be chosen one over the other. Flow draws
+    the one chosen last, falls back on what is left when that one is cleared, and has its
+    crumb for as long as there is something to draw (data-contract 13.4)."""
+    page = stories
+    first = int(page.get_attribute('#eplist .ep >> nth=0', 'data-ep'))
+    entry = page.evaluate(EMBEDDED)['entry_points'][first]['label']
+
+    def title():
+        return page.text_content('#world .classhdr')
+    assert not page.is_visible('#bflow')
+    page.click('#eplist .ep >> nth=0')
+    page.click('#bflow')
+    assert entry in title()
+    # the use-case over the entry point, which stays chosen
+    page.click(CHOOSE_STORY)
+    assert title() == STORY and page.is_visible('#bep')
+    # a call tree opened from a symbol over the use-case; the entry point makes way for it
+    page.fill('#search', 'plain')
+    page.press('#search', 'Enter')
+    page.click('#dbody [data-tree="sym"]')
+    assert 'tools.py · plain' in title() and not page.is_visible('#bep')
+    # the tree is cleared: the use-case is what is left
+    page.click('#btree')
+    assert title() == STORY
+    # the entry point over the use-case, which stays chosen
+    page.click('#eplist .ep >> nth=0')
+    assert entry in title() and page.is_visible('#ucclear')
+    # cleared one by one, down to nothing to draw
+    page.click('#bep')
+    assert title() == STORY and page.is_visible('#bflow')
+    page.click('#ucclear')
+    assert STORY not in title() and not page.is_visible('#bflow')
+    assert page.locator('#world g[data-i]').count() == 0
+
+
+def test_the_browser_lists_a_use_case_under_the_files_of_its_hops_only(stories):
+    """`Use-cases passing here` is curated: the stack of a use-case adds no file to it. While
+    a use-case is chosen, the panel of any file opens with the way back to it, the only one
+    there is from a file that is only in its stack (data-contract 7.4, 13.5)."""
+    page = stories
+    embedded = page.evaluate(EMBEDDED)
+
+    def panel(path):
+        """The use-cases the panel of a file links to, and whether its first line holds one."""
+        page.click(f'#world .node[data-i="{file_at(embedded, path)}"]')
+        return page.evaluate("""() => { const body = document.getElementById('dbody');
+            return [[...body.querySelectorAll('[data-setuc]')].map(a => a.textContent),
+                    !!body.firstElementChild.querySelector('[data-setuc]')]; }""")
+    assert panel('tools.py') == [[], False]
+    assert panel('basex.py') == [[STORY], False]
+    page.click(CHOOSE_STORY)
+    assert panel('basex.py') == [[STORY, STORY], True]
+    assert panel('tools.py') == [[STORY], True]
+    assert page.text_content('#dbody > :first-child') == f'Use-case: {STORY}'
+    page.click('#dbody [data-setuc]')
+    assert (page.text_content('#dtitle'), page.text_content('#dbody strong')) == ('Use-case', STORY)
+
+
+def test_the_browser_keeps_a_stack_under_the_crumbs_when_the_window_changes(stories):
+    """A stack is read from the top: every fit pins its top under the crumbs instead of
+    centring it, a change of the window included (data-contract 13.5)."""
+    page = stories
+    page.click(CHOOSE_STORY)
+    page.click('#bflow')
+    page.click('#world [data-stacktoggle]')
+
+    def top():
+        return page.evaluate("""() => { const world = document.getElementById('world');
+            const at = world.transform.baseVal.consolidate().matrix;
+            return Math.round(world.getBBox().y * at.d + at.f); }""")
+    assert top() == 56
+    page.set_viewport_size({'width': 1000, 'height': 500})
+    page.wait_for_function('() => window.innerHeight === 500')
+    assert top() == 56
+
+
+def test_the_browser_opens_the_entry_points_and_has_no_panel_for_none(site, browser):
+    """A map with entry points shows them open; one with none has no header, no filter and
+    no list (data-contract 13.3)."""
+    errors = []
+    page = opened(browser, site['page'], errors)
+    assert page.is_visible('#ephdr:not(.closed)') and page.is_visible('#eplist .ep')
+    page.close()
+    page = opened(browser, changed(site['page'], lambda embedded: embedded.update(entry_points=[])), errors)
+    assert not any(page.is_visible(part) for part in ('#ephdr', '#epfilter', '#eplist'))
+    page.close()
+    assert errors == []
 
 
 def built(root, out, config, *more):
@@ -816,10 +1027,11 @@ class Sub(Base):
         return good()
 ''', 'tools.py': TOOLS}
 # What a use-case may cite as the place its story enters the code, and the class of app.py
-# Python is asked to run that method on: a method with its class, and by its name alone.
-# The last one is cited as a hop only: the first hop of a use-case that declares no entry
-# point is its entry point.
-CITED = {'app.py:Owner.work': 'Owner', 'app.py:work': 'Owner', 'app.py:step': 'Sub'}
+# Python is asked to run that method on: a method with its class, by its name alone, and
+# through a class that inherits it. The last one is cited as a hop only: the first hop of a
+# use-case that declares no entry point is its entry point.
+CITED = {'app.py:Owner.work': 'Owner', 'app.py:work': 'Owner', 'app.py:Sub.hook': 'Sub',
+         'app.py:step': 'Sub'}
 HOP_ONLY = 'app.py:step'
 RUN_CITED = WATCH + '''
 import app

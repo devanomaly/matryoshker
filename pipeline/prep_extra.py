@@ -29,8 +29,8 @@ try:
     from entry_points import get_parser, merge_entry_points
     from pyindex import PyIndex, declaration
     from prep_data import add_missing_declarations
-    from usecases import (KINDS, load_usecases, make_file_finder, report_citations,
-                          report_total, resolve_use_case)
+    from usecases import (KINDS, load_usecases, make_file_finder, missing_symbol,
+                          report_citations, report_total, resolve_use_case)
 except ImportError:  # run as a module: python -m pipeline.prep_extra
     from pipeline._common import (kb, norm_path, read_json, warn, warn_python_version,
                                   write_text)
@@ -39,7 +39,8 @@ except ImportError:  # run as a module: python -m pipeline.prep_extra
     from pipeline.prep_data import add_missing_declarations
     from pipeline.pyindex import PyIndex, declaration
     from pipeline.usecases import (KINDS, load_usecases, make_file_finder,
-                                   report_citations, report_total, resolve_use_case)
+                                   missing_symbol, report_citations, report_total,
+                                   resolve_use_case)
 
 # Builtins and common exceptions: calls to these names never become edges.
 SKIP = {'len', 'range', 'list', 'dict', 'set', 'str', 'int', 'float', 'print', 'enumerate', 'zip',
@@ -53,7 +54,8 @@ IDENTIFIER = re.compile(r'[A-Za-z_]\w*')
 # the imported files (`a.b.c()` -> a, b, c).
 MAX_CALLEE_IDS = 3
 
-# Exit code used when --strict is given and at least one citation or route was dropped.
+# Exit code used when --strict is given and at least one entry-point citation or route
+# was dropped, or the symbol of one is proved missing.
 STRICT_EXIT = 3
 
 
@@ -74,7 +76,8 @@ def parse_args():
     ap.add_argument('--out', required=True, metavar='FILE',
                     help='path of the extra.json to write')
     ap.add_argument('--strict', action='store_true',
-                    help=f'exit {STRICT_EXIT} when an entry-point citation or route was dropped')
+                    help=f'exit {STRICT_EXIT} when an entry-point citation or route was dropped, '
+                         'or a cited symbol is missing')
     return ap.parse_args()
 
 
@@ -145,43 +148,63 @@ def run_parsers(config, repo_root, class_file, path_index, index=None):
     return entry_points, outside, drops
 
 
-def collect_from_usecases(raw_ucs, find_file, totals):
+def tagged(entry, one, uc, position):
+    """An entry point with its use-case and, when the symbol of the citation it comes
+    from is proved missing, the code of the reason under `broken`."""
+    entry.update(uc=uc['name'], ucpos=position)
+    if one.code:
+        entry['broken'] = one.code
+    return entry
+
+
+def collect_from_usecases(raw_ucs, find_file, totals, missing=None):
     """Declared entry points and first-hop fallbacks, in registry order, each tagged
-    with its use-case name and that use-case's position in the registry."""
+    with its use-case name and that use-case's position in the registry.
+
+    What a citation resolves to is for usecases.resolve_use_case to say, with `missing`
+    as what is known of the symbols. An entry point whose symbol is proved missing is
+    kept and says so (`broken`): the registry names that place, and nothing is to be
+    drawn from it. --strict counts it, like a dropped one (`totals['stale']`, `['missing']`).
+    """
     declared, fallback = [], []
     for position, uc in enumerate(raw_ucs):
-        resolved = resolve_use_case(uc, find_file)
-        entries, dropped = resolved['entry_points'], resolved['entry_points_dropped']
+        resolved = resolve_use_case(uc, find_file, missing)
+        cited = [one for one in resolved if one.kind == 'entry']
+        # 'uc' and 'ucpos' travel with the entry only as far as the merge, which
+        # records the name in 'ucs' — ordered on the registry position, since the
+        # merge walks the whole declared list before the fallback one — so the panel
+        # can say which use-cases enter here (data-contract 6.2).
+        kept = [one for one in cited if one.file is not None]
+        entries = [tagged(one.parsed, one, uc, position) for one in kept]
+        dropped = [(one.raw, one.why) for one in cited if one.file is None]
+        notes = [(one.raw, one.why) for one in kept if one.code]
 
         totals['resolved'] += len(entries)
         totals['dropped'] += len(dropped)
         if dropped:
             totals['use_cases'] += 1
-        report_citations(resolved['name'], 'entry points', len(entries),
-                         len(entries) + len(dropped), dropped)
+        if uc.get('status') != 'outdated':      # that one says so already: --strict lets it be
+            totals['stale'] = totals.get('stale', 0) + len(dropped)
+            totals['missing'] = totals.get('missing', 0) + len(notes)
+        report_citations(uc['name'], 'entry points', len(entries), len(cited), dropped, notes)
 
-        # 'uc' and 'ucpos' travel with the entry only as far as the merge, which
-        # records the name in 'ucs' — ordered on the registry position, since the
-        # merge walks the whole declared list before the fallback one — so the panel
-        # can say which use-cases enter here (data-contract 6.2).
-        for entry in entries:
-            entry['uc'] = resolved['name']
-            entry['ucpos'] = position
         declared.extend(entries)
-        if not entries and resolved['hops']:
-            hop = resolved['hops'][0]
-            fallback.append({'label': resolved['name'], 'kind': 'other', 'i': hop['i'],
-                             'symbol': hop['s'] or None, 'uc': resolved['name'],
-                             'ucpos': position})
+        hop = next((one for one in resolved if one.kind == 'hop' and one.file is not None),
+                   None)
+        if not entries and hop:
+            fallback.append(tagged({'label': uc['name'], 'kind': 'other', 'i': hop.file,
+                                    'symbol': hop.symbol or None}, hop, uc, position))
     return declared, fallback
 
 
 def at_declaration(entry, index, paths):
     """Name the symbol of a cited entry point the way the call edges name it, so that its
-    tree starts at code: what the citation names in its file (pyindex.declaration).
+    tree starts at code: what the citation was checked against (pyindex.declaration).
 
-    A method cited by its name alone takes its class. Nothing changes where the index
-    does not answer: another language, a line reference, a symbol that is not there.
+    A method cited by its name alone takes its class. One its class inherits keeps the
+    class that was cited, the one of the object, and says where it is declared (`via`,
+    `vi`). Nothing changes where the index does not answer: another language, a line
+    reference, a symbol that is not there.
     """
     here, symbol = paths[entry['i']], entry['symbol']
     found = symbol and index is not None and declaration(index, here, symbol)
@@ -190,6 +213,8 @@ def at_declaration(entry, index, paths):
     path, name, _ = found
     if path == here and '.' not in symbol:
         entry['symbol'] = name
+    elif (path, name) != (here, symbol):
+        entry.update(via=name, vi=paths.index(path))
 
 
 def indexed_calls(index, path, path_index):
@@ -319,7 +344,8 @@ def main():
     totals = {'resolved': 0, 'dropped': 0, 'use_cases': 0}
     find_file = make_file_finder(path_index, config['hop_path_prefixes'] if config else ())
     paths = list(results)
-    declared, fallback = collect_from_usecases(raw_ucs, find_file, totals)
+    declared, fallback = collect_from_usecases(
+        raw_ucs, find_file, totals, lambda i, symbol: missing_symbol(index, paths[i], symbol))
     report_total('entry points', totals['resolved'], totals['dropped'], totals['use_cases'])
     for entry in declared + fallback:
         at_declaration(entry, index, paths)
@@ -330,9 +356,11 @@ def main():
         warn(f'entry points: {len(parsed)} from parsers, {len(declared)} declared, '
              f'{len(fallback)} fallback, {merged_away} duplicates merged')
 
-    dropped = totals['dropped'] + parser_drops
-    if args.strict and dropped:
-        warn(f'strict: {dropped} citations dropped')
+    problems = [f'{count} {what}' for count, what in (
+        (totals.get('stale', 0) + parser_drops, 'citations dropped'),
+        (totals.get('missing', 0), 'cited symbols missing')) if count]
+    if args.strict and problems:
+        warn('strict: ' + ', '.join(problems))
         raise SystemExit(STRICT_EXIT)
 
     import_map = im.get('importMap', {})

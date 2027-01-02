@@ -11,7 +11,6 @@ order directly: preload `pipeline/config.py` as `config` in `sys.modules`, put
 
 Reference: docs/data-contract.md.
 """
-import os
 import subprocess
 import sys
 
@@ -30,7 +29,7 @@ BOOTSTRAP = (
 def test_list_survives_pipeline_config_shadowing_sys_modules(repo_root):
     """pipeline/config.py pre-bound to 'config' in sys.modules must not break `list`.
 
-    Guards the fix in tools/visual_review.py: a plain `from config import RUNS, STATES`
+    Guards `_load_sibling` of tools/visual_review.py: a plain `from config import RUNS, STATES`
     would resolve to pipeline/config.py here (no RUNS/STATES, ImportError) and the
     try/except fallback beside it could not recover, because `config` is already bound
     in sys.modules to the wrong module before the retry.

@@ -207,12 +207,14 @@ As duas variantes abaixo foram executadas. **Um símbolo errado** — hop 1 cita
 ```
 UC Member renews a loan before it is due: 4/4 hops resolved
   unverified symbol [LoanService.extend not declared in lending/services/loan_service.py]: lending/services/loan_service.py:LoanService.extend — refuses when the title has a queue or the renewals are used up
-files=25 imports=33 ucs=7 hops=42 -> out/data.json (11KB)
+strict: 1 cited symbols missing
 ```
 
-O hop ainda conta (`4/4`, `hops=42`), ainda é desenhado no mapa com o nome errado, e o
-código de saída é **0 mesmo com `--strict`**. O único rastro é aquela linha de stderr.
-Leia o stderr.
+O hop ainda conta (`4/4`), mas o arquivo é Python e o build o leu, então a falta está
+provada: com `--strict` o build para na etapa 2 com código de saída 3 e não escreve HTML.
+Sem `--strict` ele sai com 0 e o hop é desenhado no mapa com o nome errado, listado no seu
+use-case como citação quebrada. A trava de frescor (`pipeline/check.py`) também falha nesse
+caso.
 
 **Um arquivo errado** — hop 2 citado como `lending/domain/renewal_policy.py:can_renew`:
 
@@ -274,7 +276,7 @@ arquivo citado por um use-case, reconstrua com `--strict` e leia o stderr:
 
 | Mudança | O que o build diz | O que você faz |
 |---|---|---|
-| `renew` renomeado para `extend` | `unverified symbol [LoanService.renew not declared in ...]`, saída 0 | corrija a citação; o status só fica se o comportamento ficou |
+| `renew` renomeado para `extend` | `unverified symbol [LoanService.renew not declared in ...]`, saída 3 com `--strict` | corrija a citação; o status só fica se o comportamento ficou |
 | `loan_service.py` movido ou dividido | `dropped [file not found ...]`, saída 3 com `--strict` | corrija o caminho (ou acrescente o diretório a `hop_path_prefixes` no config, §5.3) |
 | uma view passa a chamar `renew` | nada — a extração muda, o registro não | acrescente `"entry_points": ["http: ... (catalog/views.py:BookViewSet)"]`, talvez um hop; `notes` ficou velho |
 | `MAX_RENEWALS` vira 3 | nada | o texto da regra e o papel do hop 2 ficaram velhos; só uma leitura pega isso |

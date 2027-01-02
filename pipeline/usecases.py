@@ -1,23 +1,32 @@
 """usecases.py — loading, aliasing and citation resolution for the use-case registry.
 
-This module has no CLI. It is imported by prep_data.py and prep_extra.py so both
-read `data/<repo>/usecases.json` exactly the same way: same key aliases, same status
-aliases, same citation grammar and the same file finder. Fatal problems are raised as
+This module has no CLI. It is imported by prep_data.py, prep_extra.py and check.py so all
+three read `data/<repo>/usecases.json` exactly the same way: same key aliases, same status
+aliases, same citation grammar, the same file finder and one answer to what a citation
+resolves to (`resolve_use_case`). Fatal problems are raised as
 SystemExit('<flag>: <message>'), where <flag> is the CLI argument the caller passed
 (usually '--ucs'), so the message points at the right argument.
 
 Reference: docs/data-contract.md, sections 4 and 5.
 """
+import hashlib
+import json
 import re
+from typing import NamedTuple, Optional
 
 try:
     from _common import norm_path, read_json, warn
+    from pyindex import declaration, method_owners
 except ImportError:  # imported as part of the package: from pipeline.usecases import ...
     from pipeline._common import norm_path, read_json, warn
+    from pipeline.pyindex import declaration, method_owners
 
 # A citation: "file.ext" optionally followed by ":Symbol", ":method()", ":123" or
 # ":123-145". Used for hops and for entry points alike (data-contract 5.3).
 CITATION = re.compile(r'([\w/.\-]+\.\w+)\s*(?::\s*([\w.\-]+(?:\(\))?|\d+(?:-\d+)?))?')
+
+# A symbol that is a line reference (":120", ":120-145") instead of a name.
+LINE_REF = re.compile(r'^\d+(?:-\d+)?$')
 
 # Entry-point kind prefix, e.g. "http: ". The (?!//) keeps "http://host/x" from
 # being read as a kind prefix.
@@ -29,6 +38,9 @@ LEAD_TRIM = re.compile(r'\s*[(\[{]*\s*$')
 # Leading ")" after the citation, then one role separator: em dash (U+2014),
 # en dash (U+2013) or a plain hyphen.
 TAIL_TRIM = re.compile('^' + r'\s*[)\]}]*\s*(?:[' + chr(0x2014) + chr(0x2013) + r'-]\s*)?')
+
+# A role separator between two paths (data-contract 5.1): what follows it is free text.
+SEPARATOR = re.compile('\\s-\\s|[' + chr(0x2014) + chr(0x2013) + ']')
 
 # Role prefix of a hop, e.g. "branch: " / "ramo: ". Recognized in English and in
 # Portuguese, case-insensitively, and only at the very start of the role text
@@ -81,6 +93,19 @@ DEFAULTS = {
 
 # Keys whose items must all be strings.
 STRING_LISTS = ('entry_points', 'hops', 'rules')
+
+# Why a citation is listed as broken in the map (`ucs[].broken[].why`, data-contract 7.4).
+BROKEN_CODES = ('no_citation', 'leading_slash', 'no_file', 'ambiguous_file', 'no_symbol',
+                'ambiguous_symbol')
+
+
+class Reason(str):
+    """Why a citation does not hold: the sentence for stderr, with its code for the map."""
+
+    def __new__(cls, code, text):
+        reason = super().__new__(cls, text)
+        reason.code = code
+        return reason
 
 
 def canonical_status(value, name, report=True):
@@ -152,48 +177,54 @@ def load_usecases(path, label='--ucs', report_status=True):
 def make_file_finder(path_index, hop_path_prefixes=()):
     """Resolve a cited path against the index of extracted files.
 
-    Tries the path as written, then each configured prefix, and finally a basename
-    match — accepted only when it is unambiguous. Returns (index, None) on success
-    or (None, reason) when the citation has to be dropped (data-contract 5.3).
+    A path is exact: it is the file at that path, or the file at that path behind one of
+    the configured prefixes, and never a file of the same name somewhere else. It has to be
+    one file: when the path exists as written and behind a prefix, or behind two prefixes,
+    none is chosen, or deleting one would hand the citation over to the other. Returns
+    (index, None) on success or (None, reason) when the citation has to be dropped
+    (data-contract 5.3).
     """
     prefixes = [p if p.endswith('/') else p + '/' for p in hop_path_prefixes]
 
     def find_file(path):
-        if path in path_index:
-            return path_index[path], None
-        for prefix in prefixes:
-            candidate = prefix + path
-            if candidate in path_index:
-                return path_index[candidate], None
-        basename = path.split('/')[-1]
-        hits = [i for p, i in path_index.items() if p == basename or p.endswith('/' + basename)]
+        hits = [p for p in dict.fromkeys([path] + [prefix + path for prefix in prefixes])
+                if p in path_index]
         if len(hits) == 1:
-            return hits[0], None
-        if len(hits) > 1:
-            return None, f'ambiguous file name ({len(hits)} files end with /{basename})'
-        return None, 'file not found in the extraction'
+            return path_index[hits[0]], None
+        if hits:
+            return None, Reason('ambiguous_file', 'ambiguous path with hop_path_prefixes: '
+                                f'{", ".join(hits[:-1])} and {hits[-1]} exist')
+        basename = path.split('/')[-1]
+        same = [p for p in path_index if p == basename or p.endswith('/' + basename)]
+        hint = f'; {same[0]} has the same name' if len(same) == 1 else ''
+        return None, Reason('no_file', f'file not found in the extraction{hint}')
 
     return find_file
 
 
-def _resolve_citation(text, find_file):
-    """First citation candidate of `text` whose file resolves.
+def find_citation(text, in_parentheses=False):
+    """(match, None) for the fragment of `text` that is the citation, or (None, reason).
 
-    Returns (match, index, None) on success, or (None, None, reason) when no
-    candidate resolves — the reason is the one of the first candidate.
+    The text alone decides, never which files exist: otherwise deleting the cited file
+    would promote whatever file the explanation mentions next. It is the first path that
+    does not start with '/', so an address in a label is skipped. In an entry point, a
+    parenthesis with a symbol beats a file name that has none and belongs to the label,
+    when no role separator comes between them: 'GET report.csv (views.py:Export)'.
     """
     candidates = list(CITATION.finditer(text))
     if not candidates:
-        return None, None, 'no file citation'
-    first_reason = None
-    for match in candidates:
-        path = norm_path(match.group(1))
-        index, reason = find_file(path)
-        if index is not None:
-            return match, index, None
-        if first_reason is None:
-            first_reason = reason
-    return None, None, first_reason
+        return None, Reason('no_citation', 'no file citation')
+    candidates = [m for m in candidates if not m.group(1).startswith('/')]
+    if not candidates:
+        return None, Reason('leading_slash', 'a path is written from the repository root, '
+                                             'without a leading "/"')
+    first = candidates[0]
+    if in_parentheses and not first.group(2):
+        for match in candidates[1:]:
+            if match.group(2) and text[:match.start()].rstrip().endswith('(') \
+                    and not SEPARATOR.search(text, first.end(1), match.start()):
+                return match, None
+    return first, None
 
 
 def role_kind(role):
@@ -214,8 +245,9 @@ def parse_hop(raw, find_file):
     exactly the dict this function returned before fan-out existed.
     """
     text = norm_path(raw)
-    match, index, reason = _resolve_citation(text, find_file)
-    if match is None:
+    match, reason = find_citation(text)
+    index, reason = find_file(norm_path(match.group(1))) if match else (None, reason)
+    if index is None:
         return None, reason
     role = TAIL_TRIM.sub('', text[match.end():], count=1).strip()[:ROLE_MAX_LEN]
     hop = {'i': index, 's': (match.group(2) or '').rstrip('()'), 'r': role}
@@ -239,8 +271,9 @@ def parse_entry_point(raw, find_file, default_label=''):
         kind = prefix.group(1).lower()
         text = text[prefix.end():]
 
-    match, index, reason = _resolve_citation(text, find_file)
-    if match is None:
+    match, reason = find_citation(text, in_parentheses=True)
+    index, reason = find_file(norm_path(match.group(1))) if match else (None, reason)
+    if index is None:
         return None, reason
     head = LEAD_TRIM.sub('', text[:match.start()]).strip()
     tail = TAIL_TRIM.sub('', text[match.end():], count=1).strip()[:ROLE_MAX_LEN]
@@ -249,38 +282,83 @@ def parse_entry_point(raw, find_file, default_label=''):
             'symbol': symbol or None}, None
 
 
-def resolve_use_case(uc, find_file, report=None):
-    """Resolve the hops and the declared entry points of one use-case.
+class Resolved(NamedTuple):
+    """What one citation of a use-case resolves to (`resolve_use_case`)."""
+    kind: str               # 'hop', 'entry' or 'frame'
+    raw: str                # the citation as written in the registry
+    file: Optional[int]     # index of the file it names; None when it names no file of the map
+    symbol: str             # what it names in that file, a line reference included; '' when
+    #                         it is the whole file
+    why: Optional[str]      # None when it holds: the whole file, or a symbol the file has.
+    #                         Else the sentence that says why not
+    code: Optional[str]     # of BROKEN_CODES, when `why` is proved: no such file, no such
+    #                         symbol, a name that may be several. None when it holds, and
+    #                         when the symbol was only looked for where nothing is proved
+    parsed: Optional[dict]  # the hop or the entry point as the map writes it; None with no file
 
-    Returns {'name', 'hops', 'hop_raw', 'hops_dropped', 'entry_points',
-    'entry_points_dropped'}: `hop_raw` is parallel to `hops` so the caller can quote
-    the original line when a symbol does not check out, and the *_dropped lists hold
-    (raw citation, reason) pairs. `report`, when given, is called with the result so
-    a caller can print the stderr block of data-contract 5.5.
+
+def resolve_use_case(uc, find_file, missing=None):
+    """A Resolved for each citation of one use-case: hops, entry points, frames, in that order.
+
+    The one place that says what a citation resolves to, for the map, for --strict and
+    for check.py. `missing(file index, symbol)` is what the caller knows about the code:
+    None when the file has the symbol, a Reason when it is proved not to, a plain
+    sentence when that is only a doubt. A Python file is answered by `missing_symbol`
+    for all of them. A citation that has a `code` has no target: nothing may be drawn
+    from it as if it had one. The status of a frame does not take its citation out: only
+    the whole use-case marked `outdated` is excused, and that is for the caller to say.
     """
-    name = uc['name']
-    hops, hop_raw, hops_dropped = [], [], []
-    for raw in uc.get('hops', []):
-        hop, reason = parse_hop(raw, find_file)
-        if hop is None:
-            hops_dropped.append((raw, reason))
-            continue
-        hops.append(hop)
-        hop_raw.append(raw)
+    cited = [('hop', raw) for raw in uc['hops']] + \
+        [('entry', raw) for raw in uc['entry_points']] + \
+        [('frame', str(frame.get('hop') or '')) for frame in uc.get('frames') or []
+         if isinstance(frame, dict)]
+    resolved = []
+    for kind, raw in cited:
+        if kind == 'entry':
+            parsed, why = parse_entry_point(raw, find_file, uc['name'])
+        else:
+            parsed, why = parse_hop(raw, find_file)
+        file, symbol = None, ''
+        if parsed:
+            file, symbol = parsed['i'], parsed['symbol' if kind == 'entry' else 's'] or ''
+        if symbol and missing is not None:
+            why = missing(file, symbol)
+        resolved.append(Resolved(kind, raw, file, symbol, why,
+                                 why.code if isinstance(why, Reason) else None, parsed))
+    return resolved
 
-    entry_points, entry_points_dropped = [], []
-    for raw in uc.get('entry_points', []):
-        entry_point, reason = parse_entry_point(raw, find_file, name)
-        if entry_point is None:
-            entry_points_dropped.append((raw, reason))
-            continue
-        entry_points.append(entry_point)
 
-    result = {'name': name, 'hops': hops, 'hop_raw': hop_raw, 'hops_dropped': hops_dropped,
-              'entry_points': entry_points, 'entry_points_dropped': entry_points_dropped}
-    if report is not None:
-        report(result)
-    return result
+def missing_symbol(index, path, symbol, whole=None):
+    """Why a Python file the index parsed does not have a cited symbol, or None.
+
+    The name has to mean a class, a function or a method once the module has run
+    (pyindex.declaration). The answer is a proof, so it is a Reason. None as well when
+    this is not for the index to say: no index, a file it did not parse, a line reference.
+    """
+    if index is None or path not in index.modules or LINE_REF.match(symbol) \
+            or declaration(index, path, symbol, whole):
+        return None
+    owners = method_owners(index.modules[path], symbol)
+    if len(owners) > 1:
+        return Reason('ambiguous_symbol', f'{symbol} is a method of '
+                      f'{" and ".join(owners)} in {path}: write the class too')
+    return Reason('no_symbol', f'{symbol} not declared in {path}')
+
+
+# What a use-case says, as far as a map shows it.
+TOLD = ('name', 'status', 'actor', 'goal', 'rules', 'seam_crossing', 'hops', 'entry_points',
+        'frames')
+
+
+def told(uc):
+    """A digest of what the registry says of one use-case (`ucs[].sum`, data-contract 7.4).
+
+    Of the text alone, every citation in its order, whether or not it resolves: a map
+    whose digest is this one was built from this entry, whatever the code was then.
+    """
+    said = json.dumps([uc.get(key) or None for key in TOLD], ensure_ascii=False,
+                      sort_keys=True)
+    return hashlib.sha256(said.encode('utf-8')).hexdigest()[:16]
 
 
 def report_citations(name, kind, resolved, total, dropped, notes=(), extra=()):
