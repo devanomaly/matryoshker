@@ -49,6 +49,8 @@ All notable changes to this project are documented in this file.
   what the mouse and the keyboard do.
 - **The Symbols scene shows who calls the file**, not only what it calls.
 - A legend for the solid and dashed edges of the stack view, and an explanation on hover.
+- **A `hop_path_prefixes` entry written with `\` is the same folder as with `/`**: a path
+  behind it resolves, and one that also exists elsewhere is ambiguous.
 
 ### Changed
 

@@ -177,10 +177,10 @@ Verificado contra o pipeline e o viewer atuais; os detalhes, com comandos, estã
 - **Mudar o código não muda um status.** O pipeline copia `status` como está a cada
   build. O que ele detecta, em stderr, é um hop cujo **arquivo** não existe mais (o hop
   é descartado, e `--strict` transforma isso em código de saída 3) e um hop cujo
-  **símbolo** não está mais declarado naquele arquivo (um aviso; o hop continua contando
-  e sendo desenhado, e `--strict` não falha por ele). Um método renomeado aparece,
-  portanto, como um aviso que você precisa ler, sob um status que ainda diz
-  `human-verified`.
+  **símbolo** não está mais declarado naquele arquivo (o hop continua contando e sendo
+  desenhado). `--strict` também sai com código 3 nesse segundo caso quando o arquivo é
+  Python e o build o leu (`--repo`); em outra linguagem, um método renomeado é um aviso
+  que você precisa ler, sob um status que ainda diz `human-verified`.
 - **O commit e a data do cabeçalho são valores do config**, digitados em
   `config/<repo>.json`. Nada lê o git. Atualizá-los quando você reconstrói faz parte da
   rotina de manutenção, não é automático.

@@ -11,10 +11,10 @@ Reference: docs/data-contract.md, section 3.
 import posixpath
 
 try:
-    from _common import read_json, warn
+    from _common import norm_path, read_json, warn
     from entry_points import get_parser
 except ImportError:  # imported as part of the package: from pipeline.config import ...
-    from pipeline._common import read_json, warn
+    from pipeline._common import norm_path, read_json, warn
     from pipeline.entry_points import get_parser
 
 # UI languages the viewer ships strings for.
@@ -157,13 +157,13 @@ def _load_rules(raw, label):
 
 
 def _load_prefixes(raw, label):
-    """Validate hop_path_prefixes: non-empty strings, kept in config order."""
+    """Validate hop_path_prefixes: non-empty strings, in config order, with "/" for "\\"."""
     if not isinstance(raw, list):
         raise SystemExit(f'{label}: "hop_path_prefixes" must be an array of strings')
     for n, prefix in enumerate(raw):
         if not isinstance(prefix, str) or not prefix:
             raise SystemExit(f'{label}: hop_path_prefixes[{n}] must be a non-empty string')
-    return list(raw)
+    return [norm_path(prefix) for prefix in raw]
 
 
 def _load_roots(raw, label):

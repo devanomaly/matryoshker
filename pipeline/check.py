@@ -58,6 +58,9 @@ LOCK_VERSION = 1
 # Where a repository that keeps its own registry is expected to have it.
 DEFAULT_UCS = 'docs/matryoshker/usecases.json'
 
+# The folders the extractor never enters outside git (HARD_SKIP_DIRS in scan-project.mjs).
+HARD_SKIP_DIRS = ('node_modules', '.git', '.svn', '.hg', '__pycache__')
+
 
 def parse_args(argv=None):
     ap = argparse.ArgumentParser(
@@ -108,7 +111,7 @@ def repo_files(repo, exclude):
     if tracked is None:
         files = []
         for folder, dirs, names in os.walk(repo):
-            dirs[:] = sorted(d for d in dirs if not d.startswith('.') and d != 'node_modules')
+            dirs[:] = sorted(d for d in dirs if d not in HARD_SKIP_DIRS)
             files += [norm_path(os.path.relpath(os.path.join(folder, n), repo))
                       for n in sorted(names)]
     else:
@@ -215,7 +218,8 @@ COMMENTS = dict(
                                'tfvars', 'pyi', 'graphql', 'gql')] +
     [(ext, DASHES) for ext in ('sql', 'lua')] +
     [(ext, MARKUP) for ext in ('html', 'htm', 'vue', 'svelte', 'xml', 'xsl', 'xsd')])
-SCRIPT = re.compile(r'(<script\b[^>]*>)(.*?)(</script\s*>)', re.S | re.I)
+# A comment of the markup is matched too, so that a script inside one is not taken for a script.
+SCRIPT = re.compile(r'<!--.*?-->|(<script\b[^>]*>)(.*?)(</script\s*>)', re.S | re.I)
 
 
 def string_end(text, at):
@@ -283,6 +287,8 @@ def code_text(path, text):
         return without_comments(text, *kind)
     out, at = [], 0
     for script in SCRIPT.finditer(text):
+        if script.group(1) is None:
+            continue
         out += [without_comments(text[at:script.start()], *MARKUP), script.group(1),
                 without_comments(script.group(2), *SLASHES), script.group(3)]
         at = script.end()
@@ -461,7 +467,7 @@ def compare_html(html, ucs):
     then = {uc['name']: uc.get('sum') for uc in json.loads(found.group(1))['ucs']}
     now = {uc['name']: told(uc) for uc in ucs}
     different = [n for n in list(now) + [n for n in then if n not in now]
-                 if now.get(n) != then.get(n)]
+                 if n not in now or now[n] != then.get(n)]      # an old map has no digest
     if not different and list(now) != list(then):
         different = [n for n, m in zip(now, then) if n != m]
     return different
@@ -479,6 +485,12 @@ def main(argv=None):
                         (args.html, '--html')):
         if path:
             refuse_link(args.repo, path, label)     # also one that leads nowhere here
+    if args.seal and os.path.exists(lock_path):
+        for path, label in ((ucs_path, '--ucs'), (config_path, '--config'),
+                            (args.html, '--html')):
+            if path and os.path.exists(path) and os.path.samefile(path, lock_path):
+                raise SystemExit(f'--lock: {lock_path} is the file of {label}: '
+                                 'a seal would replace it')
     config = load_config(config_path, '--config') \
         if args.config or os.path.isfile(config_path) else None
 
@@ -532,7 +544,9 @@ def main(argv=None):
                  f'differ (first: {different[0]}). Rebuild the map.')
 
     if stale:
-        warn(f'check: {len(stale)} of {len(ucs)} use-cases no longer describe the code. '
+        # a name only the lock or the map has is stale, so it is in the total as well
+        warn(f'check: {len(stale)} of {len(known.union(stale))} use-cases no longer describe '
+             'the code. '
              'Fix the citation, or set the status to "outdated" until someone does.')
         if lock is not None:
             warn('check: after re-reading a use-case whose code changed, record it with --seal.')
