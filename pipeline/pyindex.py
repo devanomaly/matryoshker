@@ -362,8 +362,8 @@ def assignments(stmt):
 
 def is_self_attr(flow, node):
     """Whether `node`, in a method, is an attribute of its `self`. As a parameter of a
-    nested function or of a static method, `self` is another object; a nested function with
-    no such parameter reads the one of the method."""
+    nested function or of a static method, `self` is taken for another object; a nested
+    function with no such parameter reads the one of the method."""
     return (isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name)
             and node.value.id == 'self'
             and not any(isinstance(b.node, ast.arg) for b in flow.reads.get(id(node.value), ())))
