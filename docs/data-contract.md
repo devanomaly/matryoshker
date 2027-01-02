@@ -1040,7 +1040,9 @@ target. It also adds declarations the extractor does not see (a class under `if`
   object. A `super(...)` whose class the source does not give (`super(type(self), self)`)
   makes no edge, and is reported with the names that have several meanings. All of this is
   for Python's own `super`: where the method, a function around it or the module gave the
-  name a value (`super = Other`, a parameter), a call of it is a call of that value.
+  name a value (`super = Other`, a parameter), a call of it is a call of that value. That
+  includes `super = builtins.super`: `super().go()` then draws no call, where
+  `from builtins import super` does.
 - A method called on another object says the class of that object when it is not the one
   that declares the method (`Sub().list()` with `list` declared in `Base`:
   `on: [[2, "Sub"]]`, `Sub` being declared in `files[2]`). The class it was called on gets
@@ -1053,8 +1055,8 @@ target. It also adds declarations the extractor does not see (a class under `if`
   declaration (`tools.py:other`) or, when it has none (a parameter, `None`,
   `wrap(self.go)`), as it is written. A `self.go()` is read for every class that inherits
   the code: its edge holds for the classes that assign nothing (`on`), and is a mention
-  when there is none; `cls.go()` is read as `self.go()` is. `super().go()` and
-  `Base.go(self)` name the method whatever the object holds, and stay calls. A property
+  when there is none. `cls.go()`, `super().go()` and `Base.go(self)` look the method up
+  on a class, whatever the object holds, and stay calls. A property
   with a setter takes the assignment itself and is read as without it. Not seen: an
   assignment from outside the class (`obj.go = other`), through `setattr`, in a tuple
   (`self.go, self.n = other, 1`) or on a first parameter that is not named `self`.

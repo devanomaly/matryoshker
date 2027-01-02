@@ -830,8 +830,9 @@ class PyIndex:
         return self._children.get((path, name), [])
 
     def own_read(self, path, node, args=(), depth=0):
-        """(method name, where its search starts) when `node` is a method read on the object
-        its own method runs on; None when it is read on anything else.
+        """(method name, where its search starts, whether the object is asked first) when
+        `node` is a method read on the object its own method runs on; None when it is read
+        on anything else.
 
         The start is (base, after): the MRO searched is that of `base`, or of the class of
         the object when `base` is None, past the class `after`, or from its first class
@@ -842,6 +843,8 @@ class PyIndex:
             super(Class, self).go()      (None, Class)
             Base.go(self)                (Base, None), `args` being those of the call
 
+        Only `self.go()` finds what the object itself was given under the name
+        (`_own_values`): on `cls`, past a class or on a named one the search is among classes.
         A `super(...)` whose class the source does not settle is read on nothing (`_super`).
         """
         flow = self.modules[path].flow
@@ -854,14 +857,15 @@ class PyIndex:
             return None
         if isinstance(node.value, ast.Call) and id(node.value) in flow.owners:
             held = self.resolve_expr(path, node.value)
-            return held and (node.attr, (None, held.owner))
+            return held and (node.attr, (None, held.owner), False)
         if own_object(flow, node.value):
-            return node.attr, (None, None)
+            on = self.resolve_expr(path, node.value)
+            return node.attr, (None, None), on is None or on.kind != 'class'
         own = own_object(flow, args[0]) if args else None
         named = self.resolve_expr(path, node.value) if own else None
         if named is not None and named.kind == 'class' and not named.rest \
                 and (named.path, named.name) in self.mro(path, own):
-            return node.attr, ((named.path, named.name), None)
+            return node.attr, ((named.path, named.name), None), False
         return None
 
     def _super(self, path, call):
@@ -907,28 +911,29 @@ class PyIndex:
         calls through `self` or `super()`, each looked up from the class of the instance. A
         method that is only named (`on_commit(self.notify)`) is not run here; a property is.
         One the object may hold another value for (`_own_values`) is left out with all it
-        would call, unless `super()` or a named base reached it.
+        would call, unless the object was not asked for it (`own_read`).
         `outside(base, method)` lists what `method` calls on the object when `base`, a class
         declared outside the extraction, has it, and None when it does not.
         """
-        found, todo, seen = [], [(method, (None, None))], set()
+        found, todo, seen = [], [(method, (None, None), True)], set()
         order = self.full_mro(path, name)
-        for called, start in todo:                  # grows while it is walked
-            if (called, start) in seen:
+        for called, start, asked in todo:           # grows while it is walked
+            if (called, start, asked) in seen:
                 continue
-            seen.add((called, start))
+            seen.add((called, start, asked))
             base, after = start
             for owner in past(self.full_mro(*base) if base else order, after):
                 if owner[0] is None:                # a base the project does not declare
                     calls = outside(owner[1], called)
                     if calls is None:
                         continue
-                    todo += [(other, (None, None)) for other in calls]
+                    todo += [(other, (None, None), True) for other in calls]
                     break
                 info = self.class_info(*owner)
                 if info and called in info.methods:
-                    if any(start) or not self._own_values((path, name), owner, called):
-                        found.append((owner[0], f'{owner[1]}.{called}'))
+                    if not asked or not self._own_values((path, name), owner, called):
+                        one = (owner[0], f'{owner[1]}.{called}')
+                        found += [one] if one not in found else []
                         todo += self._self_calls(owner, info.methods[called], path, name)
                     break
                 if info and called in info.attrs:
@@ -936,7 +941,7 @@ class PyIndex:
         return found
 
     def _self_calls(self, owner, node, path, name):
-        """(method, where its search starts) of what a method calls on its own object."""
+        """What a method calls on its own object, each as `own_read` gives it."""
         flow = self.modules[owner[0]].flow
         parts = [part for function in run_with(flow, node) for part in own_nodes(function)]
         out, called = [], {id(n.func) for n in parts if isinstance(n, ast.Call)}
@@ -948,7 +953,7 @@ class PyIndex:
                 read = self.own_read(owner[0], part) if isinstance(part, ast.Attribute) \
                     and isinstance(part.ctx, ast.Load) and id(part) not in called else None
                 if read:
-                    attr, (base, after) = read
+                    attr, (base, after), _ = read
                     found = self.find_method(*(base or (path, name)), attr, after)
                     if found is None or not is_property(self.class_info(*found).methods[attr]):
                         continue
@@ -1439,14 +1444,15 @@ class CallCollector:
                              or entity.rest and own == (entity.path, entity.name)):
             # self.go(), super().go(): what runs is the `go` the class of the object finds,
             # so there is one edge per method it may be, each saying for which classes.
-            # self.go() leads there only for the classes whose object holds nothing else
-            # under the name, and is a mention when that is none of them.
-            attr, start = mine
+            # Where the object is asked first (`self.go()`, not `cls.go()`), that is only for
+            # the classes whose object holds nothing else under the name, and a mention when
+            # that is none of them.
+            attr, start, asked = mine
             read, everyone = getattr(node, 'func', node), [own] + self.index.descendants(*own)
             for target, classes in self.index.own_targets(own, start, attr).items():
                 if is_property(self.index.class_info(*target).methods[attr]):
                     continue
-                unsure = [] if any(start) else [
+                unsure = [] if not asked else [
                     cls for cls in classes or everyone
                     if self.index._held_instead(cls, target, attr, self.path, read)]
                 sure = [cls for cls in classes or everyone if cls not in unsure]
