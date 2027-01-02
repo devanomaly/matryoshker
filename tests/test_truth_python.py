@@ -508,6 +508,51 @@ def test_a_method_is_looked_up_where_the_code_and_the_object_say(
         'super(type(self), self)': ['app.py:D', 'app.py:B', 'app.py:C', 'app.py:A']}
 
 
+HELD = '''
+from tools import real
+class Base:
+    def go(self): return "Base"
+    def work(self): return self.go()
+class Sub(Base):
+    def __init__(self):
+        self.go = real
+    def past(self): return super().go()
+    def named(self): return Base.go(self)
+class Own:
+    def swap(self):
+        self.go = real
+    def go(self): return "Own"
+    def work(self): return self.go()
+'''
+
+
+@pytest.mark.parametrize('made, method, runs', [
+    ('Base', 'work', ['Base.go']), ('Sub', 'work', []), ('Sub', 'past', ['Base.go']),
+    ('Sub', 'named', ['Base.go']), ('Own', 'work', [])])
+def test_a_method_the_object_may_hold_another_value_for_is_not_said_to_run(
+        tmp_path, monkeypatch, made, method, runs):
+    """`self.go = real` in a method of a class hides its `go` on the object once that has
+    run. `self.go()` keeps its edge for the classes that assign nothing and is a mention
+    where every class does, `runs` stops there, and each place is on record with the method
+    and the value. `super().go()` and `Base.go(self)` name the method whatever the object
+    holds. What is said to run on an object of a class is among what Python ran."""
+    index = indexed(tmp_path, {'tools.py': TOOLS, 'app.py': HELD + (
+        f'\ndef go():\n    return {made}().{method}()\n')})
+    ran = executed(tmp_path, method, monkeypatch)
+    here = ('app.py', made)
+    said = [symbol for source, _, symbol, _, extra in said_to_run(index, 'app.py')
+            if source.endswith('.' + method) and here in extra.get('on', [here])]
+    assert said == runs
+    assert {('app.py', 'go', first_line(index, 'app.py', symbol.split('.')[0], 'go'))
+            for symbol in said} <= ran
+    assert index.runs('app.py', made, method)[1:] == [('app.py', symbol) for symbol in said]
+    named = {(source, symbol) for source, _, symbol, _, extra in index.calls('app.py')
+             if extra.get('k') == 'ref'}
+    assert ('Own.work', 'Own.go') in named and ('Base.work', 'Base.go') not in named
+    assert index.ambiguous == {('app.py', 5, 'self.go'): ['app.py:Sub.go', 'tools.py:real'],
+                               ('app.py', 15, 'self.go'): ['app.py:Own.go', 'tools.py:real']}
+
+
 def test_a_name_set_to_none_stops_the_search_for_an_inherited_method(tmp_path):
     index = indexed(tmp_path, {'app.py': '''
 class A:
@@ -803,9 +848,10 @@ def declared(index, target):
 
 
 @pytest.mark.parametrize('name', UNDECIDED)
-def test_a_name_with_two_meanings_makes_no_edge_and_is_reported(name, tmp_path, monkeypatch):
-    """The call has no edge, the report names the candidates, and what Python then ran
-    and the index does not draw is one of them."""
+def test_a_name_with_two_meanings_is_not_drawn_as_a_call_and_is_reported(
+        name, tmp_path, monkeypatch):
+    """No candidate is said to run, the report names them all, and what Python then ran
+    and the index does not draw as a call is one of them."""
     text, read, targets = UNDECIDED[name]
     index = indexed(tmp_path, {'app.py': text, 'tools.py': TOOLS, 'shapes.py': SHAPES})
     candidates = set().union(*(declared(index, target) for target in targets))
