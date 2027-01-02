@@ -882,6 +882,18 @@ def test_a_map_built_from_another_registry_fails(repo, full_map, capsys, change)
     assert 'Rebuild the map' in capsys.readouterr().err
 
 
+def test_a_map_without_digests_is_not_the_map_of_an_empty_registry(
+        repo, full_map, published, tmp_path):
+    with open(full_map, encoding='utf-8') as fh:
+        page = fh.read()
+    old = tmp_path / 'old.html'
+    old.write_text(re.sub(r',\s*"sum":\s*"\w+"', '', page), encoding='utf-8')
+    assert 'sum' not in embedded(old)['ucs'][0]
+    (repo / 'docs/matryoshker/usecases.json').write_text('[]', encoding='utf-8')
+    assert run(repo, '--html', str(old)) == check.STALE_EXIT
+    assert run(repo, '--html', published()) == 0
+
+
 # ---------------------------------------------------------------------------
 # In git, in a hook and in CI
 # ---------------------------------------------------------------------------
