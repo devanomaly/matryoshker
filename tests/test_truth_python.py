@@ -531,20 +531,35 @@ class Shared:
     @classmethod
     def drive(cls): return cls.go()
     def both(self): return self.go(), self.drive()
+class Apart(Base):
+    def patch(self):
+        def _inner(self): self.go = real
+        class Part:
+            def __init__(self): self.go = real
+        _inner(Part())
+    def reach(self): return self.patch(), self.go()
+class Around(Base):
+    def patch(self):
+        def _inner(): self.go = real
+        _inner()
+    def round(self): return self.patch(), self.go()
 '''
 
 
 @pytest.mark.parametrize('made, method, runs', [
     ('Base', 'work', ['Base.go']), ('Sub', 'work', []), ('Sub', 'past', ['Base.go']),
     ('Sub', 'named', ['Base.go']), ('Own', 'work', []),
-    ('Shared', 'drive', ['Shared.go'])])
+    ('Shared', 'drive', ['Shared.go']), ('Apart', 'reach', ['Apart.patch', 'Base.go']),
+    ('Around', 'round', ['Around.patch'])])
 def test_a_method_the_object_may_hold_another_value_for_is_not_said_to_run(
         tmp_path, monkeypatch, made, method, runs):
     """`self.go = real` in a method of a class hides its `go` on the object once that has
     run. `self.go()` keeps its edge for the classes that assign nothing and is a mention
     where every class does, `runs` stops there, and each place is on record with the method
     and the value. `super().go()`, `Base.go(self)` and `cls.go()` name the method whatever
-    the object holds. What is said to run on an object of a class is among what Python ran."""
+    the object holds. A nested function with a `self` of its own assigns to another object,
+    and one that reads the `self` of the method to this one. What is said to run on an
+    object of a class is among what Python ran."""
     index = indexed(tmp_path, {'tools.py': TOOLS, 'app.py': HELD + (
         f'\ndef go():\n    return {made}().{method}()\n')})
     ran = executed(tmp_path, method, monkeypatch)
@@ -552,16 +567,18 @@ def test_a_method_the_object_may_hold_another_value_for_is_not_said_to_run(
     said = [symbol for source, _, symbol, _, extra in said_to_run(index, 'app.py')
             if source.endswith('.' + method) and here in extra.get('on', [here])]
     assert said == runs
-    assert {('app.py', 'go', first_line(index, 'app.py', symbol.split('.')[0], 'go'))
-            for symbol in said} <= ran
+    assert {('app.py', name, first_line(index, 'app.py', owner, name))
+            for owner, name in (symbol.split('.') for symbol in said)} <= ran
     assert index.runs('app.py', made, method)[1:] == [('app.py', symbol) for symbol in said]
     named = {(source, symbol) for source, _, symbol, _, extra in index.calls('app.py')
              if extra.get('k') == 'ref'}
     assert {('Own.work', 'Own.go'), ('Shared.both', 'Shared.go')} <= named
     assert ('Base.work', 'Base.go') not in named
-    assert index.ambiguous == {('app.py', 5, 'self.go'): ['app.py:Sub.go', 'tools.py:real'],
+    assert index.ambiguous == {('app.py', 5, 'self.go'): ['app.py:Sub.go', 'tools.py:real',
+                                                          'app.py:Around.go'],
                                ('app.py', 15, 'self.go'): ['app.py:Own.go', 'tools.py:real'],
-                               ('app.py', 23, 'self.go'): ['app.py:Shared.go', 'tools.py:real']}
+                               ('app.py', 23, 'self.go'): ['app.py:Shared.go', 'tools.py:real'],
+                               ('app.py', 35, 'self.go'): ['app.py:Around.go', 'tools.py:real']}
 
 
 def test_a_name_set_to_none_stops_the_search_for_an_inherited_method(tmp_path):

@@ -1056,10 +1056,11 @@ target. It also adds declarations the extractor does not see (a class under `if`
   `wrap(self.go)`), as it is written. A `self.go()` is read for every class that inherits
   the code: its edge holds for the classes that assign nothing (`on`), and is a mention
   when there is none. `cls.go()`, `super().go()` and `Base.go(self)` look the method up
-  on a class, whatever the object holds, and stay calls. A property
-  with a setter takes the assignment itself and is read as without it. Not seen: an
-  assignment from outside the class (`obj.go = other`), through `setattr`, in a tuple
-  (`self.go, self.n = other, 1`) or on a first parameter that is not named `self`.
+  on a class, whatever the object holds, and stay calls. A property with a setter takes
+  the assignment itself and is read as without it. Not seen: an assignment from outside the class (`obj.go = other`), through `setattr`, in a tuple
+  (`self.go, self.n = other, 1`) or on a first parameter that is not named `self`. A
+  nested function with a `self` parameter of its own assigns to another object; one that
+  reads the `self` of the method assigns to this one.
 - **An edge to a class without `k` says that the class is called**, which runs its
   constructor. The one the class declares is read off that edge (13.4). One it inherits
   from a class of the map (`__new__`, `__init__`) is found as any inherited method is and

@@ -146,9 +146,9 @@ class ClassInfo:
         for method in self.methods.values():
             for stmt in ast.walk(method):
                 for target, value in assignments(stmt):
-                    if is_self_attr(target):
+                    if is_self_attr(flow, target):
                         self.self_attrs.setdefault(target.attr, []).append((method, value))
-                if isinstance(stmt, ast.AnnAssign) and is_self_attr(stmt.target):
+                if isinstance(stmt, ast.AnnAssign) and is_self_attr(flow, stmt.target):
                     self.self_types[stmt.target.attr] = stmt.annotation
         for stmt in flat_body(node.body):
             if isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name):
@@ -360,9 +360,13 @@ def assignments(stmt):
     return []
 
 
-def is_self_attr(node):
+def is_self_attr(flow, node):
+    """Whether `node`, in a method, is an attribute of its `self`. As a parameter of a
+    nested function or of a static method, `self` is another object; a nested function with
+    no such parameter reads the one of the method."""
     return (isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name)
-            and node.value.id == 'self')
+            and node.value.id == 'self'
+            and not any(isinstance(b.node, ast.arg) for b in flow.reads.get(id(node.value), ())))
 
 
 def past(order, after):
