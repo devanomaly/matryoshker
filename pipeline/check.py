@@ -215,7 +215,8 @@ COMMENTS = dict(
                                'tfvars', 'pyi', 'graphql', 'gql')] +
     [(ext, DASHES) for ext in ('sql', 'lua')] +
     [(ext, MARKUP) for ext in ('html', 'htm', 'vue', 'svelte', 'xml', 'xsl', 'xsd')])
-SCRIPT = re.compile(r'(<script\b[^>]*>)(.*?)(</script\s*>)', re.S | re.I)
+# A comment of the markup is matched too, so that a script inside one is not taken for a script.
+SCRIPT = re.compile(r'<!--.*?-->|(<script\b[^>]*>)(.*?)(</script\s*>)', re.S | re.I)
 
 
 def string_end(text, at):
@@ -283,6 +284,8 @@ def code_text(path, text):
         return without_comments(text, *kind)
     out, at = [], 0
     for script in SCRIPT.finditer(text):
+        if script.group(1) is None:
+            continue
         out += [without_comments(text[at:script.start()], *MARKUP), script.group(1),
                 without_comments(script.group(2), *SLASHES), script.group(3)]
         at = script.end()

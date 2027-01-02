@@ -565,6 +565,7 @@ ONLY_IN_A_COMMENT = [
     ('page.sql', 'SELECT other -- run\nFROM t;\n'),
     ('page.sql', '/* run */ SELECT other FROM t;\n'),
     ('page.html', '<p>other</p><!-- run -->\n'),
+    ('page.html', '<p>other</p><!-- <script>function run() {}</script> -->\n'),
     ('page.vue', '<template><!-- run --><p/></template>\n<script>\n// run\n'
                  'const other = 1 /* run */\n</script>\n'),
 ]
@@ -587,6 +588,7 @@ NOT_A_COMMENT = [
     ('page.html', '<a href="//cdn/x">run</a>\n'),
     ('page.vue', '<template><a href="//x">run</a></template>\n'),
     ('page.vue', '<script>\nconst url = "//x"; const run = 1\n</script>\n'),
+    ('page.html', '<script>const s = "<!--"; run()</script><!-- x -->\n'),
     ('page.css', '.a { background: url(//x/run.png) }\n'),
     ('page.md', 'See // run\n'),
     ('page.txt', '# run\n'),
