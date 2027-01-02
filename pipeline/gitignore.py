@@ -126,7 +126,7 @@ def ignore_filter(repo, exclude=(), files=None):
     """
     lines = list(DEFAULTS)
     for name in exclusion_files(repo)[0] if files is None else files:
-        with open(os.path.join(repo, *name.split('/')), encoding='utf-8',
+        with open(os.path.join(repo, *name.split('/')), encoding='utf-8-sig',
                   errors='replace') as fh:
             lines += fh.read().split('\n')
     patterns = [p for p in map(compile_pattern, lines + list(exclude)) if p]
