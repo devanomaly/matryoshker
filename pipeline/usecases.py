@@ -222,7 +222,7 @@ def find_citation(text, in_parentheses=False):
     if in_parentheses and not first.group(2):
         for match in candidates[1:]:
             if match.group(2) and text[:match.start()].rstrip().endswith('(') \
-                    and not SEPARATOR.search(text, first.end(), match.start()):
+                    and not SEPARATOR.search(text, first.end(1), match.start()):
                 return match, None
     return first, None
 
