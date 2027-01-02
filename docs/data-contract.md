@@ -1441,7 +1441,7 @@ extraction, no network. The same commit always gives the same answer.
 | `--lock` | `usecases.lock.json` beside `--ucs`, when it exists | fingerprints of verified code |
 | `--require-lock` | off | fail when there is no lock file, so that deleting it is not a way out |
 | `--html` | none | a built map to compare with the registry |
-| `--seal` | off | write the fingerprints and exit |
+| `--seal` | off | write the fingerprints and exit. A lock path that is the registry, the config or the map of `--html`, under any name, is refused (exit code 1) |
 
 1. **Citations.** Every hop, entry point and frame must name a file that exists (5.3) and,
    when it names a symbol, one that file has. A line reference must be inside the file. The

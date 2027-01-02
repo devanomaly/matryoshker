@@ -479,6 +479,12 @@ def main(argv=None):
                         (args.html, '--html')):
         if path:
             refuse_link(args.repo, path, label)     # also one that leads nowhere here
+    if args.seal and os.path.exists(lock_path):
+        for path, label in ((ucs_path, '--ucs'), (config_path, '--config'),
+                            (args.html, '--html')):
+            if path and os.path.exists(path) and os.path.samefile(path, lock_path):
+                raise SystemExit(f'--lock: {lock_path} is the file of {label}: '
+                                 'a seal would replace it')
     config = load_config(config_path, '--config') \
         if args.config or os.path.isfile(config_path) else None
 
