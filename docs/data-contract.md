@@ -1648,8 +1648,10 @@ extraction, no network. The same commit always gives the same answer.
      not count where the file extension says how they are written (`//` and `/* */`, `#`,
      `--`, `<!-- -->` and the scripts of a page), and only where it is safe to tell: a
      marker inside a string, or a comment that never closes, is left in, because failing on
-     code that is there is worse than missing a comment. This is a search, not a proof, and
-     the summary says how many citations passed that way.
+     code that is there is worse than missing a comment. One case goes the other way: a
+     `<!--` written inside the markup itself (an attribute value) hides a script up to the
+     next `-->`. This is a search, not a proof, and the summary says how many citations
+     passed that way.
 2. **The lock**, only when the file exists. `--seal` writes, for each `human-verified` or
    `agent-verified` use-case, a fingerprint of each citation: the source of the symbol, or of
    exactly the lines cited, or of the file when neither is given. Outside Python a cited
@@ -1688,8 +1690,9 @@ else than the machine it was written on. For the same reason none of them, nor t
 `--html`, may be a symbolic link or sit behind one inside the repository (exit code 1,
 `<flag>: <path> is a symbolic link, or behind one: ...`): a commit carries the link and not
 the file, and a checkout that does not make links reads something else. There
-(`core.symlinks=false`) Git writes the link as a plain file, which the check cannot tell
-from any other and reads as that file.
+(`core.symlinks=false`) Git writes the link as a plain file holding its target's path. For
+these inputs the check does not ask Git which files are links, so it reads that text; a
+cited file that Git records as a link still fails.
 
 **Exclusion files.** The extractor reads `.understandignore` at the root and in its data
 folder (`.understand-anything/` when the repository has it, else `.ua/`). The check applies
