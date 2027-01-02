@@ -1046,13 +1046,18 @@ target. It also adds declarations the extractor does not see (a class under `if`
   `on: [[2, "Sub"]]`, `Sub` being declared in `files[2]`). The class it was called on gets
   a mention (`k: "ref"`, `via: ["list"]`): it is named there, and calling one of its
   methods makes no object. The edge is a call only when the same caller calls the class too.
-- **A method the object may hold another value for makes no edge.** `self.go = other` in a
+- **A method the object may hold another value for is a mention.** `self.go = other` in a
   method of its classes hides their `go` on the object once that has run, and whether it
-  has where `obj.go()` is read is not in the source: no edge, and the place is reported
-  with the method and what was assigned. A property with a setter takes the assignment
-  itself and is read as without it. Not seen: an assignment from outside the class
-  (`obj.go = other`); and a `self.go()` written in a base class keeps its edge for every
-  class that inherits the code, one that assigns `self.go` included.
+  has where `obj.go()` is read is not in the source: the method is named (`k: "ref"`), not
+  said to run, and the place is reported with the method and each value assigned, by its
+  declaration (`tools.py:other`) or, when it has none (a parameter, `None`,
+  `wrap(self.go)`), as it is written. A `self.go()` is read for every class that inherits
+  the code: its edge holds for the classes that assign nothing (`on`), and is a mention
+  when there is none; `cls.go()` is read as `self.go()` is. `super().go()` and
+  `Base.go(self)` name the method whatever the object holds, and stay calls. A property
+  with a setter takes the assignment itself and is read as without it. Not seen: an
+  assignment from outside the class (`obj.go = other`), through `setattr`, in a tuple
+  (`self.go, self.n = other, 1`) or on a first parameter that is not named `self`.
 - **An edge to a class without `k` says that the class is called**, which runs its
   constructor. The one the class declares is read off that edge (13.4). One it inherits
   from a class of the map (`__new__`, `__init__`) is found as any inherited method is and
