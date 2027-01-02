@@ -524,7 +524,7 @@ tokens inside labels (`/v1/books.json (views.py:X)`).
 
 `find_file(path)` (built by `make_file_finder(path_index, hop_path_prefixes)`) looks for
 `path` exactly as written and for `prefix + path` with each prefix of
-`config.hop_path_prefixes` (a prefix without a trailing `/` gets one appended before
+`config.hop_path_prefixes` (a `\` in a prefix is read as `/`, and a prefix without a trailing `/` gets one appended before
 joining). Then:
 
 - exactly one of them is a file of the extraction → `(index, None)`;
