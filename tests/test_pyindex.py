@@ -213,6 +213,31 @@ def test_an_annotation_does_not_choose_what_a_subclass_sets_again(project):
                                                             'app.py:Heir.part']}
 
 
+@pytest.mark.parametrize('value, told', [
+    ('real', 'tools.py:real'), ('fn', 'fn'), ('None', 'None'),
+    ('wrap(self.run)', 'wrap(self.run)')])
+def test_a_method_the_object_may_hold_another_value_for_is_a_mention(project, value, told):
+    """`self.run = ...` in a method of the class hides its `run` on the object once that
+    has run: the call names the method without saying that it runs, nothing is drawn from
+    what the method is annotated to return, and the place is on record with the method
+    and the value, by its declaration or else as it is written."""
+    index = project({'tools.py': 'def real(): pass\ndef wrap(fn): return fn\n', 'app.py': '''
+        from tools import real, wrap
+        class Made:
+            def use(self): pass
+        class Mine:
+            def __init__(self, fn=None):
+                self.run = VALUE
+            def run(self) -> Made: pass
+        def start():
+            return Mine().run().use()
+        '''.replace('VALUE', value)})
+    found = edges(index, 'app.py')
+    assert found['start', 'app.py', 'Mine.run'] == {'k': 'ref', 'via': ['use']}
+    assert ('start', 'app.py', 'Made.use') not in found
+    assert index.ambiguous['app.py', 10, 'Mine().run'] == ['app.py:Mine.run', told]
+
+
 def test_a_property_takes_what_an_object_assigns_to_its_name(project):
     """`self.size = run` runs the setter of the property, so the object holds nothing
     that hides it: reading it is drawn as when the object assigns to another name."""
