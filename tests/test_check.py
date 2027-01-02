@@ -1202,3 +1202,22 @@ def test_packaging_metadata_git_does_not_have_changes_no_answer(repo):
     assert run(repo) == check.STALE_EXIT
     git(repo, 'add', '-A')
     assert run(repo) == 0
+
+
+# The ignore file: a byte-order mark is not part of its first pattern.
+def test_an_exclusion_file_with_a_byte_order_mark_leaves_out_its_first_pattern(repo):
+    register(repo, 'inferred', hops=['app/loans.py:desk'])
+    for mark in (b'', b'\xef\xbb\xbf'):
+        (repo / '.understandignore').write_bytes(mark + b'app/\r\n')
+        assert run(repo) == check.STALE_EXIT
+
+
+# action.yml: an input that starts with a dash is a value, not an option.
+@pytest.mark.skipif(os.name != 'posix', reason='the action runs in bash')
+def test_the_action_takes_an_input_that_starts_with_a_dash(tmp_path, repo):
+    (repo / '-draft.py').write_text('print("draft")\n', encoding='utf-8')
+    register(repo, 'inferred', hops=['-draft.py'])
+    assert action(repo) == 0
+    assert (action(repo, exclude='-draft.py'), action(repo, exclude='/-draft.py')) == (3, 3)
+    shutil.copytree(repo, tmp_path / '-service')
+    assert action(tmp_path, repo='-service') == 0

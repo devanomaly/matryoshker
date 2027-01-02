@@ -38,11 +38,11 @@ runs:
         MTK_HTML: ${{ inputs.html }}
         MTK_REQUIRE_LOCK: ${{ inputs.require-lock }}
       run: |
-        set -- --repo "$MTK_REPO"
-        if [ -n "$MTK_UCS" ]; then set -- "$@" --ucs "$MTK_UCS"; fi
-        if [ -n "$MTK_CONFIG" ]; then set -- "$@" --config "$MTK_CONFIG"; fi
-        if [ -n "$MTK_EXCLUDE" ]; then set -- "$@" --exclude "$MTK_EXCLUDE"; fi
-        if [ -n "$MTK_LOCK" ]; then set -- "$@" --lock "$MTK_LOCK"; fi
-        if [ -n "$MTK_HTML" ]; then set -- "$@" --html "$MTK_HTML"; fi
+        set -- "--repo=$MTK_REPO"
+        if [ -n "$MTK_UCS" ]; then set -- "$@" "--ucs=$MTK_UCS"; fi
+        if [ -n "$MTK_CONFIG" ]; then set -- "$@" "--config=$MTK_CONFIG"; fi
+        if [ -n "$MTK_EXCLUDE" ]; then set -- "$@" "--exclude=$MTK_EXCLUDE"; fi
+        if [ -n "$MTK_LOCK" ]; then set -- "$@" "--lock=$MTK_LOCK"; fi
+        if [ -n "$MTK_HTML" ]; then set -- "$@" "--html=$MTK_HTML"; fi
         if [ "$MTK_REQUIRE_LOCK" = true ]; then set -- "$@" --require-lock; fi
         python3 "$GITHUB_ACTION_PATH/pipeline/check.py" "$@"

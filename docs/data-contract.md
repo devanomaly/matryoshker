@@ -491,6 +491,7 @@ CITATION = re.compile(r'([\w/.\-]+\.\w+)\s*(?::\s*([\w.\-]+(?:\(\))?|\d+(?:-\d+)
 KIND_PREFIX = re.compile(r'^\s*(http|command|event|cli|cron|other)\s*:(?!//)\s*', re.I)
 LEAD_TRIM = re.compile(r'\s*[(\[{]*\s*$')                 # trailing "(" of "label (file.py:X)"
 TAIL_TRIM = re.compile(r'^\s*[)\]}]*\s*(?:[—–-]\s*)?')  # ")", then one separator
+SEPARATOR = re.compile(r'\s-\s|[—–]')                   # between two paths (5.1)
 ROLE_MAX_LEN = 140
 KINDS = ('http', 'command', 'event', 'cli', 'cron', 'other')   # also the sort order
 ```
@@ -505,8 +506,9 @@ For one raw string `s`:
 3. Candidates that start with `/` are discarded (an address in a label, a URL). If none is
    left → **dropped**, reason `a path is written from the repository root, without a
    leading "/"`. The citation is the **first** candidate left. In an entry point, when that
-   one has no symbol, a later candidate that has one and opens a parenthesis wins:
-   `GET report.csv (views.py:Export)`. **The text alone decides**, never which files exist:
+   one has no symbol, a later candidate that has one and opens a parenthesis wins, unless
+   `SEPARATOR` comes between the two: `GET report.csv (views.py:Export)` cites `views.py`,
+   `app.py — delegates (views.py:Export)` cites `app.py`. **The text alone decides**, never which files exist:
    if the cited file is gone, the citation is dropped, and a file its explanation mentions
    does not take its place. Then `path = norm_path(group(1))` and `find_file(path)`; no
    file → **dropped** with its reason.
@@ -522,7 +524,7 @@ tokens inside labels (`/v1/books.json (views.py:X)`).
 
 `find_file(path)` (built by `make_file_finder(path_index, hop_path_prefixes)`) looks for
 `path` exactly as written and for `prefix + path` with each prefix of
-`config.hop_path_prefixes` (a prefix without a trailing `/` gets one appended before
+`config.hop_path_prefixes` (a `\` in a prefix is read as `/`, and a prefix without a trailing `/` gets one appended before
 joining). Then:
 
 - exactly one of them is a file of the extraction → `(index, None)`;
