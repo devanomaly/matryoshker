@@ -1155,3 +1155,11 @@ def test_packaging_metadata_git_does_not_have_changes_no_answer(repo):
     assert run(repo) == check.STALE_EXIT
     git(repo, 'add', '-A')
     assert run(repo) == 0
+
+
+# The ignore file: a byte-order mark is not part of its first pattern.
+def test_an_exclusion_file_with_a_byte_order_mark_leaves_out_its_first_pattern(repo):
+    register(repo, 'inferred', hops=['app/loans.py:desk'])
+    for mark in (b'', b'\xef\xbb\xbf'):
+        (repo / '.understandignore').write_bytes(mark + b'app/\r\n')
+        assert run(repo) == check.STALE_EXIT
