@@ -721,6 +721,18 @@ def test_the_check_leaves_out_what_the_extractor_leaves_out(tmp_path):
     assert {p: ignored(p) for p in PATHS} == dict(zip(PATHS, answers))
 
 
+def test_outside_git_the_walk_skips_the_folders_the_extractor_skips(repo):
+    with open(os.path.join(REPO_ROOT, 'extractor/scan-project.mjs'), encoding='utf-8') as fh:
+        listed = re.search(r'HARD_SKIP_DIRS = new Set\(\[(.*?)\]\)', fh.read(), re.S).group(1)
+    skipped = re.findall(r"'([^']+)'", listed)
+    for folder in (*skipped, '.hive'):
+        (repo / 'app' / folder).mkdir()
+        (repo / 'app' / folder / 'x.py').write_text('def x(): pass\n', encoding='utf-8')
+    # no pattern leaves them out, so only the walk does
+    found = check.repo_files(str(repo), ','.join(f'!{folder}/' for folder in skipped))
+    assert [f for f in found if f.endswith('/x.py')] == ['app/.hive/x.py']
+
+
 # ---------------------------------------------------------------------------
 # The published map
 # ---------------------------------------------------------------------------
