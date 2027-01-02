@@ -58,6 +58,9 @@ LOCK_VERSION = 1
 # Where a repository that keeps its own registry is expected to have it.
 DEFAULT_UCS = 'docs/matryoshker/usecases.json'
 
+# The folders the extractor never enters outside git (HARD_SKIP_DIRS in scan-project.mjs).
+HARD_SKIP_DIRS = ('node_modules', '.git', '.svn', '.hg', '__pycache__')
+
 
 def parse_args(argv=None):
     ap = argparse.ArgumentParser(
@@ -108,7 +111,7 @@ def repo_files(repo, exclude):
     if tracked is None:
         files = []
         for folder, dirs, names in os.walk(repo):
-            dirs[:] = sorted(d for d in dirs if not d.startswith('.') and d != 'node_modules')
+            dirs[:] = sorted(d for d in dirs if d not in HARD_SKIP_DIRS)
             files += [norm_path(os.path.relpath(os.path.join(folder, n), repo))
                       for n in sorted(names)]
     else:

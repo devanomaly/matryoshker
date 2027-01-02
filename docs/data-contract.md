@@ -1619,7 +1619,7 @@ extraction, no network. The same commit always gives the same answer.
 
 | Flag | Default | Meaning |
 |---|---|---|
-| `--repo` | `.` | repository root. Its files are the ones git tracks (staged ones included), or every file when it is not a git repository. A symbolic link is not one of them, nor is anything behind one. Their content is read from the work tree |
+| `--repo` | `.` | repository root. Its files are the ones git tracks (staged ones included), or, when it is not a git repository, every file outside the folders the extractor never enters there (`node_modules`, `.git`, `.svn`, `.hg`, `__pycache__`). A symbolic link is not one of them, nor is anything behind one. Their content is read from the work tree |
 | `--ucs` | `<repo>/docs/matryoshker/usecases.json` | registry |
 | `--config` | `config.json` beside `--ucs`, when it exists | for `hop_path_prefixes` and `python_roots` |
 | `--exclude` | none | the gitignore patterns the map is built without: a citation into them is not found. The extractor's own list and the `.understandignore` files of the commit are applied too (below) |
