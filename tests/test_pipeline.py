@@ -94,6 +94,17 @@ def test_find_file_a_path_that_a_prefix_makes_two_files_is_none_of_them(
     assert find_file('a.py') == (7, None)
 
 
+@pytest.mark.parametrize('prefix', ['src/rose', 'src\\rose'])
+def test_find_file_a_prefix_written_with_backslashes_is_the_same_folder(tmp_path, prefix):
+    path = tmp_path / 'config.json'
+    path.write_text(json.dumps({'repo': 'x', 'hop_path_prefixes': [prefix]}), encoding='utf-8')
+    prefixes = config_mod.load_config(str(path))['hop_path_prefixes']
+    find_file = usecases.make_file_finder({'src/rose/a.py': 0}, prefixes)
+    assert find_file('a.py') == (0, None)
+    find_file = usecases.make_file_finder({'src/rose/a.py': 0, 'a.py': 1}, prefixes)
+    assert find_file('a.py')[1].code == 'ambiguous_file'
+
+
 def test_find_file_a_prefix_listed_twice_is_one_file():
     find_file = usecases.make_file_finder({'src/a.py': 0}, ['src', 'src/'])
     assert find_file('a.py') == (0, None)
