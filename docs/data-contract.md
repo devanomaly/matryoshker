@@ -1434,7 +1434,7 @@ extraction, no network. The same commit always gives the same answer.
 
 | Flag | Default | Meaning |
 |---|---|---|
-| `--repo` | `.` | repository root. Its files are the ones git tracks (staged ones included), or, when it is not a git repository, every file outside the folders the extractor never enters there (`node_modules`, `.git`, `.svn`, `.hg`, `__pycache__`). A symbolic link is not one of them, nor is anything behind one. Their content is read from the work tree |
+| `--repo` | `.` | repository root. Its files are the ones git tracks (staged ones included), or, when it is not a git repository, every file outside the folders the extractor never enters there (`node_modules`, `.git`, `.svn`, `.hg`, `__pycache__`). A symbolic link is not one of them, nor is anything behind one. Git gives the names and the work tree the content, so a file added with `git add -N`, or staged in part, is answered here as the work tree has it, and only a check on a clone of the commit sees what the commit carries |
 | `--ucs` | `<repo>/docs/matryoshker/usecases.json` | registry |
 | `--config` | `config.json` beside `--ucs`, when it exists | for `hop_path_prefixes` and `python_roots` |
 | `--exclude` | none | the gitignore patterns the map is built without: a citation into them is not found. The extractor's own list and the `.understandignore` files of the commit are applied too (below) |
@@ -1457,7 +1457,8 @@ extraction, no network. The same commit always gives the same answer.
      that comes after the class: `del A.run` leaves what `A` inherits, `A.run = None` leaves
      nothing. What is done through `delattr`, `setattr` or another name for the class is
      not followed. A bare name that is a method of several classes fails, naming them. A
-     file that does not parse fails.
+     name cited in a file that does not parse fails; the file itself, or lines of it, can
+     still be cited.
    - **Any other language**: the name must occur in the file as a whole word. Comments do
      not count where the file extension says how they are written (`//` and `/* */`, `#`,
      `--`, `<!-- -->` and the scripts of a page), and only where it is safe to tell: a
@@ -1466,9 +1467,13 @@ extraction, no network. The same commit always gives the same answer.
      the summary says how many citations passed that way.
 2. **The lock**, only when the file exists. `--seal` writes, for each `human-verified` or
    `agent-verified` use-case, a fingerprint of each citation: the source of the symbol, or of
-   exactly the lines cited, or of the file when neither is given. In Python, lines that are
-   only a comment, blank lines, trailing spaces and outer indentation do not count. The text
-   of a string does, exactly: a line inside one is never re-indented or trimmed. Bytes that
+   exactly the lines cited, or of the file when neither is given. Outside Python a cited
+   name is sealed as the whole file, comments included: any edit to that file fails the
+   check. In Python, lines that are only a comment, blank lines, trailing spaces and outer
+   indentation do not count, for a named symbol or a whole file. Cited lines, and a file
+   that does not parse, are sealed as plain text, where a trailing space is a change. The
+   text of a string always counts, exactly: a line inside one is never re-indented or
+   trimmed. Bytes that
    are not UTF-8 are kept apart, so a file in another encoding is still compared byte by
    byte; only the line ends of the three systems read the same. Every statement still behind
    the name is part of the fingerprint: the getter of a property and its setter, each branch
@@ -1497,7 +1502,9 @@ enough), else exit code 1: a commit would come without it, and CI would answer s
 else than the machine it was written on. For the same reason none of them, nor the map of
 `--html`, may be a symbolic link or sit behind one inside the repository (exit code 1,
 `<flag>: <path> is a symbolic link, or behind one: ...`): a commit carries the link and not
-the file, and a checkout that does not make links reads something else.
+the file, and a checkout that does not make links reads something else. There
+(`core.symlinks=false`) Git writes the link as a plain file, which the check cannot tell
+from any other and reads as that file.
 
 **Exclusion files.** The extractor reads `.understandignore` at the root and in its data
 folder (`.understand-anything/` when the repository has it, else `.ua/`). The check applies
