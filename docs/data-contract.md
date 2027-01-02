@@ -1244,8 +1244,10 @@ target. It also adds declarations the extractor does not see (a class under `if`
   the assignment itself and is read as without it. Not seen: an assignment from outside
   the class (`obj.go = other`), through `setattr`, in a tuple
   (`self.go, self.n = other, 1`) or on a first parameter that is not named `self`. A
-  nested function with a `self` parameter of its own assigns to another object; one that
-  reads the `self` of the method assigns to this one.
+  nested function that reads the `self` of the method assigns to this object. One with a
+  `self` parameter of its own is taken to assign to another object: handed the method's
+  own (`patch(self)`, `def patch(self=self)`), its assignment is not seen either, and the
+  method stays a call.
 - **An edge to a class without `k` says that the class is called**, which runs its
   constructor. The one the class declares is read off that edge (13.4). One it inherits
   from a class of the map (`__new__`, `__init__`) is found as any inherited method is and
