@@ -189,7 +189,7 @@ e, aplicada a uma entrada, na seção 9 de [first-use-case.md](first-use-case.md
 | arquivos, contagem de linhas, pacotes (dois primeiros segmentos do caminho) | nomes de categoria e as regras de caminho que as atribuem (`config/`) |
 | arestas de import entre arquivos | nome, ator, objetivo e status do use-case |
 | classes, métodos, funções com faixas de linha | os hops: quais símbolos, em que ordem, um papel cada |
-| arestas de chamada, resolvidas por heurística de nomes (mesmo arquivo, depois imports) | regras de negócio, testes, caminhos de falha (campos só de documentação) |
+| arestas de chamada: seguidas pela árvore sintática em Python, por nome nas outras linguagens | regras de negócio, testes, caminhos de falha (campos só de documentação) |
 | rotas HTTP, quando há parser de rotas configurado (só Django/DRF hoje) | pontos de entrada declarados (um comando, um evento, um job agendado, uma rota que o parser não pegou) |
 | o ranking *Stars*, o índice reverso arquivo → use-cases, as árvores de chamadas (derivados no viewer; os dois primeiros também leem o registro) | o `commit` e a `date` do cabeçalho |
 
@@ -201,9 +201,10 @@ e, aplicada a uma entrada, na seção 9 de [first-use-case.md](first-use-case.md
 - A extração exige Node 22+; o extractor é vendorado em `extractor/` (derivado mínimo da
   fase-1 do Understand-Anything, MIT, commit pinado em `extractor/NOTICE`). O QUICKSTART
   lista as linguagens que ele analisa.
-- Arestas de chamada são resolvidas por heurística de nomes; chamadas dinâmicas ou
-  reflexivas não aparecem. A resolução é afinada para Python: para as outras linguagens
-  as arestas saem mais ruidosas ou mais ralas (seção 8 do contrato).
+- Em Python, uma chamada é seguida por imports, herança e nomes locais (seção 8.2 do
+  contrato). Uma chamada sobre um parâmetro sem tipo, ou por nome calculado, não gera
+  aresta: a falta de uma aresta não prova que nada é chamado. Nas outras linguagens a
+  resolução é por nome, e as arestas saem mais ruidosas ou mais ralas.
 - Leque de hops (`branch:`/`ramo:`): sem aninhamento; duas alternativas laterais
   adjacentes se fundem num leque só; um irmão que termina no meio da cadeia ainda é
   desenhado reconvergindo; e o overlay do mapa é por arquivo, então um leque cujos irmãos

@@ -64,9 +64,9 @@ Every control below exists in the demo under exactly this name.
    *Use-cases passing here*, every use-case whose hops touch it. That reverse index is the
    answer to the opening question. Then *open symbol map ⌄* (or double-click the square):
    the *Symbols* scene draws its classes and functions as pills with the **extracted**
-   call edges, and the dashed boxes on the right are the other files it calls into.
-   Click a pill — `renew`, for example — and the panel lists *Calls* and *Called by*
-   from the extraction. This is the second source of information: what the code says,
+   call edges; the dashed boxes on the right are the other files it calls into, and the
+   ones on the left are the files that call it. Click a pill — `renew`, for example — and
+   the panel lists *Calls* and *Called by* from the extraction, across files. This is the second source of information: what the code says,
    with no curation. Comparing it with the hop list is how a reviewer checks a use-case.
 4. **Follow an entry point.** In *Entry points*, click *POST /api/books/{id}/borrow*.
    The breadcrumb gains `entry point: … ×`, the *Flow* scene switches to a **call tree**
@@ -167,7 +167,7 @@ is complete, or keep it fresh on its own.
 | files, line counts, packages (first two path segments) | category names and the path rules that assign them (`config/`) |
 | import edges between files | use-case name, actor, goal, status |
 | classes, methods, functions with line ranges | the hops: which symbols, in what order, one role each |
-| call edges, resolved by name heuristics (same file, then imports) | business rules, tests, failure paths (documentation-only fields) |
+| call edges: followed through the syntax tree in Python, matched by name in other languages | business rules, tests, failure paths (documentation-only fields) |
 | HTTP routes, when a route parser is configured (Django/DRF today) | declared entry points (a command, an event, a scheduled job, a route the parser missed) |
 | the *Stars* ranking, the reverse index file → use-cases, the call trees (derived in the viewer; the first two also read the registry) | the header's `commit` and `date` |
 
@@ -276,12 +276,17 @@ the data contract).
   derivative of Understand-Anything's phase-1, MIT, commit pinned in `extractor/NOTICE`
   — no external clone, no TypeScript build step at use time). QUICKSTART lists the
   languages it parses.
-- Call edges are resolved by name heuristics (same file → imports); dynamic or
-  reflective calls do not appear.
-- Call-edge resolution is tuned for Python: the skipped-names list is Python builtins and
-  exceptions, and `self` is the only receiver stripped from a call expression. For the
-  other languages the extractor parses, edges are noisier (their builtins are not
-  skipped) or thinner (`this.method()` resolves on `this`). Files, imports, symbols and
+- In Python, a call is followed through imports, inheritance and local names (section 8.2
+  of the data contract). A call on an untyped parameter, or through a computed name, makes
+  no edge: a missing edge does not prove that nothing is called.
+- An entry point cited through a class that only inherits the method (`app.py:Sub.hook`,
+  with `hook` declared in a base class) draws a call tree of one box: the
+  citation is not followed to the class that declares the method. The build says
+  `unverified symbol` for it only where the same citation is also a hop. Pull request
+  #29 starts the tree at the declaring method.
+- The other languages the extractor parses go through a name matching tuned for Python:
+  edges are noisier (their builtins are not skipped) or thinner (`this.method()` resolves
+  on `this`). Files, imports, symbols and
   use-case hops are language-neutral; only the call edges carry this bias (section 8 of
   the data contract).
 - Hop fan-out, in this version: **no nesting** (a `branch:` hop cannot open a sub-fan);

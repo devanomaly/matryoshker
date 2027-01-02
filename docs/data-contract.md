@@ -120,6 +120,7 @@ JSON object. Schema: `schemas/config.schema.json` (draft-07). A config MAY carry
 | `test_path_marker` | string \| null | `"/tests"` | Substring that marks test files. `""` or `null` disables the check. |
 | `test_category` | string | `"tests"` | Category assigned when `test_path_marker` matches. |
 | `hop_path_prefixes` | array of strings | `[]` | Prefixes tried when a cited path does not resolve as written (section 5.3). |
+| `python_roots` | array of strings | `[]` | Folders, relative to the repository root (`"."` is the root), that are on Python's import path although nothing in the repository says so: a `PYTHONPATH` set by a Dockerfile, a `sys.path` change in a settings file, the folder the program is started in. Tried in order, ahead of the standard library, and a file under one of them is taken to be started there (8.2). |
 | `entry_points` | object `{ "parsers": [...] }` | absent | Route parsers to run (section 6.3). Absent or `parsers: []` → no parser runs. |
 
 Aliases and deprecated keys:
@@ -138,6 +139,8 @@ marked warning:
 - `categories[n]` not an object with a non-empty string `id`, or duplicate `id`;
 - `rules[n]` not a 2-element array of strings, or empty prefix;
 - `hop_path_prefixes[n]` not a non-empty string;
+- `python_roots` not an array, or `python_roots[n]` not a non-empty relative path that
+  stays inside the repository;
 - `entry_points` not an object, `entry_points.parsers` not an array, a parser entry
   without a string `name`, or a `name` that is not registered (section 6.3);
 - warning: a category id used in `rules`, `fallback_category` or `test_category` that
@@ -578,7 +581,7 @@ points and no `urls.py`. The v1 `endpoints` key no longer exists.
 | `label` | string, non-empty | What the panel shows. A label a use-case author declared, when there is one; else the route a parser produced; else the use-case name. |
 | `kind` | `"http"` \| `"command"` \| `"event"` \| `"cli"` \| `"cron"` \| `"other"` | Group in the panel. |
 | `i` | integer, `0 <= i < nfiles` | File where execution enters. Everything the viewer does with an entry point starts from this index. |
-| `symbol` | string \| null | Declaring symbol (view class, handler, function) when known. |
+| `symbol` | string \| null | Declaring symbol (view class, handler, function) when known. A method of a Python file cited without its class is written `Class.method`, as the call edges name it (6.2). |
 | `route` | string \| null | The route a parser produced for this entry point — its own, or the one of the class it is a method of. `null` when no parser contributed. Kept next to `label` so turning a parser on never destroys a written label. |
 | `ucs` | array of strings | Names of the use-cases this entry point belongs to (they declared it, or it is their first-hop fallback), in registry order, each at most once. `[]` when only parsers contributed. |
 
@@ -592,6 +595,13 @@ Three optional sources, merged **in this order**:
    in registry order, citations in declaration order. Unresolved citations are dropped
    with a stderr report and never produce a node. Each declared entry carries the name
    of the use-case that declared it.
+   In a Python file read from `--repo`, a cited method is named the way the call edges
+   name it (8.2), so that its call tree starts at code: one cited by its name alone
+   (`app.py:work`) gets its class (`Owner.work`) when no function or class of the file
+   has that name and one class of the file declares the method. The fallback below is
+   named the same way. A method cited through a class that only inherits it
+   (`app.py:Sub.hook`, `hook` declared in a base class) stays as cited: nothing in the
+   call edges has that name, so its call tree is one box.
 3. **Fallback**: for every use-case with **zero resolvable declared entry points**
    (including use-cases with an empty `entry_points`), its **first resolved hop** becomes
    an entry point with `kind: "other"`, `label` = use-case `name`, `symbol` = the hop's
@@ -764,7 +774,10 @@ segments, `(root)` for files at the root), the search index, the Symbols scene.
 ### 7.3 `imports`
 
 Array of `[source_index, target_index]`, deduplicated (each pair at most once), in
-`importMap` order, no self-loops. The viewer derives out/in adjacency (detail panel,
+`importMap` order, no self-loops. With `--repo`, the imports of a Python file come from its
+syntax tree instead (8.2): the ones inside functions count, and
+`from package import Name` leads both to the package's `__init__` and to the file that
+declares `Name`. The viewer derives out/in adjacency (detail panel,
 Context edges aggregated per cluster with thickness `1 + log2(n)` and hidden below 2
 imports, the entry-point lens = BFS of depth 2 over out-edges, the `impIn` centrality).
 
@@ -896,7 +909,8 @@ what keeps that click from being a dead end.
                       "symbol": "BookViewSet", "route": "/v1/books",
                       "ucs": ["Member borrows a copy of a title"] } ],
   "calls": { "12": { "n": [ ["BookViewSet.create", "validate", 31] ],
-                     "x": [ ["BookViewSet.create", 40, "RegisterBookHandler", 33] ] } } }
+                     "x": [ ["BookViewSet.create", 40, "RegisterBookHandler.handle", 33],
+                            ["BookViewSet.create", 52, "ReindexTask", 35, {"k": "ref"}] ] } } }
 ```
 
 | Key | Type | Meaning |
@@ -904,16 +918,38 @@ what keeps that click from being a dead end.
 | `nfiles` | integer | number of extracted files, for the index cross-check |
 | `entry_points` | array (section 6.1) | merged, deduplicated, sorted |
 | `calls` | object keyed by file index **as a string** | only files with at least one edge appear |
-| `calls[i].n` | array of `[caller, callee, line]` | internal edges: callee is a class, method or function of the same file |
-| `calls[i].x` | array of `[caller, target_index, symbol, line]` | cross-file edges: `symbol` is an export/class/function of `files[target_index]`, found among the files `i` imports |
+| `calls[i].n` | array of `[caller, callee, line]` or `[caller, callee, line, extra]` | internal edges: callee is a class, method or function of the same file |
+| `calls[i].x` | array of `[caller, target_index, symbol, line]` or the same plus `extra` | cross-file edges: `symbol` is declared in `files[target_index]` |
 
-Call resolution (unchanged from v1): the callee expression is split into identifiers;
+`extra`, present only when it says something: `k: "ref"` marks a symbol that is named and
+not called there (a class passed as an argument, listed in an attribute), or an inherited
+`__init__` that may not run (8.2); `via` lists what
+was called through it when the edge leads to a class (`delay` on a task class whose base is
+a library's), to a function (`delay` on a task function) or to an inherited method;
+`self` says that every call behind the edge is made
+on the object the caller itself runs on, so the class of that object decides which method
+runs: `true` through `self` or `cls`, `"super"` when one of them goes through `super()` or a
+base class that is named and given `self`; `on` lists the classes of the object for which
+the call leads there, each as `[file index, "Class"]`: two classes of the same name in two
+files are two classes. On an edge with `self` they are classes of the caller's own object,
+listed when other classes make the call lead somewhere else, or out of the map. On any other edge they are the
+classes of the object the method was called on, listed when one of them is not the class
+that declares it. `k` and `via` together say that what ran was the attribute and not the
+symbol: `target.__name__.upper()` names `target` and runs `str.upper`, `tool.run()`
+on a `tool: Tool` whose subclasses have a `run` of their own names `Tool`, and `Sub.make()`
+with `make` declared in `Base` names `Sub` and runs `Base.make` (8.2).
+
+Who resolves the edges depends on the file. **A Python file, when `--repo` is given**, is
+read by `pyindex.py` (8.2). **Every other file** goes through the name matching that
+follows.
+
+Name matching (unchanged from v1): the callee expression is split into identifiers;
 `self.x` uses `x`; the first identifier is looked up in the same file, then up to the
 first three identifiers are looked up in the exports of imported files; names in the
 builtin skip list (`len`, `dict`, `print`, `Exception`, ...) never become edges; one edge
 per `(caller, root identifier)` per file.
 
-**Call resolution is tuned for Python.** Two of its constants are Python-specific and
+**The name matching is tuned for Python.** Two of its constants are Python-specific and
 are not configurable in contract v2: `prep_extra.SKIP` lists Python builtins and common
 Python exceptions, and the only receiver stripped from a call expression is `self`. The
 extractor parses many more languages, and for those the call edges are noisier (a
@@ -923,8 +959,7 @@ only `calls` carries this bias. Making the skip list and the receiver aliases
 (`self`, `this`, ...) config keys is a candidate for a later contract version.
 
 The viewer derives from `calls`: the Symbols scene edges, the call tree of the Flow
-scene (breadth-first over `x` targets, depth 3, at most 8 children per node, an
-`+N` marker for the rest) and the `callIn` centrality.
+scene (13.4), *Calls* and *Called by* (13.7) and the `callIn` centrality.
 
 `inject.py` merges:
 
@@ -948,6 +983,179 @@ The viewer reads it as `JSON.parse(document.getElementById('data').textContent)`
 MUST tolerate `entry_points` and `calls` being absent (default `[]` / `{}`) and
 `meta.categories` being absent or empty.
 
+### 8.2 `pyindex.py` and the viewer's graph core
+
+`PyIndex(repo_root, paths)` parses every Python file of the extraction with the standard
+library's `ast` and answers four questions: which files a file imports, what it declares,
+what it calls, and which class an inherited method belongs to. It never imports or runs the
+target. It also adds declarations the extractor does not see (a class under `if`, `try` or
+`with` at module level) to the symbols of the file.
+
+- A name is followed through local variables, imports at any depth, aliases, `__init__`
+  re-exports, `import *`, `self`, `cls`, `super()`, annotations and constructor calls. An
+  inherited method leads to the class that declares it, in Python's own resolution order;
+  an attribute that hides it (`go = None`) ends the search. A class has what its module
+  leaves it: a method a later statement deletes or gives another value (`del A.go`,
+  `A.go = None`) is not one of the class any more.
+  What the module runs while it is imported (its own statements,
+  the bodies of its classes, decorators and defaults) may read the attribute before that
+  statement: a read that found something else behind the name than the module leaves
+  makes no edge, and is reported with the names that have several meanings.
+- What a name means is what was last bound to it where it is read, not anywhere in the file:
+  order, branches, loops, parameters and the scopes of functions, classes, lambdas and
+  comprehensions count. `tests/test_truth_python.py` runs each case and compares.
+- **Code that may not run binds nothing for sure.** What `:=` binds in a later operand of
+  `and` / `or`, on one side of a conditional expression, in the third term of `a < b < c`,
+  inside a comprehension past its first iterable, in an `assert` (left out by `python -O`)
+  or in the guard of a `case` is one possible value of the name next to the one it had. A
+  `while` loop ends on its test, and a guard that fails hands what it bound to the next
+  `case`. A `finally` runs on every way out of its `try`, an exception or a `return` from
+  anywhere in it as much as its end: a name the statement binds may hold there what it
+  held before and anything it was given inside. Where the test of an `if`, a `while` or a conditional expression held, every
+  operand of its `and` ran; where it failed, every operand of its `or` did. A name given
+  `a if test else b` or `a or b` may be either.
+- **The object wins over the annotation.** `obj: Base = Child()` is a `Child`, for a local
+  name, `self.part: Base = Child()`, a class attribute and the default of a dataclass
+  field alike; a constructor argument that replaces that default is not seen. The
+  annotation speaks when the value is not an object made in sight: a parameter, the result
+  of a call into a library, a function known by its `->` only; or a factory, a class that
+  may make an object of another one (`book: Book = BookFactory()`) and is not a `Book`.
+- **An annotation does not choose among implementations.** An object known as `Base` by
+  its annotation may be of any subclass. With one implementation in the project the call
+  has its edge, to the class that declares the method. When a subclass gives the name a
+  meaning of its own, no method gets an edge: the call leaves a mention of the annotated
+  class (`k: "ref"`, `via: ["run"]`), and the place and the candidates are reported.
+  Unlike `super()`, where the class of the object the tree is about settles it, nothing on
+  the map says which object arrives there, so one edge per candidate would draw calls that
+  do not happen. The same holds for an attribute a subclass sets again.
+- A call through `self`, `cls` or `super()` depends on the class of the object. With several
+  possible targets there is one edge for each, with the classes it holds for (`on`): for
+  `self.go()`, the `go` the class itself finds and the one of every class that inherits the
+  code and finds another. A class with no `go` of its own (a mixin) still gets the edges of
+  the classes that use it. All of them carry `self` (section 8). A property is not a target.
+- **Where the search starts is read in one place**, for these edges.
+  `self.go()` starts at the class of the object, `super().go()` past the class the code is
+  in, `super(Class, self).go()` past `Class`, all three in the resolution order of the
+  object; `Base.go(self)`, with `Base` one of the bases, is the `go` of `Base` whatever the
+  object. A `super(...)` whose class the source does not give (`super(type(self), self)`)
+  makes no edge, and is reported with the names that have several meanings. All of this is
+  for Python's own `super`: where the method, a function around it or the module gave the
+  name a value (`super = Other`, a parameter), a call of it is a call of that value. That
+  includes `super = builtins.super`: `super().go()` then draws no call, where
+  `from builtins import super` does.
+- A method called on another object says the class of that object when it is not the one
+  that declares the method (`Sub().list()` with `list` declared in `Base`:
+  `on: [[2, "Sub"]]`, `Sub` being declared in `files[2]`). The class it was called on gets
+  a mention (`k: "ref"`, `via: ["list"]`): it is named there, and calling one of its
+  methods makes no object. The edge is a call only when the same caller calls the class too.
+- **A method the object may hold another value for is a mention.** `self.go = other` in a
+  method of its classes hides their `go` on the object once that has run, and whether it
+  has where `obj.go()` is read is not in the source: the method is named (`k: "ref"`), not
+  said to run, and the place is reported with the method and each value assigned, by its
+  declaration (`tools.py:other`) or, when it has none (a parameter, `None`,
+  `wrap(self.go)`), as it is written. A `self.go()` is read for every class that inherits
+  the code: its edge holds for the classes that assign nothing (`on`), and is a mention
+  when there is none. `cls.go()`, `super().go()` and `Base.go(self)` look the method up
+  on a class, whatever the object holds, and stay calls. A property with a setter takes
+  the assignment itself and is read as without it. Not seen: an assignment from outside
+  the class (`obj.go = other`), through `setattr`, in a tuple
+  (`self.go, self.n = other, 1`) or on a first parameter that is not named `self`. A
+  nested function that reads the `self` of the method assigns to this object. One with a
+  `self` parameter of its own is taken to assign to another object: handed the method's
+  own (`patch(self)`, `def patch(self=self)`), its assignment is not seen either, and the
+  method stays a call.
+- **An edge to a class without `k` says that the class is called**, which runs its
+  constructor. The one the class declares is read off that edge (13.4). One it inherits
+  from a class of the map (`__new__`, `__init__`) is found as any inherited method is and
+  has an edge of its own: `Sub()` with `__init__` declared in `Base` has an edge to `Sub`
+  and one to `Base.__init__` with `on: [[2, "Sub"]]`. When the class has a `__new__` of
+  the map, its own or an inherited one, that edge to `Base.__init__` is a mention
+  (`k: "ref"`): `__new__` may return an object of another class, and Python then runs no
+  `__init__`.
+- A caller is `Class.method`, a function, the class (for code in its body) or `<module>`.
+  A nested function or a lambda belongs to the one that contains it, **and declaring it
+  does not run it**. Its decorators and defaults run where it is declared. Its body counts
+  as run when its host calls it (`inner()`, by any name it was given, or where it is
+  written), runs it through an attribute as for any function (`inner.delay()`), or gives it
+  to Python's own `sorted`, `min`, `max`, `map` or `filter`, or to Django's
+  `transaction.on_commit`, which calls it when the transaction is saved. One that is only
+  returned, kept or handed to anything else (a wrapper a decorator returns, a callback for
+  a function of the project) leaves mentions (`k: "ref"`) of what it would call: who runs
+  it, and whether, is not in the host. A comprehension or a generator expression is read as part of its host.
+- One edge per `(caller, target)`; `isinstance` and its like are not uses. An edge reached
+  both on the caller's own object and on another one says neither `self` nor `on`.
+- **A call on an attribute is a call of the attribute.** `target.__name__.upper()` leaves a
+  mention of `target` (`k: "ref"`) with `via: ["__name__.upper"]`: it is listed under
+  *Calls* and *Called by* as a mention, drawn dashed and not followed (13.4). The function
+  itself counts as run through `__call__`, `__wrapped__` and `__func__`, and, when it has a
+  decorator, through what a task queue adds to it: `delay`, `apply_async`, `apply`, `s`,
+  `si`, `signature`, `subtask`, `map`, `starmap`, `chunks`, `run`, `send`,
+  `send_with_options`, `enqueue`, `aenqueue`, `defer`, `defer_async`, `schedule`,
+  `call_local`, `kiq`, `remote`, `spawn`, `submit`. Those keep a plain edge with `via`, so
+  a dispatched task stays in the call tree. A class stays called through anything but
+  Python's data about it (`__name__`, `__doc__`, `__dict__`, ...).
+- **A name that cannot be followed makes no edge.** An untyped parameter, a value taken
+  from a dictionary, `getattr` with a computed name: the map shows nothing rather than a
+  guess, so a missing edge is not proof that nothing is called. A name or an expression
+  that may mean two declarations (an import in each branch of an `if`, a choice between two
+  functions, a method two classes implement) has no edge either. Nor has one inherited
+  method read on an object of either of two classes (`Left().go if flag else Right().go`):
+  what `go` calls on its own object depends on the class, so the method is a mention
+  (`k: "ref"`) with both classes in `on`. Those, and names that go
+  through too many modules, are counted on stderr by `prep_extra.py`, each with its place
+  and its candidates, a method by the class it was read on. The map itself does not show
+  them yet.
+- A file that does not parse (Python 2, a template) is reported once and falls back to the
+  name matching.
+
+**Where an absolute import leads.** `import a.b` is looked up along the folders Python
+would have on its path, in this order, and the first that holds `a` as a file or as a
+package with `__init__.py` answers for the whole name:
+
+1. the folder the program is started in. That is one of the folders that hold the
+   importer: its own (or the one above its outermost package), each folder above that
+   holds Python of its own, up to the repository root, and, for a file with
+   `if __name__ == "__main__":` inside a package, the folder of the file;
+2. the folders of `python_roots` (3.1), in order;
+3. what packaging metadata installs, wherever the importer is, when exactly one such
+   folder answers: the folders named by setuptools (`package-dir`, `packages.find.where`
+   in `pyproject.toml`, `setup.cfg` or `setup.py`), Poetry (`packages`, `from`) or Hatch
+   (`packages`, `sources`); with none of those keys, `src/` beside the project file when
+   there is one, else the folder of the project file. A `pyproject.toml` counts when it
+   has `[project]`, `[build-system]` or a table of one of those tools;
+4. bare folders (no `__init__.py`) of that name in the folders of steps 1 and 2, after
+   every regular package. They answer together: the next name of the import is looked for
+   in each of them, in the same order and by the same rule, so a file or a package with
+   `__init__.py` in a later one goes ahead of a bare folder in an earlier one.
+
+**Which folder the program is started in is not in the source**, so each candidate of
+step 1 is tried by itself, and the answers must be the same file. `service.py` at the root
+and another beside the importer are two answers: started at the root Python finds the
+first, started in the folder of the importer the second. Two cases are settled. A file
+pytest runs (`test_*.py`, `*_test.py`, `conftest.py`) is started in its nearest candidate,
+and only such a file has pytest's `pythonpath` (`pytest.ini`, `tox.ini`, `setup.cfg`,
+`pyproject.toml`, for the files under the folder of the file that sets it) after
+`python_roots`: what the tests alone can import is not a target of the application. And a
+file under a folder of `python_roots` is started in the nearest such folder, so listing
+`"."` says that the program is started at the root.
+
+A name of the standard library (`sys.stdlib_module_names` of the Python that builds the
+map) is Python's own: only a file or a package of steps 1 and 2 takes it, as it would by
+standing ahead of the library on the path, and nothing takes the modules Python has
+loaded before it looks at a project (`sys`, `os`, `io`, `time`, ...). **An import whose
+target depends on where the program is started, and a file of the right name in a folder
+that none of this puts on the path, make no edge**: `prep_data.py` says on stderr which
+imports those are, with the files each may mean and the folders to list in `python_roots`
+(`imports: N imports name a module the repository has in a folder that may not be on the
+import path of the file, ...`). `tests/test_truth_python.py` starts a fresh Python on each
+layout and compares.
+
+In the viewer, the block between the sentinels `graph core` in `viewer/template.html`
+turns `calls` into both directions of every edge, builds the call trees.
+It is a set of pure functions with no DOM, run by `tests/test_viewer_graph.py`
+under bare `node`. *Calls* of one symbol and *Called by* of another are read off the same
+edge, so they cannot disagree.
+
 ---
 
 ## 9. Module layout of `pipeline/` after the change
@@ -959,6 +1167,10 @@ pipeline/
   config.py            load_config(path) -> dict with defaults applied, aliases resolved, deprecations warned
   usecases.py          load_usecases(path) -> list; CITATION & co.; make_file_finder; parse_hop; parse_entry_point;
                        resolve_use_case(uc, find_file, report) -> {"hops": [...], "entry_points": [...], ...}
+  pyindex.py           PyIndex(repo_root, paths): imports, declarations, inheritance, calls (8.2)
+  pyflow.py            Flow(tree): the bindings each name of one file may have where it is read (8.2)
+  pyroots.py           the folders an import may start from: the layout, packaging metadata, pytest (8.2)
+  pyframeworks.py      what a framework adds about who runs a function: task queues, `on_commit` (8.2)
   entry_points/
     __init__.py        PARSERS, get_parser(name), merge_entry_points(parsed, declared, fallback) -> list
     django_drf.py      parse(files, class_file, options)
@@ -1021,7 +1233,7 @@ table and the "draft generated" notice go to stderr.
 
 ```
 python pipeline/prep_data.py --es <es-output.json> --imports <im-output.json> \
-    --config <config.json> [--ucs <usecases.json>] --out <data.json> [--strict]
+    --config <config.json> [--ucs <usecases.json>] [--repo <target repo root>] --out <data.json> [--strict]
 ```
 
 | Flag | Required | Meaning |
@@ -1030,6 +1242,7 @@ python pipeline/prep_data.py --es <es-output.json> --imports <im-output.json> \
 | `--imports` | yes | import-map output |
 | `--config` | yes | repo config (section 3) |
 | `--ucs` | no | use-case registry; without it `ucs = []` |
+| `--repo` | no | target repo root; its Python files are read again for their imports and declarations (8.2). `build.py` always passes it |
 | `--out` | yes | `data.json` to write (parent directory must exist) |
 | `--strict` | no | exit 3 if any hop or frame was dropped, or any hop has no frame |
 
@@ -1047,9 +1260,9 @@ python pipeline/prep_extra.py --es <es-output.json> --imports <im-output.json> -
 | Flag | Required | Meaning |
 |---|---|---|
 | `--es`, `--imports`, `--out` | yes | as above; `--out` is `extra.json` |
-| `--config` | no | provides `entry_points.parsers` and `hop_path_prefixes`; without it no parser runs and no prefixes are tried |
+| `--config` | no | provides `entry_points.parsers`, `hop_path_prefixes` and `python_roots`; without it no parser runs and no prefixes are tried |
 | `--ucs` | no | registry for sources 2 and 3; without it only parsers contribute |
-| `--repo` | when any parser declares `files` | target repo root the parser files are joined with; fatal `--repo: required because entry_points.parsers declares files` otherwise |
+| `--repo` | when any parser declares `files` | target repo root the parser files are joined with, and whose Python files are read again to resolve calls (8.2); fatal `--repo: required because entry_points.parsers declares files` otherwise |
 | `--strict` | no | exit 3 if any entry-point citation or parser route was dropped |
 
 The v1 flag `--urls` is removed (argparse rejects it); use `entry_points.parsers`.
@@ -1238,6 +1451,8 @@ substituted by the viewer. Keys and texts:
 | `ctx.imports_title` | `{a} → {b}: {n} imports` | `{a} → {b}: {n} imports` |
 | `file.functions` | `functions` | `funções` |
 | `file.calls_other` | `calls into other files` | `chama em outros arquivos` |
+| `file.called_from` | `called from other files` | `chamado de outros arquivos` |
+| `file.more` | `+{n} files` | `+{n} arquivos` |
 | `flow.call_tree_title` | `{label} — call tree (depth {d})` | `{label} — árvore de chamadas (prof. {d})` |
 | `flow.empty` | `Select a use-case or an entry point to see the flow as a tree.` | `Selecione um use-case ou um ponto de entrada para ver o fluxo em árvore.` |
 | `flow.stack.show` | `view stack` | `ver pilha` |
@@ -1275,6 +1490,11 @@ substituted by the viewer. Keys and texts:
 | `detail.calls` | `Calls ({n})` | `Chama ({n})` |
 | `detail.called_by` | `Called by ({n})` | `Chamado por ({n})` |
 | `detail.in` | `in` | `em` |
+| `detail.via` | `via {names}` | `via {names}` |
+| `detail.on` | `when the object is a {names}` | `quando o objeto é um {names}` |
+| `detail.ref` | `mentioned, not called` | `citado, não chamado` |
+| `detail.module_level` | `(module level)` | `(nível do módulo)` |
+| `detail.hidden` | `+{n} in hidden categories — turn them on in the header` | `+{n} em categorias ocultas — ligue-as no topo` |
 | `detail.usecase` | `Use-case` | `Use-case` |
 | `detail.seam` | `crosses a seam` | `cruza seam` |
 | `detail.status_title` | `local draft; make it official in the repo via PR (export local statuses)` | `rascunho local; oficialize no repo via PR (exportar status locais)` |
@@ -1352,10 +1572,41 @@ State `treeRoot = {i, symbol|null} | null`. The Symbols scene detail panel (file
 and, when a symbol is selected, the symbol panel) offers a button
 `detail.call_tree_here` that sets `treeRoot` from the open file (and the selected symbol,
 if any), clears `activeEp`, makes the tree the Flow source and opens the Flow scene. When
-`treeRoot.symbol` is set, the root's children are the targets of `calls[i].x` edges whose
-caller equals the symbol (deeper levels are file-level, as for entry points). The crumb
+`treeRoot.symbol` is set, the tree starts at that symbol. The crumb
 `crumb.call_tree` (label = base name, `:symbol` appended when present) clears `treeRoot`;
 Flow then falls back to the active use-case, if there is one.
+
+**The call tree follows symbols.** Its root is the entry point's `symbol` or the tree root,
+even when that calls nothing or the file has no such name: then it is one box. The whole
+file is the root only when no symbol is named. From a symbol it follows the calls inside
+the file, collects the cross-file edges it reaches, and repeats from the symbols those
+arrive at, three levels deep. Breadth first: each symbol is opened once, at its shortest
+distance. A box is a file with the symbols the box above reached in it as its second line, so
+a file two others call through different symbols is there twice. A class that is called runs
+the constructor it declares, not all its methods; a constructor it inherits has an edge of
+its own (8.2), and a class that is only named (`k: "ref"`) runs nothing. A mention (`k: "ref"`) is not a call: it is a leaf on a
+dashed line, after the calls, and nothing is followed through it. At most 8 children per node, the rest as `+N`.
+
+**Every method in the tree runs on an object of some class.** A class is the pair of its
+file and its name (`on`, section 8) from the root to the last box, so two classes of one
+name in two files are two classes; the name alone is only what a tooltip or a row shows. At
+the root it is the class of the symbol: the class itself for one of its
+methods. A call on the same object (`self`, section 8) keeps that class, however deep, and
+of its edges only the ones that hold for it (`on`) are followed, the edges inside the file
+and the ones that leave it being one set. A `Sub` therefore runs `Sub.go` where the code of
+`Base` says `self.go()`, and not `Base.go` as well. A call on another object starts again
+from the class it was made on (`on` of an edge without `self`), else from the class that
+declares the method; a class that is called runs its constructor as itself. A method is
+opened once for each class it runs on, and the tooltip of its box names that class when it
+is not its own (`detail.on`). *Called by* (13.7) lists the same edges, each with the classes
+it holds for.
+
+Where the class is not really known, the tree draws what the code says without one: a
+`self.go()` leads to the `go` of the class that declares the caller, or nowhere when that
+class has none (a mixin), and a `super()` with several targets keeps them all. That is the
+case of a tree of a whole file, where each method is read on its own class, and of one opened
+at a method, which may belong to a mixin. An entry point says its class, and so does a call
+on an object: there, a `super()` none of whose edges is for that class leaves the map.
 
 The Esc order does not depend on the Flow source and stays: search results → selected
 symbol → Symbols/Flow scene → entry point or tree root → selected file → active use-case →
@@ -1459,6 +1710,14 @@ entirely from the embedded object; the pipeline computes nothing for it.
   toggle (halos in the Packages scene) is a separate feature driven by `ucCount` for
   every file and is not affected by the panel's filter.
 
+### 13.7 Search, and the symbol panel
+
+- *Calls* and *Called by* of a symbol list both internal and cross-file edges, each a link
+  to the other end; an edge whose other end is in a hidden category is counted
+  (`detail.hidden`), and listed as soon as its category is shown. An edge that holds for
+  some classes of the object only names up to four of them (`detail.on`), the rest as `+N`. A class answers for its methods. In the Symbols scene the callers in
+  other files are drawn on the left as the callees are on the right.
+
 ---
 
 ## 14. JSON Schemas
@@ -1509,3 +1768,4 @@ defaulting `route` to `null` and `ucs` to `[]`.
 |---|---|
 | 2026-09 | Entry points: `route` and `ucs` added (6.1); the merge keeps every source's contribution instead of discarding all but the first, so a declared label survives a route parser (6.2); the sort gained `route` as its first text key; the panel shows the route and the declaring use-cases (13.3) with the new UI strings `ep.route` and `ep.ucs` (13.2). |
 | 2026-09 | Frames: a use-case may declare the call stack behind its hops (4.4), emitted as the optional `ucs[].frames` (7.4) with a derived depth, a status capped at the use-case's and an edge checked against the import graph in five proof states. A registry without `frames` produces the same `data.json` bytes as before. `--strict` also fails on a dropped frame and on a hop no frame cites (10.3, 11); the Flow scene gains an opt-in stack view behind a toggle (13.5) with the `flow.stack.*` and `detail.frames` UI strings (13.2). |
+| 2026-12 | Python files are read again with `ast` when `--repo` is given (8.2): imports inside functions and through `__init__`, inheritance, and classes handed over as arguments; `calls` edges may carry a trailing `extra` object. Viewer: call trees start at the symbol (13.4), callers from other files. An edge may say `self`, whose object decides the method (8); `python_roots` names import folders (3.1). An `extra.json` without the new keys still loads, and a build without `--repo` resolves calls as before. |

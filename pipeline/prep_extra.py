@@ -11,8 +11,10 @@ same file and symbol collapse into one that keeps the declared label, the route 
 parser observed and the names of the use-cases involved (docs/data-contract.md,
 section 6.2).
 
-Call edges: the callee is resolved against the symbols of the same file (internal) or
-against the exports of the imported files (cross-file). Builtins are skipped.
+Call edges: with --repo, the Python files are read with `ast` and every edge names the
+declaration it reaches (pyindex.py). Without it, and for other languages, the callee text
+the extractor recorded is resolved against the symbols of the same file (internal) or
+against the exports of the imported files (cross-file), and builtins are skipped.
 
 Reference: docs/data-contract.md, sections 6, 8 and 10.4.
 """
@@ -26,6 +28,8 @@ try:
     from config import load_config
     from entry_points import (get_parser, merge_entry_points, parser_drops,
                               reset_parser_drops)
+    from pyindex import PyIndex, declaration
+    from prep_data import add_missing_declarations
     from usecases import (KINDS, load_usecases, make_file_finder, report_citations,
                           report_total, resolve_use_case)
 except ImportError:  # run as a module: python -m pipeline.prep_extra
@@ -34,6 +38,8 @@ except ImportError:  # run as a module: python -m pipeline.prep_extra
     from pipeline.config import load_config
     from pipeline.entry_points import (get_parser, merge_entry_points, parser_drops,
                                        reset_parser_drops)
+    from pipeline.prep_data import add_missing_declarations
+    from pipeline.pyindex import PyIndex, declaration
     from pipeline.usecases import (KINDS, load_usecases, make_file_finder,
                                    report_citations, report_total, resolve_use_case)
 
@@ -65,7 +71,8 @@ def parse_args():
     ap.add_argument('--ucs', default=None, metavar='FILE',
                     help='versioned use-case registry (declared entry points and hops)')
     ap.add_argument('--repo', default=None, metavar='DIR',
-                    help='target repository root, joined with the files a parser declares')
+                    help='target repository root: joined with the files a parser declares, '
+                         'and read again to resolve Python calls')
     ap.add_argument('--out', required=True, metavar='FILE',
                     help='path of the extra.json to write')
     ap.add_argument('--strict', action='store_true',
@@ -155,14 +162,72 @@ def collect_from_usecases(raw_ucs, find_file, totals):
     return declared, fallback
 
 
-def build_calls(results, symbols, imported, path_index):
+def at_declaration(entry, index, paths):
+    """Name the symbol of a cited entry point the way the call edges name it, so that its
+    tree starts at code: what the citation names in its file (pyindex.declaration).
+
+    A method cited by its name alone takes its class. Nothing changes where the index
+    does not answer: another language, a line reference, a symbol that is not there.
+    """
+    here, symbol = paths[entry['i']], entry['symbol']
+    found = symbol and index is not None and declaration(index, here, symbol)
+    if not found:
+        return
+    path, name, _ = found
+    if path == here and '.' not in symbol:
+        entry['symbol'] = name
+
+
+def indexed_calls(index, path, path_index):
+    """(internal, cross) edges of a Python file, resolved by a PyIndex.
+
+    The classes an edge holds for (`on`) are written as [file index, class].
+    """
+    internal, cross = [], []
+    for caller, target, symbol, line, extra in index.calls(path):
+        if 'on' in extra:
+            extra = dict(extra, on=[[path_index[file], cls] for file, cls in extra['on']])
+        tail = [extra] if extra else []
+        if target == path:
+            internal.append([caller, symbol, line] + tail)
+        elif target in path_index:
+            cross.append([caller, path_index[target], symbol, line] + tail)
+    return internal, cross
+
+
+def report_gaps(index):
+    """Say where the Python index withheld an edge because it could not tell the target.
+
+    The map has no edge there rather than a guess, so without this the reader of the map
+    could take the absence for an answer.
+    """
+    if index.ambiguous:
+        spots = [f'{path}:{line} {name} ({" or ".join(sorted(targets))})'
+                 for (path, line, name), targets in sorted(index.ambiguous.items())]
+        rest = f', +{len(spots) - 5}' if len(spots) > 5 else ''
+        warn(f'calls: {len(spots)} names may mean several declarations, so no call is drawn: '
+             f'{", ".join(spots[:5])}{rest}')
+    if index.interrupted:
+        warn(f'calls: {index.interrupted} names go through too many modules to follow, '
+             'so they have no edge')
+
+
+def build_calls(results, symbols, imported, path_index, index=None):
     """Resolve the call graph into internal and cross-file edges.
 
-    Returns (calls, total_internal, total_cross).
+    A file a PyIndex parsed gets its edges from there; every other one goes through the
+    name matching below. Returns (calls, total_internal, total_cross).
     """
     calls = {}
     total_internal = total_cross = 0
     for path, result in results.items():
+        if index is not None and path in index.modules:
+            internal, cross = indexed_calls(index, path, path_index)
+            total_internal += len(internal)
+            total_cross += len(cross)
+            if internal or cross:
+                calls[path_index[path]] = {'n': internal, 'x': cross}
+            continue
         own = symbols[path]
         internal, cross, seen = [], [], set()
         for edge in (result.get('callGraph') or []):
@@ -222,6 +287,12 @@ def main():
     results = {norm_path(r['path']): r for r in es['results']}
     path_index = {p: i for i, p in enumerate(results)}
 
+    index = PyIndex(args.repo, list(results), quiet=True,
+                    roots=config['python_roots'] if config else ()) if args.repo else None
+    if index is not None:
+        for result in results.values():
+            add_missing_declarations(result, index)
+
     symbols = build_symbols(results)
     class_file = {}
     for path, s in symbols.items():
@@ -232,8 +303,11 @@ def main():
 
     totals = {'resolved': 0, 'dropped': 0, 'use_cases': 0}
     find_file = make_file_finder(path_index, config['hop_path_prefixes'] if config else ())
+    paths = list(results)
     declared, fallback = collect_from_usecases(raw_ucs, find_file, totals)
     report_total('entry points', totals['resolved'], totals['dropped'], totals['use_cases'])
+    for entry in declared + fallback:
+        at_declaration(entry, index, paths)
 
     entry_points = merge_entry_points(parsed, declared, fallback)
     if entry_points:
@@ -249,7 +323,11 @@ def main():
     import_map = im.get('importMap', {})
     imported = {p: [d for d in map(norm_path, import_map.get(p, [])) if d in path_index]
                 for p in results}
-    calls, total_internal, total_cross = build_calls(results, symbols, imported, path_index)
+    calls, total_internal, total_cross = build_calls(results, symbols, imported, path_index,
+                                                     index)
+
+    if index is not None:
+        report_gaps(index)
 
     extra = {'nfiles': len(results), 'entry_points': entry_points, 'calls': calls}
     nbytes = write_text(args.out, json.dumps(extra, ensure_ascii=False, separators=(',', ':')))
