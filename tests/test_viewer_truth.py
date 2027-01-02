@@ -515,10 +515,11 @@ class Sub(Base):
         return good()
 ''', 'tools.py': TOOLS}
 # What a use-case may cite as the place its story enters the code, and the class of app.py
-# Python is asked to run that method on: a method with its class, and by its name alone.
-# The last one is cited as a hop only: the first hop of a use-case that declares no entry
-# point is its entry point.
-CITED = {'app.py:Owner.work': 'Owner', 'app.py:work': 'Owner', 'app.py:step': 'Sub'}
+# Python is asked to run that method on: a method with its class, by its name alone, and
+# through a class that inherits it. The last one is cited as a hop only: the first hop of a
+# use-case that declares no entry point is its entry point.
+CITED = {'app.py:Owner.work': 'Owner', 'app.py:work': 'Owner', 'app.py:Sub.hook': 'Sub',
+         'app.py:step': 'Sub'}
 HOP_ONLY = 'app.py:step'
 RUN_CITED = WATCH + '''
 import app

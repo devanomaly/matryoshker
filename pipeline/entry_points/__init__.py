@@ -95,8 +95,10 @@ def merge_entry_points(parsed, declared, fallback):
     that keeps what every source knows about that place: the label of the most
     precedent source (declared > parsers > fallback), the first kind that is not
     'other' in that same order, the route a parser produced for it or for its class,
-    and the names of the use-cases it belongs to, in registry order. The result is
-    sorted by (kind, route or label, label, symbol, index).
+    where an inherited one is declared (`via`,
+    `vi`, `runs`), why its symbol is not there (`broken`, and then none of those three) and
+    the names of the use-cases it belongs to, in registry order. The result
+    is sorted by (kind, route or label, label, symbol, index).
 
     `declared` and `fallback` entries carry the name of their use-case in the internal
     key 'uc' and its position in the loaded registry in the internal key 'ucpos'; both
@@ -131,6 +133,10 @@ def merge_entry_points(parsed, declared, fallback):
                 if kind != 'other' and rank < kind_rank[key]:
                     target['kind'] = kind
                     kind_rank[key] = rank
+            target = merged[at[key]]
+            for extra in ('via', 'vi', 'runs', 'broken'):
+                if entry.get(extra) is not None:
+                    target.setdefault(extra, entry[extra])
             uc = entry.get('uc')
             if uc:
                 # The sources are walked declared-list-then-fallback-list, which is not
@@ -144,6 +150,9 @@ def merge_entry_points(parsed, declared, fallback):
 
     for key, index in at.items():
         merged[index]['ucs'] = sorted(ucs[key], key=ucs[key].get)
+        if 'broken' in merged[index]:       # a symbol that is not there leads nowhere
+            for extra in ('via', 'vi', 'runs'):
+                merged[index].pop(extra, None)
 
     def sort_key(entry):
         kind = entry['kind']

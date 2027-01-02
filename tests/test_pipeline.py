@@ -65,31 +65,99 @@ def test_categorizer_disabled_test_marker():
 # File finder (usecases.make_file_finder) — data-contract section 5.3
 # ---------------------------------------------------------------------------
 
-def test_find_file_exact_match():
-    find_file = usecases.make_file_finder({'src/a.py': 0, 'src/b.py': 1})
-    assert find_file('src/a.py') == (0, None)
+def test_find_file_a_bare_name_is_a_file_at_the_root_and_no_other():
+    find_file = usecases.make_file_finder({'pkg/deep/nested/x.py': 3, 'y.py': 4})
+    assert find_file('y.py') == (4, None)
+    assert find_file('x.py') == (
+        None, 'file not found in the extraction; pkg/deep/nested/x.py has the same name')
 
 
-def test_find_file_configured_prefix():
-    find_file = usecases.make_file_finder({'src/app/a.py': 0}, hop_path_prefixes=['src/app'])
+@pytest.mark.parametrize('paths, prefixes, reason', [
+    (['a.py', 'src/a.py'], ['src'],
+     'ambiguous path with hop_path_prefixes: a.py and src/a.py exist'),
+    (['src/a.py', 'lib/a.py'], ['src/', 'lib/'],
+     'ambiguous path with hop_path_prefixes: src/a.py and lib/a.py exist'),
+    (['a.py', 'src/a.py', 'lib/a.py'], ['src/', 'lib/'],
+     'ambiguous path with hop_path_prefixes: a.py, src/a.py and lib/a.py exist'),
+])
+def test_find_file_a_path_that_a_prefix_makes_two_files_is_none_of_them(
+        paths, prefixes, reason):
+    """Else deleting the first would hand every citation of it over to the second. A path
+    written in full is that file, and with one file left a prefix leads to it: the first
+    of them or a later one, written with or without its "/"."""
+    find_file = usecases.make_file_finder({p: n for n, p in enumerate(paths)}, prefixes)
+    assert find_file('a.py') == (None, reason)
+    assert find_file('a.py')[1].code == 'ambiguous_file'
+    for path in paths[1:]:
+        assert find_file(path) == (paths.index(path), None)
+    find_file = usecases.make_file_finder({paths[-1]: 7}, prefixes)
+    assert find_file('a.py') == (7, None)
+
+
+@pytest.mark.parametrize('prefix', ['src/rose', 'src\\rose'])
+def test_find_file_a_prefix_written_with_backslashes_is_the_same_folder(tmp_path, prefix):
+    path = tmp_path / 'config.json'
+    path.write_text(json.dumps({'repo': 'x', 'hop_path_prefixes': [prefix]}), encoding='utf-8')
+    prefixes = config_mod.load_config(str(path))['hop_path_prefixes']
+    find_file = usecases.make_file_finder({'src/rose/a.py': 0}, prefixes)
+    assert find_file('a.py') == (0, None)
+    find_file = usecases.make_file_finder({'src/rose/a.py': 0, 'a.py': 1}, prefixes)
+    assert find_file('a.py')[1].code == 'ambiguous_file'
+
+
+def test_find_file_a_prefix_listed_twice_is_one_file():
+    find_file = usecases.make_file_finder({'src/a.py': 0}, ['src', 'src/'])
     assert find_file('a.py') == (0, None)
 
 
-def test_find_file_configured_prefix_multiple_tried_in_order():
-    find_file = usecases.make_file_finder({'lib/a.py': 0}, hop_path_prefixes=['src/', 'lib/'])
-    assert find_file('a.py') == (0, None)
-
-
-def test_find_file_unique_basename_match():
-    find_file = usecases.make_file_finder({'pkg/deep/nested/x.py': 3})
-    assert find_file('x.py') == (3, None)
-
-
-def test_find_file_ambiguous_basename_is_dropped_with_reason():
-    find_file = usecases.make_file_finder({'a/x.py': 0, 'b/x.py': 1})
-    index, reason = find_file('x.py')
+def test_find_file_a_path_with_a_folder_means_that_folder():
+    find_file = usecases.make_file_finder({'other/views.py': 0, 'src/old/keep.py': 1},
+                                          hop_path_prefixes=['src'])
+    assert find_file('old/keep.py') == (1, None)
+    index, reason = find_file('old/views.py')
     assert index is None
-    assert reason == 'ambiguous file name (2 files end with /x.py)'
+    assert reason == 'file not found in the extraction; other/views.py has the same name'
+
+
+@pytest.mark.parametrize('text, in_parentheses, cited', [
+    ('a.py:run — calls b.py:go', False, 'a.py'),
+    ('a.py — see (b.py:go)', False, 'a.py'),
+    ('POST /v1/books.json (views.py:X)', True, 'views.py'),
+    ('GET report.csv (views.py:X)', True, 'views.py'),
+    ('a.py:run (b.py:go)', True, 'a.py'),
+    ('a.py — delegates (b.py:go)', True, 'a.py'),
+    ('a.py - delegates (b.py:go)', True, 'a.py'),
+    ('GET report.csv of the end-of-day run (views.py:X)', True, 'views.py'),
+    ('https://example.com/x.py a.py:run', True, 'a.py'),
+])
+def test_the_text_alone_says_which_path_is_the_citation(text, in_parentheses, cited):
+    match, reason = usecases.find_citation(text, in_parentheses)
+    assert (match.group(1), reason) == (cited, None)
+
+
+def test_a_path_from_the_root_of_the_disk_is_refused_with_the_reason():
+    assert usecases.find_citation('/src/a.py:run') == (
+        None, 'a path is written from the repository root, without a leading "/"')
+
+
+def test_find_file_a_bare_name_several_files_have_names_none_of_them():
+    find_file = usecases.make_file_finder({'a/x.py': 0, 'b/x.py': 1})
+    assert find_file('x.py') == (None, 'file not found in the extraction')
+
+
+# A finder over the one file most citations below name.
+ONE_FILE = usecases.make_file_finder({'src/a.py': 0})
+
+
+@pytest.mark.parametrize('raw, code', [
+    ('no citation here', 'no_citation'),
+    ('/src/a.py:run', 'leading_slash'),
+    ('src/gone.py:run', 'no_file'),
+])
+def test_every_reason_a_citation_is_dropped_for_has_a_code(raw, code):
+    for parse in (usecases.parse_hop, usecases.parse_entry_point):
+        found, reason = parse(raw, ONE_FILE)
+        assert found is None and reason.code == code and code in usecases.BROKEN_CODES
 
 
 def test_find_file_not_found():

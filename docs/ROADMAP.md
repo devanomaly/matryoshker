@@ -14,16 +14,11 @@ registry authoring into a UI flow. The output would still be a JSON snippet mean
 PR against the versioned registry; the viewer never writes it directly (section 4 of the
 data contract: "the viewer never writes it").
 
-## 2. CI freshness gate for the registries
+## 2. Done: `pipeline/check.py`
 
-A CI job that re-resolves every hop and entry-point citation in `data/<repo>/usecases.json`
-against a fresh extraction of the target repo, and fails the PR when a citation that used
-to resolve no longer does (a renamed file, a removed symbol previously verified only by
-convention). This is deliberately separate from the base pipeline: `prep_data.py` and
-`prep_extra.py` never fail on a dropped citation by default (exit code 0, `--strict`
-opts in — section 11 of the data contract) because a partially-stale registry should
-still render; a freshness gate is a stricter, opt-in check for repos that want it enforced
-on every PR.
+The gate exists, with a pre-commit hook and a GitHub action (section 10.7 of the data
+contract). What it does not do yet: tell whether the *graph* inside a published HTML is
+current, which takes a rebuild.
 
 ## 3. Per-branch generation in CI
 
