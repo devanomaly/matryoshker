@@ -231,7 +231,7 @@ hops. Contrato: §5.4, §5.5 e §11.
 
 ## 7. O que você deve ver
 
-Abra `matryoshker.html`.
+Abra `matryoshker.html`, clique em **map** no alto à direita e depois em *Packages*.
 
 - Barra lateral, *Use-cases*: sete entradas; a sua é a última, com chip `inferred`.
 - Barra lateral, *Entry points*, grupo *Other*: uma entrada chamada *Member renews a loan

@@ -173,4 +173,3 @@ def test_the_toggle_is_clickable_and_names_both_directions(drawn):
     assert 'flow.stack.show' in drawn['toggleOn']
     assert 'flow.stack.hide' in drawn['toggleOff']
     assert '<rect' in drawn['toggleOn'], 'the toggle must have a hit area of its own'
-

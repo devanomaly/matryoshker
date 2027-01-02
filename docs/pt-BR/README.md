@@ -58,6 +58,19 @@ O cabeçalho da demo diz `sample-drf @ 0000000 · 2026-09-05`: esses dois valore
 Todos os controles abaixo existem na demo com exatamente estes nomes (em pt-BR entre
 parênteses quando o texto muda).
 
+A demo abre em *Context* (*Contexto*) como uma **árvore**: uma caixa por pasta, uma linha
+para os imports de uma para a outra, mais grossa quando são mais imports. Clique numa caixa
+ou numa linha para ver o que há por trás dela, em `+n` para abrir um ramo, duas vezes numa
+caixa para começar a árvore nela, e use Ctrl+F para achar uma. Uma árvore desenha uma única
+linha chegando em cada caixa; por isso a linha no rodapé diz quantas das ligações ela desenha,
+e clicar numa caixa desenha as dela. Depois de mexer nas caixas, **↺** acima dos botões de
+zoom volta tudo ao lugar. *Help* (*ajuda*), no cabeçalho, diz o que significa cada
+palavra e cada linha.
+*Packages*, *Symbols* e *Flow* também são desenhadas como árvore. A chave no alto à direita,
+**tree | map** (**árvore | mapa**), troca o desenho e mantém a cena.
+
+Os passos abaixo usam o mapa: clique em **map** e depois em *Packages*.
+
 1. **Escolha um use-case.** Na barra lateral esquerda, abra *Use-cases* e clique em
    *Member borrows a copy of a title*. O mapa (cena *Packages* / *Pacotes*) esmaece todo
    arquivo que o use-case não toca e numera os que toca, na ordem dos hops. O painel

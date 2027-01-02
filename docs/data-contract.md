@@ -1861,6 +1861,7 @@ substituted by the viewer. Keys and texts:
 | `zoom.in` | `zoom in` | `aproximar` |
 | `zoom.out` | `zoom out` | `afastar` |
 | `zoom.fit` | `fit to screen` | `ajustar à tela` |
+| `zoom.undo` | `put the boxes back` | `voltar as caixas ao lugar` |
 | `hint` | `drag the background = pan · drag a node = arrange (Context/Symbols; Packages with an active UC) · double-click drills down · Esc goes up` | `arraste o fundo = pan · arraste um nó = organizar (Contexto/Símbolos; Pacotes com UC ativo) · duplo-clique desce · Esc sobe` |
 | `tip.file` | `{path} · {n} loc` | `{path} · {n} loc` |
 | `ctx.files` | `{n} files` | `{n} arquivos` |
@@ -1937,6 +1938,80 @@ substituted by the viewer. Keys and texts:
 | `detail.broken.ambiguous_symbol` | `several classes of the file have a method of this name` | `várias classes do arquivo têm um método com esse nome` |
 | `detail.rules` | `Rules involved` | `Regras envolvidas` |
 | `detail.entry_point` | `Entry point` | `Ponto de entrada` |
+| `layout.map` | `map` | `mapa` |
+| `layout.tree` | `tree` | `árvore` |
+| `layout.aria` | `How to draw this scene` | `Como desenhar esta cena` |
+| `tree.hint` | `click a box or a line = details · double-click a box = start there · drag a box = arrange (Shift: only that one) · ↺ = put the boxes back · Ctrl+F = find` | `clique numa caixa ou linha = detalhes · duplo-clique numa caixa = começar nela · arraste uma caixa = arrumar (Shift: só ela) · ↺ = voltar as caixas ao lugar · Ctrl+F = achar` |
+| `tree.hint_usecase` | `click a box or a line = details · double-click a box = its symbols · drag a box = arrange (Shift: only that one) · ↺ = put the boxes back · Ctrl+F = find` | `clique numa caixa ou linha = detalhes · duplo-clique numa caixa = seus símbolos · arraste uma caixa = arrumar (Shift: só ela) · ↺ = voltar as caixas ao lugar · Ctrl+F = achar` |
+| `tree.root` | `start at` | `começar em` |
+| `tree.out` | `what it uses` | `o que usa` |
+| `tree.in` | `what uses it` | `quem usa` |
+| `tree.down` | `down` | `para baixo` |
+| `tree.side` | `sideways` | `para o lado` |
+| `tree.complete` | `this tree draws every link` | `esta árvore desenha todas as ligações` |
+| `tree.unreached` | `{n} other boxes out of reach` | `outras {n} fora do alcance` |
+| `tree.unreached_in` | `{n} other boxes do not lead here` | `outras {n} não chegam aqui` |
+| `tree.alone` | `nothing to show in this direction` | `nada a mostrar nesta direção` |
+| `tree.open` | `open {n}` | `abrir {n}` |
+| `tree.close` | `close` | `recolher` |
+| `tree.more` | `+{n} more` | `mais {n}` |
+| `tree.more_title` | `show the rest` | `mostrar o resto` |
+| `tree.as_root` | `start the tree here` | `começar a árvore aqui` |
+| `tree.has` | `contains` | `contém` |
+| `tree.runs` | `runs` | `executa` |
+| `tree.ref` | `mentions` | `cita` |
+| `tree.object` | `object: {name}` | `objeto: {name}` |
+| `tree.count` | `{n} of the {all} links between these boxes drawn` | `desenhadas {n} das {all} ligações entre estas caixas` |
+| `tree.find` | `find` | `achar` |
+| `tree.find.placeholder` | `find in this tree` | `achar nesta árvore` |
+| `tree.find.at` | `{n} of {total}` | `{n} de {total}` |
+| `tree.find.none` | `Not in this tree.` | `Não está nesta árvore.` |
+| `tree.find.closed` | `{n} in closed branches: the arrows open the way.` | `{n} em ramos fechados: as setas abrem o caminho.` |
+| `tree.find.map` | `search the whole map` | `buscar no mapa inteiro` |
+| `tree.find.prev` | `previous` | `anterior` |
+| `tree.find.next` | `next` | `próximo` |
+| `tree.find.close` | `close find` | `fechar busca` |
+| `help.open` | `help` | `ajuda` |
+| `help.title` | `Help` | `Ajuda` |
+| `help.intro` | `Folders, files, calls and entry points are read from the code by a program, always the same way. Use-cases and rules are written by a person or an agent, and each use-case says who checked it.` | `Pastas, arquivos, chamadas e pontos de entrada são lidos do código por um programa, sempre do mesmo jeito. Use-cases e regras são escritos por uma pessoa ou um agente, e cada use-case diz quem conferiu.` |
+| `help.levels` | `Levels, from the outside in` | `Níveis, de fora para dentro` |
+| `help.context` | `Folders, and the imports between them.` | `As pastas e os imports entre elas.` |
+| `help.packages` | `Files, and the imports between them.` | `Os arquivos e os imports entre eles.` |
+| `help.symbols` | `The classes and functions of one file, and what they call. Open a file to get here.` | `As classes e funções de um arquivo, e o que elas chamam. Abra um arquivo para chegar aqui.` |
+| `help.flow` | `What runs, step by step, from an entry point or in a use-case. Choose one on the left.` | `O que roda, passo a passo, a partir de um ponto de entrada ou num use-case. Escolha um à esquerda.` |
+| `help.concepts` | `Concepts` | `Conceitos` |
+| `help.entry_points` | `Where the outside world calls the code: a route, a command, a scheduled job.` | `Onde o mundo de fora chama o código: uma rota, um comando, uma tarefa agendada.` |
+| `help.usecases` | `What someone wants from the system, and the code it goes through. Each step cites a place in the code.` | `O que alguém quer do sistema e o código por onde isso passa. Cada passo cita um lugar no código.` |
+| `help.rules` | `The business rules a use-case depends on.` | `As regras de negócio de que um use-case depende.` |
+| `help.stars` | `The files most use-cases go through; on a tie, the most imported and called. They say where a change reaches further, not which code is good.` | `Os arquivos por onde mais use-cases passam; no empate, os mais importados e chamados. Dizem onde uma mudança vai mais longe, não qual código é bom.` |
+| `help.seam` | `The use-case leaves the process on the way: disk, network, another program or a person.` | `O use-case sai do processo no caminho: disco, rede, outro programa ou uma pessoa.` |
+| `help.status` | `Who checked a use-case` | `Quem conferiu um use-case` |
+| `help.human` | `A person read the steps again and agreed.` | `Uma pessoa releu os passos e concordou.` |
+| `help.agent` | `An agent checked it against the code. No person did yet.` | `Um agente conferiu com o código. Nenhuma pessoa ainda.` |
+| `help.inferred` | `Written without reading everything again.` | `Escrito sem reler tudo.` |
+| `help.hypothesis` | `Not checked against the code yet.` | `Ainda não conferido com o código.` |
+| `help.outdated` | `The code no longer does this.` | `O código já não faz isso.` |
+| `help.links` | `Lines` | `Linhas` |
+| `help.links_drawn` | `A line is there only when the code shows the link. What is decided while the program runs does not appear.` | `Uma linha só existe quando o código mostra a ligação. O que se decide com o programa rodando não aparece.` |
+| `help.links_tree` | `A link in Context is a folder with files that import from another; in Packages, a file that imports another; elsewhere, a call. Each direction counts as one. A tree hangs each box from a single other, so it cannot draw every link. The line at the bottom says how many it draws. Click a box to see its own, dashed; red ones go back up. A thicker line stands for more imports or calls.` | `Uma ligação no Contexto é uma pasta com arquivos que importam de outra; em Pacotes, um arquivo que importa outro; nas demais árvores, uma chamada. Cada sentido conta como uma. A árvore pendura cada caixa em uma única outra, então não dá para desenhar todas. A linha no rodapé diz quantas ela desenha. Clique numa caixa para ver as dela, tracejadas; as vermelhas voltam para cima. Linha mais grossa representa mais imports ou chamadas.` |
+| `help.mouse_tree` | `On the tree` | `Na árvore` |
+| `help.mouse_map` | `On the map` | `No mapa` |
+| `detail.folder` | `Folder` | `Pasta` |
+| `detail.files` | `Files ({n})` | `Arquivos ({n})` |
+| `link.title` | `Connection` | `Conexão` |
+| `link.imports` | `{a} imports {b}` | `{a} importa {b}` |
+| `link.calls` | `{a} calls {b}` | `{a} chama {b}` |
+| `link.has` | `{a} contains {b}` | `{a} contém {b}` |
+| `link.runs` | `{a} runs {b}` | `{a} executa {b}` |
+| `link.ref` | `{a} mentions {b}` | `{a} cita {b}` |
+| `link.next` | `{a} → {b}` | `{a} → {b}` |
+| `link.import_list` | `Imports ({n})` | `Imports ({n})` |
+| `link.call_list` | `Calls ({n})` | `Chamadas ({n})` |
+| `link.more` | `+{n} more` | `mais {n}` |
+| `link.no_calls` | `No call was extracted here: the import may serve a constant, a type or a base class.` | `Nenhuma chamada foi extraída aqui: o import pode servir a uma constante, um tipo ou uma classe base.` |
+| `link.ucs_cross` | `Use-cases that take this step ({n})` | `Use-cases que dão este passo ({n})` |
+| `link.ucs_both` | `Use-cases on both sides ({n})` | `Use-cases nos dois lados ({n})` |
+| `link.ucs_both_note` | `they pass through both ends, not from one to the other` | `passam pelas duas pontas, mas não de uma para a outra` |
 | `export.title` | `Export statuses` | `Exportar status` |
 | `export.body` | `Local status changes ({n}). Apply them to the status field of the use-cases in the repo's data file (via PR) to make them official:` | `Alterações locais de status ({n}). Aplique-as ao campo status dos use-cases no arquivo de dados do repo (via PR) para oficializar:` |
 
@@ -2204,6 +2279,75 @@ entirely from the embedded object; the pipeline computes nothing for it.
   some classes of the object only names up to four of them (`detail.on`), the rest as `+N`. A class answers for its methods. In the Symbols scene the callers in
   other files are drawn on the left as the callees are on the right.
 
+### 13.8 Tree layout
+
+Every scene has two drawings: a **tree** and the **map** the sections above describe. The
+page opens in Context, as a tree; the switch `layout.tree | layout.map` changes the drawing
+and keeps the scene and the selection. The choice is not persisted.
+
+| Scene | A box is | A line is | It starts at |
+|---|---|---|---|
+| Context | a folder (cluster key) | imports from one to the other | the chosen folder, else that of the selected file, else the one with most imports |
+| Packages | a file | an import, as thick as the calls between the two files | the selected file, else the one with most calls |
+| Symbols | a symbol | a call, or *contains* | the open file, or its selected symbol |
+| Flow | a symbol, a hop or a frame | a call; the next step; the edge of a frame | the entry point, the tree root, or the use-case |
+
+- **The tree is a view of a graph.** Breadth first from the root, each box once, at its
+  shortest distance. A tree draws one line into each box, so the line at the bottom MUST
+  say, at all times, how many of the links between its boxes the whole tree draws, closed
+  branches included (`tree.count`). In Context and Packages it also counts the folders or
+  files outside the tree: those the root does not lead to (`tree.unreached`) or, reading
+  *used by*, those that do not lead to the root (`tree.unreached_in`). Clicking a box draws the ones between it and the boxes on screen,
+  dashed, and in `--crit` when a link goes back up.
+- **The bar** holds where the tree starts, which way it reads and grows, and find.
+- **Undo** (`zoom.undo`, above the zoom buttons) shows as soon as something of the drawing
+  was moved or opened by hand, and draws it as it was at first. On the map it clears the
+  saved arrangement of the scene on screen, and of no other.
+- In Context, Packages and Symbols the tree reads either way: what the root uses, or what
+  uses it. All of them grow down or sideways.
+- At most 8 children per box, the rest behind `tree.more`; it opens as many levels as fit
+  in 14 boxes. `+n` opens a branch and `−` closes it.
+- Line width grows by the same step each time the number of imports or calls doubles, up to
+  a limit.
+- In Symbols and Flow, a class that was called goes on to its constructor, and a class handed
+  over by a method it inherits (a dispatched task) to its own methods: the inherited method,
+  or one it calls, has the name of a handover (`delay`, `apply_async`, `send`,
+  `send_with_options`, `enqueue`, `aenqueue`, `defer`, `defer_async`, `schedule`, `kiq`,
+  `remote`, `spawn`, `submit`), and it does not call the class back itself. Any other mention
+  (`ref`) is a leaf: nothing in it runs because of that. When something further away calls
+  it, its box moves there and opens. An inherited route starts at what it `runs` (6.1).
+  An entry point whose citation did not hold (`broken`, 6.1) has no tree: the scene says why.
+- A call on `self` or `super()` leads where the class of the object takes it (8), and the
+  tree carries that class from call to call. A method that runs on an object of another class
+  than its own says so (`tree.object`), and is another box: the same code goes elsewhere
+  there. In the tree of a whole file nothing says what the objects are, so each of its methods
+  is one box and the alternatives of a `super()` are all drawn, as they are from a method that
+  was picked, which may belong to a mixin; read backwards, a symbol has all its callers.
+  Files of a muted
+  category and, in Context, hidden folders stay out.
+- A use-case with `frames` (7.4) is drawn as they are declared, handovers dashed and named.
+  Without them its hops go level by level (5.1).
+- **Click** a box for its panel, a line for the imports and calls behind it and the
+  use-cases that go through both ends, told apart by whether they take that very step.
+  Double-click a box, or `tree.as_root`, starts the tree there; in a use-case it opens the
+  symbols of the file. Dragging moves a box with its branch, or alone with Shift, until
+  another tree is drawn: nothing is stored.
+- **Ctrl+F** (Cmd+F) finds a box in the whole tree, closed branches included, and the arrows
+  open the way to it. On the map it goes to the search of the header. Pressed again inside
+  the field, it is the browser's own.
+- Choosing a use-case or an entry point in a tree opens its Flow, since a tree has no overlay.
+- Esc first closes find, then drops the picked box, then follows the order of 13.4.
+- The layout is as deterministic as the rest (13.6). The block between
+  `// --- tree layout: ` and `// --- end tree layout ---` has no DOM; `tests/test_viewer_tree.py`
+  runs it under node.
+
+### 13.9 Help
+
+`help.open`, in the header, opens a panel in the place of the details that says what the
+levels, the concepts, the statuses (4.2) and the lines mean, and what the mouse and the
+keyboard do on the tree and on the map. It is the same in every scene, and does not clear
+what is selected.
+
 ---
 
 ## 14. JSON Schemas
@@ -2256,3 +2400,4 @@ defaulting `route` to `null` and `ucs` to `[]`.
 | 2026-09 | Frames: a use-case may declare the call stack behind its hops (4.4), emitted as the optional `ucs[].frames` (7.4) with a derived depth, a status capped at the use-case's and an edge checked against the import graph in five proof states. A registry without `frames` produces the same `data.json` bytes as before. `--strict` also fails on a dropped frame and on a hop no frame cites (10.3, 11); the Flow scene gains an opt-in stack view behind a toggle (13.5) with the `flow.stack.*` and `detail.frames` UI strings (13.2). |
 | 2026-12 | Python files are read again with `ast` when `--repo` is given (8.2): imports inside functions and through `__init__`, inheritance, and classes handed over as arguments; `calls` edges may carry a trailing `extra` object. The `django-drf` parser follows the project's url configuration (6.4) and emits one entry per method; entry points may carry `also`, `via` and `vi` (6.1). New `check.py` (10.7). Viewer: call trees start at the symbol (13.4), ranked search over routes and use-cases (13.7), callers from other files, a legend for dashed edges (13.5). Inherited routes carry `runs` (6.1), so each one has its own call tree, and every parsed route is in `routes` with its place and verbs. A cited path no longer falls back to a file of the same name in another folder (5.3), and a bare file name is a file at the root. A route may carry the pattern of what it takes, or how that pattern begins when its address is not what the source shows (`under`), and `outside_routes` lists the addresses code outside the map answers (6.1, 6.5); an edge may say `self`, whose object decides the method (8); a use-case may list its `broken` citations (7); `python_roots` names import folders (3.1). `<` is embedded as `\u003c` (8). An `extra.json` without the new keys still loads, and a build without `--repo` resolves calls as before. |
 | 2026-12 | Citations: one rule says what a citation resolves to, for the build, `--strict` and `check.py` (5.4). `--strict` fails on a symbol a Python file is proved not to have (10.3, 10.4, 11). Entry points may carry `broken` (6.1) and use-cases carry `sum` (7.4), which `check.py --html` compares: a map built before has to be built again. In Python a later `del A.run` or `A.run = None` takes the method away and a literal test is read as Python runs it; a seal also covers the conditions a declaration sits under and the branch of each it is in, so a lock with such a declaration has to be sealed again. `check.py` refuses a registry, config, lock or map that is a symbolic link (10.7). |
+| 2026-12 | Viewer: every scene can be drawn as a tree, which is now the default drawing, and the page opens in Context (13.8), with the `layout.*`, `tree.*` and `link.*` UI strings (13.2). The embedded object did not change. |

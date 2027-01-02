@@ -56,7 +56,7 @@ jobs:
   visual-review:
     name: visual review (ubuntu)
     runs-on: ubuntu-latest
-    # Two demo builds and 4 runs x 14 states in a headless browser take about three
+    # Two demo builds and 4 runs x 19 states in a headless browser take about three
     # minutes; this is a ceiling on a hung browser, not a target.
     timeout-minutes: 20
     steps:

@@ -39,6 +39,14 @@ All notable changes to this project are documented in this file.
 - **Search finds routes and use-cases**, ranks exact names first, finds a route from a
   pasted URL and always says how many results it left out. The entry points panel gains a
   filter, and the routes of one view are folded under it.
+- **Every scene can be drawn as a tree**: folders, files, symbols, call trees and use-cases.
+  Lines are as thick as the imports or calls they stand for, a click on a box or a line
+  explains it, a double click starts the tree there, and Ctrl+F finds a box even in a
+  closed branch. A tree draws one line into each box, so the page always says how many
+  of the links it draws, and a click on a box draws its own. Data contract, section 13.8.
+- **A button puts the boxes back** after they were dragged or opened, in a tree or on the map.
+- **Help**, in the header: what the levels, the concepts, the statuses and the lines mean, and
+  what the mouse and the keyboard do.
 - **The Symbols scene shows who calls the file**, not only what it calls.
 - A legend for the solid and dashed edges of the stack view, and an explanation on hover.
 - **A `hop_path_prefixes` entry written with `\` is the same folder as with `/`**: a path
@@ -97,6 +105,10 @@ All notable changes to this project are documented in this file.
 - **The `django-drf` parser follows the whole url configuration** instead of matching two
   regular expressions: `include()`, routers under any name, function views, `@action`,
   nested and merged routers, real mount points from `ROOT_URLCONF`. It emits one entry per
+  method and route. `files` may be empty; `route_prefix` now applies only to files the
+  project does not mount. Expect more entry points.
+- **The page opens as a tree, in *Context***. The map of before is one click away, on the
+  switch at the top right.
   method and route, in the order Django tries them, and leaves out (and names on stderr)
   the ones Django never reaches. `files` may be empty; `route_prefix` now applies only to
   files the project does not mount. Expect more entry points.

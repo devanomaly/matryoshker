@@ -34,6 +34,13 @@ STATES = [
     'entry_points_panel_open',
     'stars_panel_open',
     'search_results',
+    # the same scenes drawn as trees; every state above is drawn as the map
+    'context_tree',              # also what the page opens with
+    'context_tree_help',         # with the help in the detail panel
+    'packages_tree',
+    'symbols_tree',
+    'flow_usecase_tree',
+    'flow_entry_point_tree',
 ]
 
 # Deliberately not states, and why:

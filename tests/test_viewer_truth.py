@@ -186,8 +186,9 @@ def compare(boxes, callers, classes, calls, universe=None, runs=()):
                     + (f' for {cls}' if cls else '') + ', and no run made that call')
 
 
-# What the page computes for one root, in terms a test can compare: the boxes of the tree,
-# each with the file of the box above and the class every symbol runs on, and, for every
+# What the page computes for one root, in terms a test can compare: the boxes of the call
+# tree of the map (`read`), each with the file of the box above and the class every symbol
+# runs on; the links of the tree layout (`readTree`), symbol by symbol; and, for every
 # symbol, who its panel says calls it and for which classes. Mentions are not calls.
 READ = '''
 const INDEX = indexCalls(FILES, CALLS);
@@ -200,11 +201,24 @@ const read = root => {
   walk(buildCallTree(INDEX, root, DEPTH, KIDS), null);
   return boxes;
 };
+const readTree = start => {
+  const graph = symbolGraph(FILES, symbolLinks(INDEX, () => true), 'out', start), tree = spanTree(graph, graph.root);
+  const say = id => { const {i, s, on} = symOf(id); return [FILES[i].p, s, named(on || classOf(INDEX, i, s))]; };
+  // an inherited method has no code in the class that was mounted: its box is only the start
+  return {boxes: tree.ids.filter(id => !tree.leaves.has(id) && !(start.via && id === graph.root)).map(say),
+          links: tree.ids.filter(id => !tree.leaves.has(id)).flatMap(id => graph.links(id)
+            .filter(l => !l.leaf && !['has', 'runs', 'ref'].includes(l.k)).map(l => [say(id), say(l.to)]))};
+};
 const callers = {};
 FILES.forEach((f, i) => f.c.flatMap(c => [c[0], ...c[3].map(m => c[0] + '.' + m)]).concat(f.f.map(x => x[0]))
   .forEach(s => { callers[f.p + ' ' + s] = relations(INDEX, i, s).callers.filter(c => c.k !== 'ref')
     .map(c => [FILES[c.i].p, c.s, c.on.map(named)]); }));
 '''
+
+
+def core_of(page=None):
+    """The blocks READ needs: the tree layout builds on the two others."""
+    return ''.join(viewer_node.block(name, page) for name in ('graph core', 'pure layout geometry', 'tree layout'))
 
 
 def as_tuples(said):
@@ -213,6 +227,31 @@ def as_tuples(said):
              for path, on, mention, above in said['boxes']]
     return boxes, lambda symbol: [(path, sym, [tuple(c) for c in on])
                                   for path, sym, on in said['callers'][' '.join(symbol)]]
+
+
+def tree_of(said):
+    """The boxes and the links of `readTree`, every one (file, symbol, class or None)."""
+    def one(box):
+        return box[0], box[1], box[2] and tuple(box[2])
+    return [one(b) for b in said['tree']['boxes']], [(one(a), one(b)) for a, b in said['tree']['links']]
+
+
+def compare_tree(boxes, links, classes, calls):
+    """The tree layout against the calls that happened: a box is one symbol on one class of
+    object, and a link between two is a call from the first to the second."""
+    opened = {box[:2] for box in boxes}
+    wrong = [link for link in links if link[1][:2] not in classes and link[0][:2] not in classes
+             and not any((caller, callee, on) == (link[0][:2], *(link[1][:2], link[1][2]))
+                         for caller, callee, on in calls)]
+    assert not wrong, f'the tree says these calls happened, and they did not: {wrong}'
+    for caller, callee, on in calls:
+        assert callee in opened, f'{callee} ran, and the tree has no box for it'
+        # a constructor is called through its class
+        names = {callee} | ({(callee[0], callee[1].split('.')[0])} if callee[1].endswith('.__init__') else set())
+        assert caller is None or any(a[:2] == caller and b[:2] in names and (b[2] == on or b[:2] != callee)
+                                     for a, b in links), f'{caller} called {callee} on {on}, and no link says so'
+    ran = {callee for _, callee, _ in calls}
+    assert opened - classes <= ran, f'boxes of what did not run: {opened - classes - ran}'
 
 
 # ---------------------------------------------------------------- Python projects
@@ -434,6 +473,12 @@ def go(): return Leaf().list()
 class Plain(Base): pass
 def go(): return Plain().list()
 '''},
+    'the class has a method nothing calls': {
+        'base.py': BASE.replace('from tools import bad', 'from tools import bad, good'), 'app.py': SUB + '''
+class More(Base):
+    def other(self): return good()
+def go(): return More().list()
+'''},
     'super() of a mixin leaves the project for this class and not for another': {'base.py': '''
 from tools import bad, good
 class Mix:
@@ -474,8 +519,9 @@ def test_a_tree_draws_what_python_runs_for_the_class_of_the_object(name, tmp_pat
         inside, across = prep_extra.indexed_calls(index, path, order)
         edges[order[path]] = {'n': inside, 'x': across}
     said = viewer_node.node(f'''const FILES = {json.dumps(files)}, CALLS = {json.dumps(edges)}, DEPTH = 9, KIDS = 99;
-{viewer_node.block('graph core')}{READ}
-process.stdout.write(JSON.stringify({{callers, boxes: read(entryStarts(INDEX, {{i: {order["app.py"]}, symbol: {json.dumps(root)}}}))}}));''')
+{core_of()}{READ}
+const entry = {{i: {order["app.py"]}, symbol: {json.dumps(root)}}};
+process.stdout.write(JSON.stringify({{callers, boxes: read(entryStarts(INDEX, entry)), tree: readTree(entry)}}));''')
     # only what the root reaches: `go` itself is outside a tree opened at a method
     reached, grew = {('app.py', root)}, True
     while grew:
@@ -487,9 +533,11 @@ process.stdout.write(JSON.stringify({{callers, boxes: read(entryStarts(INDEX, {{
     if silent:
         drawn = {(path, sym) for path, on, *_ in boxes for sym, _ in on} - classes
         assert drawn <= {callee for _, callee, _ in under}
+        assert {(path, sym) for path, sym, _ in tree_of(said)[0]} - classes <= {c for _, c, _ in under}
         return
     compare(boxes, callers, classes,
             [call for call in under if call[0] is not None or call[1] == ('app.py', root)])
+    compare_tree(*tree_of(said), classes, under)
 
 
 # ---------------------------------------------------------------- a Django project, end to end
@@ -623,13 +671,16 @@ def test_the_page_opens_what_answered_and_draws_what_ran(site, request_at):
     depth, kids = re.search(r'const TREE_DEPTH\s*=\s*(\d+),\s*TREE_KIDS\s*=\s*(\d+)', page).groups()
     said = viewer_node.node(f'''const DATA = {viewer_node.EMBEDDED.search(page).group(2)}, FILES = DATA.files, CALLS = DATA.calls;
 const DEPTH = {depth}, KIDS = {kids};
-{viewer_node.block('graph core', page)}{READ}
+{core_of(page)}{READ}
 const hit = rankSearch(searchEntries(FILES, DATA.entry_points, DATA.ucs, i => false, DATA.outside_routes), {json.dumps(f"{verb} {address}")})[0];
 const entry = DATA.entry_points[hit.j];
-process.stdout.write(JSON.stringify({{kind: hit.k, symbol: entry.symbol, callers, boxes: read(entryStarts(INDEX, entry))}}));''')
+process.stdout.write(JSON.stringify({{kind: hit.k, symbol: entry.symbol, callers,
+  boxes: read(entryStarts(INDEX, entry)),
+  tree: readTree({{...entry, cls: [entry.i, entry.symbol.split('.')[0]]}})}}));''')
     assert (said['kind'], said['symbol']) == ('ep', answers)
     compare(*as_tuples(said), site['classes'], site['ran'][request_at]['calls'], site['all'],
             site['runs'][answers])
+    compare_tree(*tree_of(said), site['classes'], site['ran'][request_at]['calls'])
 
 
 # Typing in the search box and reading the screen. `Called by` is read off the panel of each
@@ -638,12 +689,21 @@ BROWSE = '''async ([query, symbols]) => {
   const files = JSON.parse(document.getElementById('data').textContent).files;
   const input = document.getElementById('search'), results = document.getElementById('results');
   const type = text => { input.value = text; input.dispatchEvent(new Event('input', {bubbles: true})); };
+  document.getElementById('lmap').click();
   type(query);
   input.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', bubbles: true}));
   const detail = document.getElementById('dbody');
   const out = {symbol: (detail.querySelector('.sym') || {}).textContent, callers: {},
                shown: results.style.display,
                boxes: [...document.querySelectorAll('#map g[data-i] title')].map(t => t.textContent.split('\\n'))};
+  // the same entry point as a tree: a box says its file, its symbol and the class of the object
+  document.getElementById('ltree').click();
+  out.tree = [...document.querySelectorAll('#map .tbox title')].map(t => {
+    const [where, object] = t.textContent.split(' · object: '), [path, name] = where.split(' : ');
+    return [path, name, object || (name.includes('.') ? name.split('.')[0] : null)];
+  });
+  out.closed = [...document.querySelectorAll('#map .tchip title')].filter(t => t.textContent !== 'close').length;
+  document.getElementById('lmap').click();
   for (const [path, symbol] of symbols){
     type(symbol);
     const row = [...results.querySelectorAll('button[data-z]')].find(b =>
@@ -734,6 +794,14 @@ def test_the_browser_opens_what_answered_and_draws_what_ran(site, browser, reque
     boxes, callers = on_screen(seen, site['classes'])
     assert boxes, 'no call tree on screen'
     compare(boxes, callers, site['classes'], calls, site['all'], site['runs'][answers])
+    # the tree has one box for each symbol and class of object: exactly the ones that ran. An
+    # inherited method has no code in the class that was mounted: its box is only the start
+    start, tree = seen['tree'][0], {tuple(box) for box in seen['tree']}
+    assert start[1] == answers and (start[0], answers.split('.')[0]) in site['classes'] and not seen['closed']
+    ran = {(*callee, on and on[1]) for _, callee, on in calls}
+    if (start[0], answers) not in {callee for _, callee, _ in calls}:
+        tree.discard(tuple(start))
+    assert {box for box in tree if box[:2] not in site['classes']} == ran
 
 
 # Routes as a parser writes them when the text of an address does not say what it takes
@@ -755,7 +823,7 @@ TYPE = '''([text, keys]) => {
   return {rows, open: results.style.display === 'block',
           symbol: (document.querySelector('#dbody .sym') || {}).textContent || null,
           why: (document.querySelector('#dbody .brokenrow') || {}).textContent || null,
-          boxes: document.querySelectorAll('#world g[data-i]').length,
+          boxes: document.querySelectorAll('#world g[data-i], #world .tbox').length,
           drawn: [...document.querySelectorAll('#world text')].map(t => t.textContent)};
 }'''
 
@@ -837,9 +905,12 @@ CHOOSE_STORY = '#uclist .uc[data-j="1"]'
 
 @pytest.fixture
 def stories(site, browser):
-    """The map of the site with those use-cases, in a tab. No error of the page goes unseen."""
+    """The map of the site with those use-cases, in a tab, drawn as a map of its files: what
+    these tests read is that drawing. No error of the page goes unseen."""
     errors = []
     page = opened(browser, changed(site['page'], with_stories), errors)
+    page.click('#lmap')
+    page.click('#bpac')
     yield page
     page.close()
     assert errors == []
@@ -1076,12 +1147,14 @@ def test_the_tree_of_a_cited_method_draws_what_python_runs(cited, citation):
     depth, kids = re.search(r'const TREE_DEPTH\s*=\s*(\d+),\s*TREE_KIDS\s*=\s*(\d+)', page).groups()
     said = viewer_node.node(f'''const DATA = {viewer_node.EMBEDDED.search(page).group(2)}, FILES = DATA.files, CALLS = DATA.calls;
 const DEPTH = {depth}, KIDS = {kids};
-{viewer_node.block('graph core', page)}{READ}
-const root = entryStarts(INDEX, DATA.entry_points.find(e => e.ucs.includes({json.dumps(citation)})));
+{core_of(page)}{READ}
+const entry = DATA.entry_points.find(e => e.ucs.includes({json.dumps(citation)})), root = entryStarts(INDEX, entry);
 const starts = (root.starts || []).map(s => [root.i, s]).concat(root.more || []).map(([i, s]) => [FILES[i].p, s]);
-process.stdout.write(JSON.stringify({{starts, callers, boxes: read(root)}}));''')
+process.stdout.write(JSON.stringify({{starts, callers, boxes: read(root),
+  tree: readTree({{...entry, cls: [entry.i, entry.symbol.split('.')[0]]}})}}));''')
     # the tree starts where the page says the cited method is, whoever called it
     compare(*as_tuples(said), cited['classes'], calls, runs=[tuple(start) for start in said['starts']])
+    compare_tree(*tree_of(said), cited['classes'], calls)
 
 
 # ---------------------------------------------------------------- an address a route may take

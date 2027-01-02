@@ -220,7 +220,9 @@ including what each kind of mistake prints.
   Estimate text width from the character count instead; the saved drag offsets are deltas
   over the base positions and are keyed per commit. The block between the
   `// --- pure layout geometry` markers must stay free of DOM and globals: a test extracts
-  it and runs it under node (`tests/test_e2e.py`).
+  it and runs it under node (`tests/test_e2e.py`). The same goes for the block between the
+  `// --- tree layout: ` markers (`tests/test_viewer_tree.py`).
+- A tree never hides that it hides: whatever link a tree does not draw is counted on screen.
 
 ### Pipeline (`pipeline/*.py`)
 
@@ -274,7 +276,7 @@ anywhere; the harness refuses an `--out` inside the repository being *mapped*
 temp directory, so the checkout it tests is exactly the checkout `actions/checkout` made.
 
 The directory holds the built demo HTML for both configs, one PNG per named state
-(14 states × 4 runs — light/dark, `config/example.json` / `config/example-ddd.json`,
+(19 states × 4 runs — light/dark, `config/example.json` / `config/example-ddd.json`,
 `en` / `pt-BR`), `metrics.json` and a Markdown `report.md` (world bounding box and aspect
 per scene, drawn node/cluster/edge counts, cluster labels that overrun their box or
 overlap another, entry points by kind, stars rows and how many read all zeros, page
@@ -333,7 +335,7 @@ can download and open.
    both themes (light/dark follows the host environment; toggle your system/browser
    preference, or force `data-theme="dark"` / `data-theme="light"` on `<html>` via
    devtools) and, if you touched anything in `UI_STRINGS`, in both languages
-   (`config.lang`: `en` and `pt-BR`).
+   (`config.lang`: `en` and `pt-BR`). Do it in both drawings, **tree** and **map**.
 4. If you touched a sidebar panel, check it in both of its states: with data (entry points
    open by default, stars listing only files something points at) and without (a build made
    with no `--ucs`, where the entry-points section is absent and the stars list shows its

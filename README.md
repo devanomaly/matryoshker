@@ -47,6 +47,24 @@ from `config/example.json`, typed by hand, not read from git (see
 
 Every control below exists in the demo under exactly this name.
 
+The demo opens in *Context* as a **tree**: one box per folder, a line for the imports from
+one to the other, thicker when there are more of them. Click a box or a line to see what is
+behind it, `+n` to open a branch, double-click a box to start the tree there, and press
+Ctrl+F to find one. A tree draws a single line into each box, so the line at the bottom
+says how many of the links it draws, and a click on a box draws its own. After you move or open
+things, **↺** above the zoom buttons puts them back. *Help*, in the header, says what each
+word and each line means. *Packages*, *Symbols* and
+*Flow* are drawn as trees too. The switch at the top right, **tree | map**, changes the
+drawing and keeps the scene.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/demo-tree-dark.png">
+  <img src="docs/images/demo-tree-light.png" width="1440"
+       alt="The Context scene of the demo as a tree. On the left lending/handlers, with lines of different widths to lending/services, lending, lending/domain, catalog/services and lending/tasks; lending goes on to catalog. The line at the bottom says: 6 of the 16 links between these boxes drawn, 2 other boxes out of reach.">
+</picture>
+
+The steps below use the map: click **map**, then *Packages*.
+
 1. **Pick a use-case.** In the left sidebar, open *Use-cases* and click *Member borrows a
    copy of a title*. The map (scene *Packages*) dims every file the use-case does not
    touch and numbers the ones it does, in hop order. The right panel shows the actor, the
@@ -216,6 +234,8 @@ Reference: section 10.7 of the [data contract](docs/data-contract.md).
 
 ## What the viewer offers
 
+Every scene is drawn as a tree, the default, or as the map this table describes:
+
 | Scene | C4 level | What it shows |
 |---|---|---|
 | **Context** | C1 | packages as boxes + aggregated import edges (thickness = import count); the entry-point lens dims what a depth-2 BFS over imports does not reach |
@@ -232,6 +252,8 @@ More:
 - a reverse index **file → use-cases**: clicking a file lists the UCs that pass through
   it (linked by file, not by route) and jumps back to each one;
 - a status dropdown in the UC panel (local draft, see above);
+- the tree of any scene: what a folder, a file or a symbol uses, or what uses it, always
+  saying how many links the tree leaves out;
 - a ranked search over routes, use-cases, files, classes and methods — a pasted URL finds
   its route — and a toggle to reveal `muted` categories (tests, hidden
   by default);
