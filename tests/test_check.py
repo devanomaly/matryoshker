@@ -193,6 +193,26 @@ def test_a_stale_citation_cannot_be_sealed(repo):
     assert not (repo / 'docs/matryoshker/usecases.lock.json').exists()
 
 
+@pytest.mark.parametrize('name', ['usecases.json', 'config.json', 'map.html'])
+def test_a_seal_is_never_written_over_one_of_its_inputs(repo, full_map, name):
+    folder = repo / 'docs/matryoshker'
+    register(repo, **FULL)
+    configure(repo)
+    shutil.copy(full_map, folder / 'map.html')
+    os.link(folder / name, folder / 'alias.json')           # the same file by another name
+    before = {path.name: path.read_bytes() for path in folder.iterdir()}
+    for lock in (folder / name, folder / '..' / 'matryoshker' / name, folder / 'alias.json'):
+        assert 'a seal would replace it' in str(
+            run(repo, '--html', str(folder / 'map.html'), '--seal', '--lock', str(lock)))
+        assert {path.name: path.read_bytes() for path in folder.iterdir()} == before
+    # A lock is written where there is none, and over one that is there, damaged or not.
+    for _ in range(2):
+        assert run(repo, '--seal') == 0 and run(repo, '--require-lock') == 0
+        (folder / 'usecases.lock.json').write_text('{', encoding='utf-8')
+    assert run(repo, '--seal') == 0 and run(repo, '--require-lock') == 0
+    assert (folder / 'usecases.json').read_bytes() == before['usecases.json']
+
+
 def test_only_the_lines_of_code_count_and_a_string_is_code(repo, capsys):
     path = repo / 'app/loans.py'
     path.write_text('def note():\n    return """\n# one\n\n  two  \n"""\n', encoding='utf-8')
