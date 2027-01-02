@@ -114,6 +114,9 @@ def test_find_file_a_path_with_a_folder_means_that_folder():
     ('POST /v1/books.json (views.py:X)', True, 'views.py'),
     ('GET report.csv (views.py:X)', True, 'views.py'),
     ('a.py:run (b.py:go)', True, 'a.py'),
+    ('a.py — delegates (b.py:go)', True, 'a.py'),
+    ('a.py - delegates (b.py:go)', True, 'a.py'),
+    ('GET report.csv of the end-of-day run (views.py:X)', True, 'views.py'),
     ('https://example.com/x.py a.py:run', True, 'a.py'),
 ])
 def test_the_text_alone_says_which_path_is_the_citation(text, in_parentheses, cited):
