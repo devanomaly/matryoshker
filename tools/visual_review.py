@@ -65,6 +65,8 @@ HARNESS = 'tools/visual_review.py'
 # before that has a different key set, and cmd_diff says so instead of showing the
 # added key as if the fixture had changed.
 SCHEMA = 2
+# How many files the stars panel lists at most (data-contract 13.6).
+STAR_ROWS = 20
 # Written as the very first thing inside --out, so a run that dies half way through
 # (a browser crash, a failed post-condition, Ctrl-C) still leaves a directory the next
 # identical command may reuse. Keying the reuse guard on metrics.json instead would
@@ -471,6 +473,12 @@ def cmd_run(args):
             probe = page.evaluate(RUN_PROBE_JS)
             ctx.close()
             pre = probe.pop('_pre')
+            # The data says how many files qualify for the stars panel, the panel does not:
+            # an empty list is the message of a map with nothing to rank, never a default.
+            rows, may = probe['stars']['rows'], pre['star_candidates']
+            if rows != min(may, STAR_ROWS):
+                fail(f'run "{r["id"]}": the stars panel lists {rows} files, and {may} files of '
+                     f'the data qualify for it (at most {STAR_ROWS} are listed)')
             sel = probe['selection']
             if args.focus_file:
                 idx = resolve_focus_file(builds, r, args.focus_file)

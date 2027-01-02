@@ -8,7 +8,8 @@ The embedded object always has the six keys the viewer reads
 ({meta, files, imports, ucs, entry_points, calls}); without --extra the last two are
 written empty. When extra.json carries an nfiles that disagrees with data.json the
 merge is refused: the two files would come from different extractions and every file
-index in them would point somewhere else.
+index in them would point somewhere else. `outside_routes` is a seventh key, written
+only when extra.json has some.
 
 Reference: docs/data-contract.md, sections 8 and 10.5.
 """
@@ -53,12 +54,15 @@ def main():
                              f'meta.nfiles={expected} (different extractions?)')
         entry_points = extra.get('entry_points', [])
         calls = extra.get('calls', {})
+        if extra.get('outside_routes'):
+            base['outside_routes'] = extra['outside_routes']
     base['entry_points'] = entry_points
     base['calls'] = calls
 
-    # '</' is escaped so the payload can never close the <script> that hosts it.
+    # Every '<' is escaped, so nothing in the data can close the <script> that hosts it or
+    # open a comment inside it ('<!--<script>' would swallow the rest of the page).
     payload = json.dumps(base, ensure_ascii=False, separators=(',', ':')) \
-        .replace('</', '<' + chr(92) + '/')
+        .replace('<', chr(92) + 'u003c')
 
     template = read_text(args.template, '--template')
     if PLACEHOLDER not in template:

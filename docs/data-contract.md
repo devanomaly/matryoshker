@@ -119,7 +119,7 @@ JSON object. Schema: `schemas/config.schema.json` (draft-07). A config MAY carry
 | `fallback_category` | string | `"other"` | Category of files no rule matches and that are not tests. |
 | `test_path_marker` | string \| null | `"/tests"` | Substring that marks test files. `""` or `null` disables the check. |
 | `test_category` | string | `"tests"` | Category assigned when `test_path_marker` matches. |
-| `hop_path_prefixes` | array of strings | `[]` | Prefixes tried when a cited path does not resolve as written (section 5.3). |
+| `hop_path_prefixes` | array of strings | `[]` | Folders a cited path is also looked for in (section 5.3). |
 | `python_roots` | array of strings | `[]` | Folders, relative to the repository root (`"."` is the root), that are on Python's import path although nothing in the repository says so: a `PYTHONPATH` set by a Dockerfile, a `sys.path` change in a settings file, the folder the program is started in. Tried in order, ahead of the standard library, and a file under one of them is taken to be started there (8.2). |
 | `entry_points` | object `{ "parsers": [...] }` | absent | Route parsers to run (section 6.3). Absent or `parsers: []` → no parser runs. |
 
@@ -266,6 +266,11 @@ Canonical values and their v1 aliases:
 | `hypothesis` | `hipotese`, `hipótese` | not yet confirmed against the code |
 | `outdated` | `desatualizado` | the code contradicts it (keep it; the divergence is information) |
 
+`outdated` is the one status that excuses a citation the code no longer has: `check.py`
+(10.7) does not check such a use-case, and `--strict` (10.3, 10.4) does not fail because of
+it. Under every other status each hop, entry point and frame has to exist, and the map lists
+the ones that do not (`ucs[].broken`, 7.4).
+
 The pipeline maps aliases to the canonical value silently. Any other value →
 `warning: UC <name>: unknown status "<value>", using "inferred"`. `data.json` and the
 viewer only ever contain canonical values.
@@ -322,7 +327,7 @@ A frame is an object, not a string:
 | `hop` | hop citation, the grammar of §5.1 | **required** | which file and symbol this frame is |
 | `role` | string | `""` | what the frame does, truncated at `ROLE_MAX_LEN` |
 | `registry` | string | `""` | free text tying the frame back to the flat registry (`hop 3`, `frame only`, …). Never parsed: the viewer prints it verbatim |
-| `status` | status value (4.2), aliases accepted | the use-case's status | the epistemic status of **this frame** |
+| `status` | status value (4.2), aliases accepted | the use-case's status | the epistemic status of **this frame**. It excuses nothing: the citation of an `outdated` frame has to exist like any other, unless the whole use-case is `outdated` |
 | `status_reason` | string | `""` | why. The prefix `mock:` means "executed with mocked data" — it is a note, not a sixth status |
 | any other key | any | — | kept in the file, ignored by the pipeline |
 
@@ -362,9 +367,11 @@ produced outside this repository — by an agent or a script reading the code �
 tool ships no generator: it resolves, checks and draws what it is given. They go stale
 the moment the code moves, so re-produce a use-case's frames when a file one of its hops
 cites changes. `--strict` (§10.3) catches part of that staleness and only part: it fails
-on a frame whose **file** is gone (dropped), on a frame detached from its stack, and on a
-hop no frame cites. It does **not** fail on a renamed symbol (an `unverified symbol`
-warning, §5.4) nor on a `fail` proof (§7.4), which is a finding to read, not a gate.
+on a frame whose **file** is gone (dropped), on a symbol a Python file is proved not to
+have (§5.4), on a frame detached from its stack, and on a hop no frame cites, in any
+use-case that is not marked `outdated`. It does **not** fail on a symbol that was only
+looked for in the extractor's lists (an `unverified symbol` warning, §5.4) nor on a `fail`
+proof (§7.4), which is a finding to read, not a gate.
 Nothing in the pipeline or the viewer holds a list of file names, symbol names or flows
 that a human has to keep current.
 
@@ -484,6 +491,7 @@ CITATION = re.compile(r'([\w/.\-]+\.\w+)\s*(?::\s*([\w.\-]+(?:\(\))?|\d+(?:-\d+)
 KIND_PREFIX = re.compile(r'^\s*(http|command|event|cli|cron|other)\s*:(?!//)\s*', re.I)
 LEAD_TRIM = re.compile(r'\s*[(\[{]*\s*$')                 # trailing "(" of "label (file.py:X)"
 TAIL_TRIM = re.compile(r'^\s*[)\]}]*\s*(?:[—–-]\s*)?')  # ")", then one separator
+SEPARATOR = re.compile(r'\s-\s|[—–]')                   # between two paths (5.1)
 ROLE_MAX_LEN = 140
 KINDS = ('http', 'command', 'event', 'cli', 'cron', 'other')   # also the sort order
 ```
@@ -495,9 +503,15 @@ For one raw string `s`:
    `kind = "other"`.
 2. Candidates: `list(CITATION.finditer(s))`. If empty → **dropped**, reason
    `no file citation`.
-3. For each candidate in order, `path = group(1)` with a leading `./` stripped; call
-   `find_file(path)`. The **first candidate whose file resolves** is the citation.
-   If none resolves → **dropped** with the reason returned for the *first* candidate.
+3. Candidates that start with `/` are discarded (an address in a label, a URL). If none is
+   left → **dropped**, reason `a path is written from the repository root, without a
+   leading "/"`. The citation is the **first** candidate left. In an entry point, when that
+   one has no symbol, a later candidate that has one and opens a parenthesis wins, unless
+   `SEPARATOR` comes between the two: `GET report.csv (views.py:Export)` cites
+   `views.py:Export`, `app.py — delegates (views.py:Export)` cites `app.py`. **The text
+   alone decides**, never which files exist: if the cited file is gone, the citation is
+   dropped, and a file its explanation mentions does not take its place. Then `path = norm_path(group(1))` and `find_file(path)`; no
+   file → **dropped** with its reason.
 4. `symbol = (group(2) or '').rstrip('()')`; hops store it as `s` (`""` when absent),
    entry points store it as `symbol` (`null` when absent).
 5. `head = LEAD_TRIM.sub('', s[:match.start()]).strip()`;
@@ -508,27 +522,58 @@ This is a superset of the v1 behavior for well-formed hops (`citation — role`)
 additionally keeps the role when the separator is missing and skips path-looking
 tokens inside labels (`/v1/books.json (views.py:X)`).
 
-`find_file(path)` (built by `make_file_finder(path_index, hop_path_prefixes)`) tries,
-in order, and returns `(index, None)` at the first hit:
+`find_file(path)` (built by `make_file_finder(path_index, hop_path_prefixes)`) looks for
+`path` exactly as written and for `prefix + path` with each prefix of
+`config.hop_path_prefixes` (a `\` in a prefix is read as `/`, and a prefix without a
+trailing `/` gets one appended before joining). Then:
 
-1. `path` exactly;
-2. `prefix + path` for each prefix of `config.hop_path_prefixes`, in config order
-   (a prefix without a trailing `/` gets one appended before joining);
-3. basename match: every extracted path `p` such that `p == basename` or
-   `p.endswith('/' + basename)`, where `basename = path.split('/')[-1]`. Exactly one hit
-   → resolved; more than one → `(None, "ambiguous file name (N files end with /<basename>)")`;
-   none → `(None, "file not found in the extraction")`.
+- exactly one of them is a file of the extraction → `(index, None)`;
+- more than one is → `(None, "ambiguous path with hop_path_prefixes: <a> and <b> exist")`.
+  None is chosen, not even the one written in full: if it were, deleting it would hand the
+  citation over to the other without a word. Rename one of the files, or drop the prefix
+  and write the paths from the root;
+- none is → `(None, "file not found in the extraction")`.
+
+**A path is exact.** It is never a file of the same name in another folder, and a bare file
+name is a file at the root (or right behind a prefix). When a single file elsewhere has
+that name the reason says so (`; other/views.py has the same name`), and that file is
+never used.
+
+Every reason of this section is a `Reason`: the sentence, plus a short code (`no_citation`,
+`leading_slash`, `no_file`, `ambiguous_file`) that the map keeps (`ucs[].broken`, 7.4).
 
 Matching is case-sensitive and uses the paths exactly as the extractor wrote them.
 
-### 5.4 Symbol verification (warning only)
+### 5.4 Symbol verification
 
-After a hop resolves, `prep_data.py` checks the symbol against `files[i]`:
-`A.b` → class `A` exists and `b` is in its methods; `X` → a class `X`, a function `X`
-or a method `X` of any class exists; numeric line references and empty symbols are not
-checked. A miss does **not** drop the hop; it prints
+What a citation resolves to is said in one place, `usecases.resolve_use_case`, for
+`prep_data.py`, `prep_extra.py` and `check.py` alike: no file of the map (dropped, 5.3); the
+whole file, when it names no symbol; a symbol the file has; a symbol the file is **proved**
+not to have; or a symbol that was only looked for where nothing is proved. Numeric line
+references are not checked by the build.
+
+- **A Python file read from `--repo`** is answered the way `check.py` answers (10.7): the
+  name has to mean a class, a function or a method **once the module has run**. `A.b` is a
+  method `b` that class `A` declares, or inherits from a class of the repository; `X` is a
+  class or a function `X` of the module, else the method `X` of the one class that declares
+  it (when several do: `X is a method of A and B in <path>: write the class too`). A name
+  the module deletes, gives another value or imports over is not declared any more, and
+  neither is a method a later statement of the module deletes or gives another value
+  (`del A.b`, `A.b = None`); one a branch may still leave declared is. A branch under a
+  test that is a literal (`if False:`) is read the way Python runs it.
+- **Any other file** — another language, a build without `--repo`, a file Python cannot
+  parse — is answered from the extractor's lists in `files[i]`: `A.b` → class `A` exists
+  and `b` is in its methods; `X` → a class `X`, a function `X` or a method `X` of any
+  class exists.
+
+A miss does **not** drop the hop; it prints
 `  unverified symbol [<symbol> not declared in <path>]: <raw hop>`. The hop still appears
-on the map, so authors must fix it in the registry.
+on the map, so authors must fix it in the registry. A miss of the first kind is a proof
+(`usecases.missing_symbol`, a `Reason` with the code `no_symbol` or `ambiguous_symbol`): the
+map lists it (`ucs[].broken`, 7.4), an entry point that names it says so and leads nowhere
+(`broken`, 6.1), and `--strict` fails on it (10.3, 10.4). A miss of the second kind is the
+stderr line and nothing more. The symbols of frames (7.4) and of entry points are checked
+the same way; for an entry point only the first kind is reported.
 
 ### 5.5 Reporting (stderr) and totals
 
@@ -541,6 +586,7 @@ UC <name>: <resolved>/<total> hops resolved
   unverified symbol [<symbol> not declared in <path>]: <raw hop>
 UC <name>: <resolved>/<total> entry points resolved
   dropped [<reason>]: <raw entry point>
+  unverified symbol [<symbol> not declared in <path>]: <raw entry point>
 UC <name>: <resolved>/<total> frames resolved
   dropped [<reason>]: <raw frame citation>
   unverified symbol [<symbol> not declared in <path>]: <raw frame citation>
@@ -555,9 +601,13 @@ total: <resolved>/<total> frames resolved (<dropped> dropped in <n> use-cases)
 total: <resolved>/<total> entry points resolved (<dropped> dropped in <n> use-cases)
 ```
 
-Dropped citations never change the exit code (0) unless `--strict` is given
-(section 10). A dropped entry-point citation is kept in the registry as documentation
-only: it produces no node.
+The `entry points` block comes from `prep_extra.py`, the other two from `prep_data.py`.
+
+Dropped citations, and symbols proved missing, never change the exit code (0) unless
+`--strict` is given (section 10), and then only those of a use-case that is not marked
+`outdated` (4.2). A
+dropped entry-point citation is kept in the registry as documentation only: it produces no
+node. Whatever was dropped is also in the map, under its use-case (`ucs[].broken`, 7.4).
 
 ---
 
@@ -584,6 +634,12 @@ points and no `urls.py`. The v1 `endpoints` key no longer exists.
 | `symbol` | string \| null | Declaring symbol (view class, handler, function) when known. A method of a Python file cited without its class is written `Class.method`, as the call edges name it (6.2). |
 | `route` | string \| null | The route a parser produced for this entry point — its own, or the one of the class it is a method of. `null` when no parser contributed. Kept next to `label` so turning a parser on never destroys a written label. |
 | `ucs` | array of strings | Names of the use-cases this entry point belongs to (they declared it, or it is their first-hop fallback), in registry order, each at most once. `[]` when only parsers contributed. |
+| `also` | array of strings, optional | The other routes the same symbol is mounted at. Absent when there is one. |
+| `via` | string, optional | Set when `symbol` is inherited: where the behavior is really declared — `Class.method` of a file of the map, or the name of a framework class. |
+| `vi` | integer, optional | File of `via`, when it is in the map. |
+| `routes` | array of `[place, address, verbs]`, `[place, address, verbs, rx]` or `[place, address, verbs, "", under]`, optional | Every address a parser gave for this symbol: its place in the order the framework tries them, the address, and the HTTP methods it answers there (`[]` when not known). `rx` is there only when the address as it reads does not say exactly what it takes: the pattern of 6.5, or `""` when no pattern can say it. `under` comes after an empty `rx` when the address itself is not what the source shows: the pattern of the part that is known (6.5). The same address may come twice with two patterns. The search decides with it which entry answers an address (13.7). |
+| `broken` | `"no_symbol"` \| `"ambiguous_symbol"`, optional | Set when a use-case cites `symbol` and the file is proved not to have it (5.4): the registry names that place, and nothing can be drawn from it. Such an entry never has `via`, `vi` or `runs`. An entry that cites a whole file (`symbol: null`) never has it. |
+| `runs` | array of `[file, symbol]`, optional | Set when `symbol` is inherited: the methods of the project that serving it runs on the same object — its declaration and the hooks reached from it, each where it is declared. Its call tree starts there (13.4). |
 
 ### 6.2 Sources and merge (normative)
 
@@ -593,20 +649,21 @@ Three optional sources, merged **in this order**:
    producing entries in file order (section 6.3).
 2. **Declared entry points** of every use-case (`entry_points[]`, section 5.2), use-cases
    in registry order, citations in declaration order. Unresolved citations are dropped
-   with a stderr report and never produce a node. Each declared entry carries the name
-   of the use-case that declared it.
-   In a Python file read from `--repo`, a cited method is named the way the call edges
-   name it (8.2), so that its call tree starts at code: one cited by its name alone
-   (`app.py:work`) gets its class (`Owner.work`) when no function or class of the file
-   has that name and one class of the file declares the method. The fallback below is
-   named the same way. A method cited through a class that only inherits it
-   (`app.py:Sub.hook`, `hook` declared in a base class) stays as cited: nothing in the
-   call edges has that name, so its call tree is one box.
+   with a stderr report and never produce a node. One whose symbol is proved missing
+   (5.4) is kept, with `broken`. Each declared entry carries the name of the use-case
+   that declared it.
+   In a Python file read from `--repo`, a cited method is named by the declaration the
+   citation was checked against (5.4), so that its call tree starts at code: one cited by
+   its name alone (`app.py:work`) gets its class (`Owner.work`), and one its class
+   inherits (`app.py:Sub.hook`) keeps the class that was cited, the one of the object,
+   and says where the method is declared in `via` and `vi`. The fallback below is named
+   the same way.
 3. **Fallback**: for every use-case with **zero resolvable declared entry points**
    (including use-cases with an empty `entry_points`), its **first resolved hop** becomes
    an entry point with `kind: "other"`, `label` = use-case `name`, `symbol` = the hop's
    symbol or `null` when empty. A use-case with no resolved hop contributes nothing.
-   The fallback entry carries the use-case name too.
+   The fallback entry carries the use-case name too, and `broken` when the symbol of
+   that hop is proved missing.
 
 Merge rule: entries are grouped by the key `(i, symbol or "")`; every group becomes
 **one** entry point that keeps what each source knows, instead of discarding all but the
@@ -617,7 +674,11 @@ first. With the source precedence **declared > parsers > fallback**:
 | `i`, `symbol` | the group key; identical in every member by construction |
 | `label` | the label of the first member of the most precedent source present. A hand-written declaration wins over a generated route; a fallback label (the use-case name) never overrides either. |
 | `kind` | the kind of the first member, in source precedence order, whose kind is not `"other"`; `"other"` when every member is `"other"`. An unprefixed declaration therefore does not demote a parser's `http`, while an explicit `command:` on the same symbol does. |
-| `route` | the label a route parser produced for the key, or — when `symbol` is `Class.method` — the one it produced for `(i, "Class")`. `null` when no parser contributed. An entry that comes from a parser alone has `route == label`. |
+| `route` | the route a parser gave for the key (its `route`, else its label), or — when `symbol` is `Class.method` — the one it gave for `(i, "Class")`. `null` when no parser contributed. |
+| `also` | every other route the parsers gave for the same key, in order. |
+| `via`, `vi`, `runs` | those of the first member that has them; none when the entry is `broken`. |
+| `broken` | that of the first member that has it. |
+| `routes` | those of every parser member, in order. |
 | `ucs` | the names of the use-cases that declared the entry point or contributed it as a fallback, in registry order, each name at most once. |
 
 The merged entry keeps the list position of its first member (parsers, then declared,
@@ -653,8 +714,8 @@ Consequences to document for users:
 The merge lives in `pipeline/entry_points/__init__.py: merge_entry_points(...)` and is
 invoked by **`prep_extra.py`**, which is the only script that emits `entry_points`
 (section 10.4). `prep_data.py` does not know about entry points. Both scripts read the
-registry through the same `pipeline/usecases.py` loader and file finder, so hops resolve
-identically; `prep_extra.py` resolves hops with reporting **silenced** (`prep_data.py`
+registry through the same `pipeline/usecases.py` loader, file finder and
+`resolve_use_case`, so citations resolve identically; `prep_extra.py` resolves hops with reporting **silenced** (`prep_data.py`
 already reported them) and reports only entry-point citations and parser drops.
 
 ### 6.3 Parser interface
@@ -663,7 +724,8 @@ Package `pipeline/entry_points/`:
 
 ```
 pipeline/entry_points/__init__.py   PARSERS = {'django-drf': django_drf}; get_parser(name); merge_entry_points(...)
-pipeline/entry_points/django_drf.py parse(files, class_file, options) -> list[dict]
+pipeline/entry_points/django_drf.py parse(files, class_file, options, index=None, repo_root=None) -> (entries, outside, drops)
+pipeline/entry_points/portable.py   rewrite(pattern, whole=False): a Python pattern as text JavaScript reads alike (6.5)
 ```
 
 - `get_parser(name)` returns the module or raises
@@ -678,48 +740,219 @@ pipeline/entry_points/django_drf.py parse(files, class_file, options) -> list[di
     the first file in extraction order wins.
   - `options`: the config entry minus `name` and `files`. A parser MUST ignore options
     it does not know and print `warning: parser <name>: unknown option "<key>"`.
-  - returns a list of `{"label": str, "kind": str, "path": str, "symbol": str|None}`
+  - returns `(entries, outside, drops)`, all of that run and of no other. `entries` is a
+    list of `{"label": str, "kind": str, "path": str, "symbol": str|None}`
     where `path` is a value taken from `class_file` (so it always maps to an index).
     `prep_extra.py` turns `path` into `i`. A parser never sees or invents file indices.
     `kind` MUST be one of `KINDS` (6.1); `prep_extra.py` validates it and, for anything
     else, prints `warning: parser <name>: unknown kind "<k>", using "other"` and coerces
     it to `other` — the viewer renders only the six declared groups, so an unvalidated
     kind would silently drop the entry point from the panel.
+  - five optional keys go through to 6.1: `route` (when the label says more than the
+    route), `via`, `via_path` (a path, turned into `vi`), `runs` (`(path, symbol)`
+    pairs, whose paths are turned into indices) and `routes`, whose places a parser counts
+    from zero; `prep_extra.py` moves them after the places of the parsers before it.
+  - `outside` lists the routes that code outside the extraction answers, in the form of
+    `routes` and counted with them. They become `outside_routes` (section 8).
   - a parser reports what it could not map as
-    `parser <name> (<file>): dropped [<reason>]: <what>` on stderr and continues.
+    `parser <name> (<file>): dropped [<reason>]: <what>` on stderr and continues; `drops`
+    is how many it reported.
 
-The parser interface is unchanged by the label/route merge: a parser still returns only
-label/kind/path/symbol, and `prep_extra.py` derives an entry point's route from the
-parser's own label (section 6.2).
+A module that sets `USES_INDEX = True` also receives `index` (the `PyIndex` of the
+extraction, section 8.2) and `repo_root` as keyword arguments. One that does not is called
+with the three arguments above.
 
 Config entry for a parser (`config.entry_points.parsers[n]`):
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
 | `name` | string | required | Registry name. Unknown → fatal, listing available parsers. |
-| `files` | array of strings (paths relative to the target repo root) | `[]` | Files the parser scans. `django-drf` requires at least one (warning + no output otherwise). |
-| `route_prefix` | string; `""` or starting with `/` | `""` | Prepended to every route label. A trailing `/` is stripped. |
-| `ignore_views` | array of strings | `[]` | A view whose class name contains any of these substrings is skipped silently. |
+| `files` | array of strings (paths relative to the target repo root) | `[]` | Files the parser scans. For `django-drf`, `[]` means the whole url configuration, found through `ROOT_URLCONF`; when there is none either, it warns and produces nothing. |
+| `route_prefix` | string; `""` or starting with `/` | `""` | Where the routes of a listed file start when the project does not say (6.4). A trailing `/` is stripped. |
+| `ignore_views` | array of strings | `[]` | A view whose class name contains any of these substrings is left off the map silently. It keeps its place in `outside_routes`. |
 | other keys | any | — | Parser-specific; unknown ones warn. |
 
 ### 6.4 The `django-drf` parser
 
-Scans each file with two regexes (multiline):
+Reads the url configuration with `ast`. Nothing is imported or executed: the target
+project does not need to be installed. The answer aimed at is the one Django's own resolver
+would give. `tests/test_django_urls.py` holds it to a table of a fixture that has one of each
+shape below, and `tests/test_truth_django.py` loads small projects in the installed Django
+and REST framework and compares the answers, a 404 included.
 
-```python
-ROUTER_REGISTER = re.compile(r"^\s*router\.register\(r?['\"]([^'\"]+)['\"]\s*,\s*(?:\w+\.)?(\w+)", re.M)
-PATH_AS_VIEW    = re.compile(r"path\(['\"]([^'\"]+)['\"]\s*,\s*(?:\w+\.)?(\w+)\.as_view")
-```
+**Where it starts.** Every settings module's `ROOT_URLCONF` is followed, which gives each
+file its real mount. `files` then *filters*: only routes that pass through a listed file
+are kept, and an empty `files` keeps them all. A listed file that no root reaches starts at
+`route_prefix`. For a file the root does reach, `route_prefix` is ignored with a warning,
+because the project already says where it is mounted.
 
-For each match: `view = group(2)`; skip it if any `ignore_views` substring is in `view`;
-`route = route_prefix + '/' + group(1).lstrip('/')` (kept verbatim otherwise, including a
-trailing `/`); `path = class_file.get(view)`; if `path` is missing → stderr
-`parser django-drf (<file>): dropped [view class not found in the extraction]: <route> <view>`;
-else emit `{"label": route, "kind": "http", "path": path, "symbol": view}`.
-Output order: files in config order; inside a file, all `router.register` matches, then
-all `path(..., X.as_view)` matches, each in source order.
+**What it follows.** `path`, `re_path` and `url`; `include()` of a module, a list, a
+`(patterns, app_name)` pair or a router, named directly or through a constant: one that is
+imported, built from other constants with `+` or an f-string, or read from `settings` when
+one settings module of the project gives it. The pair is a tuple, as Django has it: a list
+is a list of patterns, whatever its length. Lists built with `+`, `+=`, `.append`,
+`.extend` or a comprehension, changed with `.insert`, `.pop`, `.clear`, `.reverse`, `del` or
+an assignment to an index or a slice, each with the meaning Python gives it (negative and
+out-of-range indexes included), or made again from what they were
+(`urlpatterns = format_suffix_patterns(urlpatterns)`). A list is one list under every name
+it is given (`backup = urlpatterns`): a change through any of them counts, a change to a
+copy (`urlpatterns + []`, `[*urlpatterns]`) does not, and a name that gets another list
+later still means the first one where it was included before. F-strings and constants in a
+route; `if` and `try` at module level; views that are classes, functions,
+`X.as_view({"get": "list"})` or wrapped by a decorator call; converters registered with
+`register_converter`. Routers under any variable name, imported from another file,
+registered in a loop, nested (`Nested*Router`) or merged through `registry.extend`: the
+registrations of the other router, with the routes the router that received them builds.
+`path`, `include`, `action` and `api_view` are recognized by where they come from, so an
+alias counts and a homonym does not. HTTP methods may be in a constant.
 
-Function-based views and `include()` are out of scope for this parser (a contribution).
+**Router classes.** A router gives the standard routes only when the `get_urls` that runs
+is the REST framework's own, and the patterns of those routes only when the constructor
+is: a `SimpleRouter` or a `DefaultRouter`, by whatever name the module imports it, or a
+class of the project with no other base outside the project and no `__init__` of its own.
+The routes of a router made any other way (a class of a library, a name the source does
+not resolve) are emitted with an empty `rx`, at the address the source shows. One whose
+class is a `Nested*Router` hangs them off its parent's registration, read from
+`parent_router` and `parent_prefix`, by name or by position, and from `lookup`; a part the
+call does not show reads `{}` in the address. A class of the project that defines
+`get_urls` is read when
+it builds one list in a straight line (literals, `+`, `+=`, `.append`, `.extend`, `.insert`,
+a second name for the list, a helper function or method of the project):
+`super().get_urls()` there is what the next
+class in the method resolution order gives, at any depth and through mixins, and
+`super(Class, self)` and `Parent.get_urls(self)` are followed the same way. A
+`DefaultRouter` adds its index view and, to every route, the same route with a format
+suffix; `include_root_view`, `include_format_suffixes`, `trailing_slash` and
+`use_regex_path` are read. Any other `get_urls`, and one that ends in a class of a
+library, is not guessed (see what is left out).
+
+**In what order.** Routes come out as Django tries them; the extra actions of a viewset
+come in the order of their names, which is how the framework lists them, inherited and
+overridden ones included. One whose address an earlier pattern always takes never answers
+and is not emitted: the same pattern, or `<pk>/` before `new/`. Only certain cases count: a
+pattern under an `if` or a `try`, or under a prefix Django matches once
+(`<path:p>/`, `(?:a|ab)`), takes nothing from the ones after it. A pattern that code outside
+the extraction answers takes its addresses like any other, and one that also answers with
+a format suffix is never left out for its address alone. When a change to a list puts a
+pattern at a place the source does not give (`insert` at a computed index), stderr says
+where, and the pattern is emitted with an empty `rx`: it hides nothing and nothing hides it.
+So is a pattern under a prefix the source does not show: one given to `i18n_patterns` or
+to a decorator, a route of a router that is not made by the REST framework's own
+constructor (a nested one included), a viewset registered at a prefix or looked up by a
+pattern that is not literal. Such a route says how its pattern begins (`under`, 6.5): the
+prefix Django had matched where the source stopped showing it, which is the mount of the
+list, of the `include` or of the router.
+
+**What it emits**, all of `kind` `http`:
+
+- one entry per mounted class, labelled with its route, `symbol` = the class;
+- one per method it serves, labelled `VERB /route`, `symbol` = `Class.method`: the
+  standard actions of a viewset, `@action` and its `.mapping`, `get`/`post`/… of a plain
+  view, inherited ones included (`via`), limited by `http_method_names`. Verbs that reach
+  the same method are joined: `PUT, PATCH /books/<pk>`. An `@action` needs a `detail` that
+  is `True` or `False`, written there or in a constant: it decides the address;
+- one per function view, with the verbs of `@api_view` when it has them.
+
+A regular expression is shown as a route: `(?P<pk>[^/.]+)` becomes `<pk>`, `(?:en|pt)/`
+becomes `(en|pt)/`, and what has no name keeps its text, `<[0-9]+>/`. What may be absent is
+left out. A trailing slash is not always the project's. That address is for reading; what
+the pattern really takes travels beside it as `rx` (6.5).
+
+**What answers outside the project.** A pattern whose view no file of the extraction holds
+— a view of the framework or of a package, the index of a `DefaultRouter`, a lambda, a view
+named in `ignore_views` — is an item of `outside_routes` (section 8), in its place. A
+subtree the parser cannot see into — an included package, `admin.site.urls`, `static(...)`,
+anything it could not follow — is two items with an empty `rx`: its mount, and its mount
+followed by `<path:rest>`. Their text is what is known of them; they say `under` only when
+the mount itself hangs under a prefix the source does not show.
+
+An inherited method also says what it `runs`: methods reached through `self` and `super()`,
+looked up from the mounted class, so an override counts and the version it replaces does
+not. Where each search starts, and what a nested function runs, is read as for the call
+edges (8.2). Naming a method without calling it does not count. Where the way goes through the
+framework, the parser holds a table of its classes and of what each of their methods calls
+(`update` calls `get_object`, `get_serializer` and `perform_update`). The tests ask the
+installed classes, without the table, what every method a handler can reach calls on its
+object, and compare. It lists what may run, not what a given request does run, and it
+starts at the handler: what the framework runs before it for every request (`dispatch`,
+`initial`, the permission and throttle checks) is not listed.
+
+**What it says it left out.** A view that is not in the extraction is dropped (6.3). A
+route into an installed package (the admin, a schema view) is listed on stderr as *leading
+outside the extraction* and is not a drop: no file of the map could show it, even when a
+class of the project has the same name. Also listed, and not drops: patterns in a list
+that nothing mounts, routes an earlier one always takes, changes to a list that leave a
+place unknown, and routes whose HTTP methods the source does not say (they are on the map,
+without a verb).
+
+What is mounted and cannot be followed is a drop, named by its mount and its line, and
+none of its routes is guessed: an `include` of a name made at run time or of what a function
+computes, a member of a url list that is no pattern the parser reads, a list or a router
+that holds itself, a router class that redefines how its routes are built (`routes`,
+`get_routes`, a `get_urls` that is not a straight line or that calls into a class of a
+library). Each keeps its place as a subtree the parser cannot see into. Two more are drops
+that leave such a subtree at the first place they could hold. A statement that names a url
+list and is none of the changes above (a function given the list, a loop over something
+the source does not list, a `while`) may have changed it in any way: the subtree is in
+front of the list, and the patterns the list had go out with an empty `rx`. When all it
+does with the list is `.append`, `.extend` or `+=`, the subtree comes after those patterns
+and they keep their place. An `@action` whose `detail` is computed has no route: the
+subtree is under the prefix of its viewset, where the actions on the whole list come. No
+source stops the build: should the parser itself fail on a member of a list, that member
+alone is lost, as a drop whose reason starts with `the parser failed on it`. A condition on
+a setting's value is not evaluated: every branch is read.
+
+### 6.5 What an address takes: `rx`
+
+An address such as `/obj/<pk>/` is for reading. Whether a typed address is one of its
+addresses is a question for the pattern behind it, and a page has no Python to ask. So a
+route carries, when its address alone would mislead, the source of a regular expression
+that **Python's `re` and a JavaScript `RegExp` (with no flag, or with `u`) read alike**.
+
+- It has no anchors and no leading slash: an address belongs to the route when the whole
+  of it, after its first `/`, matches (`re.fullmatch(rx, address[1:])`,
+  `new RegExp('^(?:' + rx + ')$').test(address.slice(1))`). Matching is case-sensitive.
+- **Absent** (an item of three): the address says it all, read this way and no other: text
+  stands for itself; `<name>` and `<str:name>` are one or more characters other than `/`;
+  `<int:name>` is `[0-9]+`; `<slug:name>` is `[-a-zA-Z0-9_]+`; `<uuid:name>` is a lower-case
+  UUID; `<path:name>` is one or more characters other than a line break.
+- **`""`**: there is a pattern and it has no such form. The route may answer addresses
+  its text does not show and refuse some that it shows; a reader takes it for a candidate
+  and concludes nothing from it. The same holds for a route whose place is not known and
+  for a subtree the parser cannot see into (6.4).
+- **`""` followed by `under`** (an item of five): the address is not what the source shows
+  either, so its text says nothing of what the route takes. `under` is a pattern of the
+  same kind for the part that is known, matched at the start only: the route may answer any
+  address that begins with it (`re.match(under, address[1:])`,
+  `new RegExp('^(?:' + under + ')').test(address.slice(1))`), and no other. An empty `under`
+  is any address.
+
+`pipeline/entry_points/portable.py` writes it from the pattern as the parser of `re`
+itself reads it, so an escape or a class means what Python means:
+
+| In the pattern | In `rx` |
+|---|---|
+| `(?P<pk>...)`, `(...)` | `(?:...)`: a group is not needed to match |
+| `\d`, `\s` | the decimal digits, the white space of Unicode's Basic Multilingual Plane, listed; `[0-9]` and the ASCII ones under `(?a)` |
+| `.` | `[^\n]`; `[\s\S]` under `(?s)` |
+| `$` at the end, `\Z` | the end, or the line break before it; the end |
+| `(?x)` | the pattern without its layout |
+| `\w`, `\b`, `(?i)`, `(?m)`, `(?L)`, a look-behind, a back-reference, a conditional, an atomic or possessive form, a character outside that plane, a converter whose pattern the source does not give or whose `to_python` may refuse what the pattern takes | none: `rx` is `""` |
+
+What Django does around the pattern is part of it. `re_path` searches, so a pattern with
+no `^` begins with `[\s\S]*?`, and a view's pattern with no `$` ends with `[\s\S]*`.
+`path()` takes the whole address, converters included. A converter of the project counts
+when its `regex` is a literal and its `to_python` only returns what it is given; any other
+may raise `ValueError`, which sends Django on to the next route, and it is neither run nor
+guessed. A prefix
+is matched once before what hangs under it is tried, and never again in another way: one
+that could match in two ways is written `(?=(prefix))\1(?:)`, the only use `rx` makes of a
+capturing group and of a back-reference. A router's route has in `rx` what its address
+leaves out: the end of its urls, `lookup_value_regex` or `lookup_value_converter`, and the
+format suffix when there is one.
+
+A character outside the Basic Multilingual Plane is one character to Python and may be two
+to JavaScript: `rx` is exact for addresses that have none.
 
 ---
 
@@ -787,7 +1020,8 @@ imports, the entry-point lens = BFS of depth 2 over out-edges, the `impIn` centr
 { "name": "Librarian registers a new book", "actor": "Librarian", "goal": "…",
   "seam": false, "rules": ["ISBN must be unique"], "status": "inferred",
   "hops": [ { "i": 12, "s": "BookViewSet.create", "r": "validates the payload and dispatches" },
-            { "i": 18, "s": "validate_isbn13", "r": "branch: ISBN-13, checksum over 12 digits", "k": "branch" } ] }
+            { "i": 18, "s": "validate_isbn13", "r": "branch: ISBN-13, checksum over 12 digits", "k": "branch" } ],
+  "sum": "5d1f0c2a9b7e4c36" }
 ```
 
 | Key | Type | Source |
@@ -799,10 +1033,13 @@ imports, the entry-point lens = BFS of depth 2 over out-edges, the `impIn` centr
 | `rules` | array of strings | `rules` (`regras_envolvidas`) |
 | `status` | canonical status | `status` after alias mapping |
 | `hops` | array of `{i, s, r}` plus optional `k` | resolved hops only, in registry order; `s` is `""` when the citation had no symbol |
+| `sum` | string | a digest of what the registry says of this use-case (`usecases.told`): its name, status, actor, goal, rules, seam, and every hop, entry point and frame **as written**, in order, whether it resolves or not. `check.py --html` compares it (10.7) |
+| `frames` | array, optional | the resolved call stack (below) |
+| `broken` | array, optional | the citations that did not hold (below) |
 
 `hops[].k` is derived from the role prefix of §5.1 and is one of `"branch"` or `"seam"`.
-It is **omitted** when the role has no prefix, so a registry that uses none produces the
-same bytes it always did. `r` is unaffected: it keeps the prefix verbatim, which is what
+It is **omitted** when the role has no prefix, so a registry that uses none gains no
+key. `r` is unaffected: it keeps the prefix verbatim, which is what
 the detail panel shows an author fixing the registry file. Consumers that do not care
 about fan-out can ignore `k` entirely.
 
@@ -810,6 +1047,45 @@ Registry order is preserved. A use-case with zero resolved hops is still emitted
 shows in the panel with `Hops (0)`). The viewer derives `ucByFile` (reverse index
 file → use-cases, the same join as the overlay, so both directions agree by
 construction) and the `ucCount` centrality.
+
+#### `ucs[].broken` — the citations that did not hold
+
+Present **only** when a citation of the use-case did not hold when the map was built. Each
+item is one citation, as the registry writes it:
+
+```
+"broken": [ { "k": "hop", "c": "src/api/old_views.py:BookViewSet.create — validates", "why": "no_file" },
+            { "k": "entry", "c": "http: POST /v1/books (src/api/views.py:BookView)", "why": "no_symbol" } ]
+```
+
+| Key | Type | Source |
+|---|---|---|
+| `k` | `hop` \| `entry` \| `frame` | which list of the use-case the citation is in |
+| `c` | string | the citation as written: the hop, the entry point, or the `hop` of the frame |
+| `why` | one of the codes below | why it did not hold |
+
+| Code | When |
+|---|---|
+| `no_citation` | the text cites no file (5.3, step 2) |
+| `leading_slash` | the path starts with `/` (5.3, step 3) |
+| `no_file` | no file of the map is at that path |
+| `ambiguous_file` | with `hop_path_prefixes`, the path is more than one file of the map (5.3) |
+| `no_symbol` | the file is Python, was parsed from `--repo`, and does not declare the name once the module has run (5.4) |
+| `ambiguous_symbol` | a bare name that is a method of several classes of that Python file (5.4) |
+
+The codes are `BROKEN_CODES` of `pipeline/usecases.py`. Items come in the order hops, entry
+points, frames, and within each in the order of the registry. A citation that did not
+resolve is in `broken` and nowhere else. One
+whose symbol is missing is still a hop, an entry point or a frame of the map: its file is
+there to open. **Only what was proved is listed**: without `--repo`, in a file Python cannot
+parse, or in any other language, an undeclared symbol is the stderr line of 5.4 and nothing
+more. A frame dropped for its place in the stack (no `id`, a parent that is not there) is
+not a citation that broke: it is listed only when its citation did not hold either.
+
+A use-case marked `outdated` has its `broken` list like any other: that is where the
+divergence it announces can be read. The list is derived from the code, like the `proof` of
+a frame, so `check.py --html` does not compare it (10.7). The viewer shows it in the
+use-case panel (13.5).
 
 #### `ucs[].frames` — the resolved call stack
 
@@ -920,6 +1196,7 @@ what keeps that click from being a dead end.
 | `calls` | object keyed by file index **as a string** | only files with at least one edge appear |
 | `calls[i].n` | array of `[caller, callee, line]` or `[caller, callee, line, extra]` | internal edges: callee is a class, method or function of the same file |
 | `calls[i].x` | array of `[caller, target_index, symbol, line]` or the same plus `extra` | cross-file edges: `symbol` is declared in `files[target_index]` |
+| `outside_routes` | array of `routes` items (6.1), optional | addresses that code outside the extraction answers (6.4). They take addresses in the same order as the `routes` of the entry points, by `place`, and lead to no file. Absent when there is none. |
 
 `extra`, present only when it says something: `k: "ref"` marks a symbol that is named and
 not called there (a class passed as an argument, listed in an attribute), or an inherited
@@ -966,11 +1243,14 @@ scene (13.4), *Calls* and *Called by* (13.7) and the `callIn` centrality.
 - `data.entry_points = extra.get('entry_points', [])` and `data.calls = extra.get('calls', {})`;
 - without `--extra`, both keys are still written as `[]` / `{}` so the embedded object
   always has all six keys;
+- `data.outside_routes = extra.outside_routes` when `extra.json` has the key, and no key
+  otherwise;
 - if `extra.nfiles` is present and `!= data.meta.nfiles` → fatal:
   `--extra: nfiles=<a> does not match --data meta.nfiles=<b> (different extractions?)`.
 
-The payload is serialized with `ensure_ascii=False`, then every `</` is replaced by
-`<\/` so the JSON can never close the `<script>` tag hosting it, and the placeholder
+The payload is serialized with `ensure_ascii=False`, then every `<` is replaced by
+`\u003c` so the JSON can neither close the `<script>` tag hosting it nor open a comment
+inside it, and the placeholder
 `__MATRYOSHKER_DATA__` is replaced by it. A template without the placeholder is fatal.
 
 ### 8.1 The embedded object (what the viewer reads)
@@ -981,7 +1261,8 @@ DATA = { meta, files, imports, ucs, entry_points, calls }
 
 The viewer reads it as `JSON.parse(document.getElementById('data').textContent)` and
 MUST tolerate `entry_points` and `calls` being absent (default `[]` / `{}`) and
-`meta.categories` being absent or empty.
+`meta.categories` being absent or empty. A seventh key, `outside_routes` (section 8), is
+there only when a parser found some.
 
 ### 8.2 `pyindex.py` and the viewer's graph core
 
@@ -996,8 +1277,8 @@ target. It also adds declarations the extractor does not see (a class under `if`
   inherited method leads to the class that declares it, in Python's own resolution order;
   an attribute that hides it (`go = None`) ends the search. A class has what its module
   leaves it: a method a later statement deletes or gives another value (`del A.go`,
-  `A.go = None`) is not one of the class any more.
-  What the module runs while it is imported (its own statements,
+  `A.go = None`) is not one of the class any more, for an edge, for `runs` (6.4) and for
+  a citation (5.4) alike. What the module runs while it is imported (its own statements,
   the bodies of its classes, decorators and defaults) may read the attribute before that
   statement: a read that found something else behind the name than the module leaves
   makes no edge, and is reported with the names that have several meanings.
@@ -1033,7 +1314,7 @@ target. It also adds declarations the extractor does not see (a class under `if`
   `self.go()`, the `go` the class itself finds and the one of every class that inherits the
   code and finds another. A class with no `go` of its own (a mixin) still gets the edges of
   the classes that use it. All of them carry `self` (section 8). A property is not a target.
-- **Where the search starts is read in one place**, for these edges.
+- **Where the search starts is read in one place**, for these edges and for `runs` (6.4).
   `self.go()` starts at the class of the object, `super().go()` past the class the code is
   in, `super(Class, self).go()` past `Class`, all three in the resolution order of the
   object; `Base.go(self)`, with `Base` one of the bases, is the `go` of `Base` whatever the
@@ -1151,8 +1432,8 @@ import path of the file, ...`). `tests/test_truth_python.py` starts a fresh Pyth
 layout and compares.
 
 In the viewer, the block between the sentinels `graph core` in `viewer/template.html`
-turns `calls` into both directions of every edge, builds the call trees.
-It is a set of pure functions with no DOM, run by `tests/test_viewer_graph.py`
+turns `calls` into both directions of every edge, builds the call trees and ranks the
+search. It is a set of pure functions with no DOM, run by `tests/test_viewer_graph.py`
 under bare `node`. *Calls* of one symbol and *Called by* of another are read off the same
 edge, so they cannot disagree.
 
@@ -1166,18 +1447,23 @@ pipeline/
   _common.py           read_json / read_text / write_text / norm_path / warn / warn_python_version / kb
   config.py            load_config(path) -> dict with defaults applied, aliases resolved, deprecations warned
   usecases.py          load_usecases(path) -> list; CITATION & co.; make_file_finder; parse_hop; parse_entry_point;
-                       resolve_use_case(uc, find_file, report) -> {"hops": [...], "entry_points": [...], ...}
+                       resolve_use_case(uc, find_file, missing) -> [Resolved(kind, raw, file, symbol, why,
+                       code, parsed)] (5.4);
+                       missing_symbol(index, path, symbol); told(uc) -> the digest of 7.4
   pyindex.py           PyIndex(repo_root, paths): imports, declarations, inheritance, calls (8.2)
   pyflow.py            Flow(tree): the bindings each name of one file may have where it is read (8.2)
   pyroots.py           the folders an import may start from: the layout, packaging metadata, pytest (8.2)
   pyframeworks.py      what a framework adds about who runs a function: task queues, `on_commit` (8.2)
+  gitignore.py         ignore_filter(repo, exclude): what the extractor leaves out, for check.py (10.7)
   entry_points/
     __init__.py        PARSERS, get_parser(name), merge_entry_points(parsed, declared, fallback) -> list
     django_drf.py      parse(files, class_file, options)
+    portable.py        rewrite(pattern): a Python pattern as text JavaScript reads alike (6.5)
   prep_data.py         CLI (section 10.3)
   prep_extra.py        CLI (section 10.4)
   inject.py            CLI (section 10.5)
   build.py             CLI orchestrator (section 10.6)
+  check.py             CLI (section 10.7)
   suggest_config.py    CLI (section 10.2)
 ```
 
@@ -1244,7 +1530,7 @@ python pipeline/prep_data.py --es <es-output.json> --imports <im-output.json> \
 | `--ucs` | no | use-case registry; without it `ucs = []` |
 | `--repo` | no | target repo root; its Python files are read again for their imports and declarations (8.2). `build.py` always passes it |
 | `--out` | yes | `data.json` to write (parent directory must exist) |
-| `--strict` | no | exit 3 if any hop or frame was dropped, or any hop has no frame |
+| `--strict` | no | exit 3 if any hop or frame was dropped, the symbol of one is proved missing (5.4), or any hop has no frame, in a use-case that is not marked `outdated` |
 
 stdout: `files=N imports=N ucs=N hops=N [frames=N ]-> <out> (NKB)` where `hops` counts
 resolved hops only and `frames`, present only when a registry declared frames (4.4),
@@ -1263,7 +1549,7 @@ python pipeline/prep_extra.py --es <es-output.json> --imports <im-output.json> -
 | `--config` | no | provides `entry_points.parsers`, `hop_path_prefixes` and `python_roots`; without it no parser runs and no prefixes are tried |
 | `--ucs` | no | registry for sources 2 and 3; without it only parsers contribute |
 | `--repo` | when any parser declares `files` | target repo root the parser files are joined with, and whose Python files are read again to resolve calls (8.2); fatal `--repo: required because entry_points.parsers declares files` otherwise |
-| `--strict` | no | exit 3 if any entry-point citation or parser route was dropped |
+| `--strict` | no | exit 3 if any parser route was dropped, or if an entry-point citation was dropped or names a symbol that is proved missing (5.4) in a use-case that is not marked `outdated` |
 
 The v1 flag `--urls` is removed (argparse rejects it); use `entry_points.parsers`.
 
@@ -1321,6 +1607,122 @@ A failing step stops the build with `build.py: step k/4 <name> failed (exit <cod
 **build.py exits with that same non-zero code**; its own failures exit 1. Nothing is
 written to `--out` unless all four steps succeed.
 
+### 10.7 `pipeline/check.py` — the freshness gate
+
+```
+python pipeline/check.py [--repo .] [--ucs docs/matryoshker/usecases.json] [--config <config.json>] \
+    [--exclude "p1,p2"] [--lock <usecases.lock.json>] [--require-lock] [--html <map.html>] [--seal]
+```
+
+Answers whether a registry still describes the code. Needs Python and git: no Node, no
+extraction, no network. The same commit always gives the same answer.
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `--repo` | `.` | repository root. Its files are the ones git tracks (staged ones included), or, when it is not a git repository, every file outside the folders the extractor never enters there (`node_modules`, `.git`, `.svn`, `.hg`, `__pycache__`). A symbolic link is not one of them, nor is anything behind one. Git gives the names and the work tree the content, so a file added with `git add -N`, or staged in part, is answered here as the work tree has it, and only a check on a clone of the commit sees what the commit carries |
+| `--ucs` | `<repo>/docs/matryoshker/usecases.json` | registry |
+| `--config` | `config.json` beside `--ucs`, when it exists | for `hop_path_prefixes` and `python_roots` |
+| `--exclude` | none | the gitignore patterns the map is built without: a citation into them is not found. The extractor's own list and the `.understandignore` files of the commit are applied too (below) |
+| `--lock` | `usecases.lock.json` beside `--ucs`, when it exists | fingerprints of verified code |
+| `--require-lock` | off | fail when there is no lock file, so that deleting it is not a way out |
+| `--html` | none | a built map to compare with the registry |
+| `--seal` | off | write the fingerprints and exit. A lock path that is the registry, the config or the map of `--html`, under any name, is refused (exit code 1) |
+
+1. **Citations.** Every hop, entry point and frame must name a file that exists (5.3) and,
+   when it names a symbol, one that file has. A line reference must be inside the file. The
+   status does not matter, neither the use-case's nor a frame's, with one exception: a
+   use-case that is `outdated` as a whole is not checked, and the summary counts those.
+   - **Python**: the name must still mean a class, a function or a method once its module
+     has run (5.4). `del run`, `run = None`, an import of the same name or any other
+     statement that gives the name another value takes the declaration away;
+     `run = cache(run)`, a decorator such as `@run.setter` and a branch that may or may not
+     run keep it. A branch whose test is a literal (`if False:`) is not one of those: it
+     is read the way Python runs it. A method the class deletes is the one it inherits; one
+     it replaces with another value is gone. The same holds for a statement of the module
+     that comes after the class: `del A.run` leaves what `A` inherits, `A.run = None` leaves
+     nothing. What is done through `delattr`, `setattr` or another name for the class is
+     not followed. A bare name that is a method of several classes fails, naming them. A
+     name cited in a file that does not parse fails; the file itself, or lines of it, can
+     still be cited.
+   - **Any other language**: the name must occur in the file as a whole word. Comments do
+     not count where the file extension says how they are written (`//` and `/* */`, `#`,
+     `--`, `<!-- -->` and the scripts of a page), and only where it is safe to tell: a
+     marker inside a string, or a comment that never closes, is left in, because failing on
+     code that is there is worse than missing a comment. One case goes the other way: a
+     `<!--` written inside the markup itself (an attribute value) hides a script up to the
+     next `-->`. This is a search, not a proof, and the summary says how many citations
+     passed that way.
+2. **The lock**, only when the file exists. `--seal` writes, for each `human-verified` or
+   `agent-verified` use-case, a fingerprint of each citation: the source of the symbol, or of
+   exactly the lines cited, or of the file when neither is given. Outside Python a cited
+   name is sealed as the whole file, comments included: any edit to that file fails the
+   check. In Python, lines that are only a comment, blank lines, trailing spaces and outer
+   indentation do not count, for a named symbol or a whole file. Cited lines, and a file
+   that does not parse, are sealed as plain text, where a trailing space is a change. The
+   text of a string always counts, exactly: a line inside one is never re-indented or
+   trimmed. Bytes that
+   are not UTF-8 are kept apart, so a file in another encoding is still compared byte by
+   byte; only the line ends of the three systems read the same. Every statement still behind
+   the name is part of the fingerprint: the getter of a property and its setter, each branch
+   that declares it, what wraps it or may replace it, and with each of them the line of
+   every `if`, `try`, `except`, `with`, `match`, `case` and loop it sits under, and
+   which branch of each it is in, in order: the test that chooses between two declarations
+   is part of what was read, and so is the side of it the declaration is on. The
+   fingerprint also carries the file
+   and qualified name of what was found whenever the citation does not spell them: an
+   inherited method names the class that declares it, and a method cited by its bare name
+   names its class, so the same code under another class is a change. From then on the check
+   also fails when sealed code changed, when a verified use-case was never sealed, when a
+   citation was added or taken out after sealing, and when a sealed use-case left the
+   registry. Sealing again is how someone says they re-read it; the diff of the lock file
+   shows which ones.
+3. **The published map**, only with `--html`: what the map was built from must be what the
+   registry says now (the names and their order and, of each use-case, the status, actor,
+   goal, rules, seam and every hop, entry point and frame as written, in order, whether
+   it resolves or not). The map keeps a digest of that (`ucs[].sum`, 7.4); one built
+   before it did has to be built again. It does not say whether the *graph* in it is
+   current (files, imports, calls, routes, the proof of a frame, the `broken` list of a
+   use-case); only a rebuild does.
+
+A registry, config or lock file inside a git repository must be tracked by it (staged is
+enough), else exit code 1: a commit would come without it, and CI would answer something
+else than the machine it was written on. For the same reason none of them, nor the map of
+`--html`, may be a symbolic link or sit behind one inside the repository (exit code 1,
+`<flag>: <path> is a symbolic link, or behind one: ...`): a commit carries the link and not
+the file, and a checkout that does not make links reads something else. There
+(`core.symlinks=false`) Git writes the link as a plain file holding its target's path. For
+these inputs the check does not ask Git which files are links, so it reads that text; a
+cited file that Git records as a link still fails.
+
+**Exclusion files.** The extractor reads `.understandignore` at the root and in its data
+folder (`.understand-anything/` when the repository has it, else `.ua/`). The check applies
+the ones a clean checkout of the commit would have, and no other: a file git does not
+track, and one that is a symbolic link or sits behind one (in git or not), is not applied,
+and stderr says so (`check: <file> is not tracked by git, so it is not applied`). Which data
+folder counts is decided by what git tracks as well. The extractor itself is not changed:
+**a local build still applies whatever exclusion file is on the disk**. So a map built on a
+machine that has a local `.understandignore` may leave out files, and drop citations, that
+the check and a build in CI keep. Commit the file, or pass the same patterns to both with
+`--exclude`, to make the two agree.
+
+It never writes to the registry and never changes a status. It also cannot tell whether a
+role, a rule or an order of hops is still true: a green check means the code that was cited
+is there (and, with a lock, unchanged), not that the explanation is right.
+
+stdout: `check: N use-cases, N citations, all current`, followed when it applies by
+`, N use-cases marked outdated and not checked` and by `; N of them were only found as
+text, in a language this check does not parse`. stderr on failure: one
+`UC <name> [<status>]: N stale` per use-case with indented `  <kind> [<reason>]: <raw>`
+lines. Exit code 3.
+
+Two ways to run it ship with the repository: `.pre-commit-hooks.yaml` (hook id
+`matryoshker-check`) and `action.yml` (`uses: devanomaly/matryoshker@<commit SHA>`, inputs
+`repo`, `ucs`, `config`, `exclude`, `lock`, `require-lock`, `html`: every flag but `--seal`).
+Both leave the defaults to `check.py`, so
+they answer the same: the hook inside a commit, with the local files of a work tree around
+it, and the action on a clean checkout. In CI, a pull request can change the lock or the registry along with
+the code: that is visible in its diff, and only a review can judge it.
+
 ---
 
 ## 11. Exit codes and stderr rules
@@ -1330,7 +1732,8 @@ written to `--out` unless all four steps succeed.
 | 0 | success — **even when hops or entry points were dropped** | all |
 | 1 | fatal input/usage error (`<flag>: <message>`), missing placeholder, index mismatch, unknown parser, build orchestration failure | all |
 | 2 | command-line syntax error (argparse) | all Python scripts |
-| 3 | `--strict` and at least one citation/route was dropped (`strict: N citations dropped`), or, in `prep_data`, a frame was dropped or a hop has no frame (`strict: N frames dropped`, `strict: N hops without a frame`, joined by `, ` when more than one applies) | `prep_data`, `prep_extra`, `build` |
+| 3 | `--strict` and at least one citation/route was dropped (`strict: N citations dropped`), a cited symbol is proved missing (`strict: N cited symbols missing`), or, in `prep_data`, a frame was dropped or a hop has no frame (`strict: N frames dropped`, `strict: N hops without a frame`); joined by `, ` when more than one applies. What a use-case marked `outdated` loses is reported and not counted | `prep_data`, `prep_extra`, `build` |
+| 3 | a use-case no longer describes the code (10.7) | `check` |
 | other | propagated from a failed step | `build.py` |
 
 stderr line kinds, each on its own line, no other prefixes:
@@ -1351,6 +1754,10 @@ stderr line kinds, each on its own line, no other prefixes:
 - `parser <name> (<file>): dropped [<reason>]: <what>`;
 - `total: ...` summaries and the `entry points: ...` breakdown;
 - `build.py: step k/4 <name>` and `build.py: ... failed (exit N)`;
+- from `check.py` (10.7): `UC <name> [<status>]: N stale` with indented
+  `  <kind> [<reason>]: <raw>` lines, `check: <file> is not tracked by git, so it is not
+  applied`, `check: <file> is a symbolic link, or behind one, so it is not applied`, and the
+  closing `check: ...` lines;
 - the Python-version warning from `_common.warn_python_version`.
 
 Diagnostics are written through `_common.warn`, which degrades non-encodable characters
@@ -1406,12 +1813,18 @@ substituted by the viewer. Keys and texts:
 
 | Key | en | pt-BR |
 |---|---|---|
-| `search.placeholder` | `search file, class, method…` | `buscar arquivo, classe, método…` |
+| `search.placeholder` | `search endpoint, use-case, class, method, file…` | `buscar endpoint, use-case, classe, método, arquivo…` |
 | `search.none` | `nothing found` | `nada encontrado` |
 | `search.kind.file` | `file` | `arquivo` |
 | `search.kind.class` | `class` | `classe` |
 | `search.kind.method` | `method` | `método` |
 | `search.kind.function` | `function` | `função` |
+| `search.kind.ep` | `entry point` | `ponto de entrada` |
+| `search.kind.uc` | `use-case` | `use-case` |
+| `search.more` | `+{n} more — keep typing to narrow it down` | `+{n} — continue digitando para afunilar` |
+| `search.outside` | `{route} is answered by code outside this map` | `{route} é respondido por código fora deste mapa` |
+| `search.unsure` | `{label} may answer this address first: its pattern could not be read` | `{label} pode responder a este endereço antes: o padrão não pôde ser lido` |
+| `search.approx` | `nothing on this map is known to answer exactly {route}: what follows only looks like it` | `nada neste mapa responde, com certeza, exatamente a {route}: o que segue é só parecido` |
 | `toggle.stars` | `stars` | `estrelas` |
 | `panel.entry_points` | `Entry points` | `Pontos de entrada` |
 | `kind.http` | `HTTP` | `HTTP` |
@@ -1422,6 +1835,10 @@ substituted by the viewer. Keys and texts:
 | `kind.other` | `Other` | `Outros` |
 | `ep.route` | `route {route}` | `rota {route}` |
 | `ep.ucs` | `use-cases: {names}` | `use-cases: {names}` |
+| `ep.also` | `also at {routes}` | `também em {routes}` |
+| `ep.via` | `inherited: declared in {via}` | `herdado: declarado em {via}` |
+| `ep.filter` | `filter by route, method or view…` | `filtrar por rota, método ou view…` |
+| `ep.more` | `show the routes of this view` | `mostrar as rotas desta view` |
 | `panel.stars` | `Stars` | `Estrelas` |
 | `star.stats` | `UC {uc}/{total} · imp {imp} · calls {calls}` | `UC {uc}/{total} · imp {imp} · cham {calls}` |
 | `stars.none` | `No file qualifies yet — a file appears here once a use-case, an import or a call points at it.` | `Nenhum arquivo se qualifica ainda — um arquivo aparece aqui quando um use-case, um import ou uma chamada aponta para ele.` |
@@ -1463,6 +1880,13 @@ substituted by the viewer. Keys and texts:
 | `flow.stack.edge.on_commit` | `on commit` | `no commit` |
 | `flow.stack.edge.worker` | `worker` | `worker` |
 | `flow.stack.edge.inbound` | `inbound` | `entrada externa` |
+| `flow.stack.legend.call` | `solid: a direct call, in the same process` | `contínua: chamada direta, no mesmo processo` |
+| `flow.stack.legend.handover` | `dashed: a handover — the work goes on later or elsewhere (queue, commit hook, worker, outside call)` | `tracejada: passagem de bastão — o trabalho continua depois ou em outro lugar (fila, commit, worker, chamada externa)` |
+| `flow.stack.why.queue` | `Handover: published to a queue here; nothing below runs until a worker picks it up.` | `Passagem de bastão: publicado numa fila aqui; nada abaixo roda até um worker pegar.` |
+| `flow.stack.why.on_commit` | `Handover: runs only after the database transaction commits.` | `Passagem de bastão: só roda depois do commit da transação no banco.` |
+| `flow.stack.why.worker` | `Handover: this frame runs in the worker process, started by what the frame above published.` | `Passagem de bastão: este frame roda no processo do worker, a partir do que o frame acima publicou.` |
+| `flow.stack.why.inbound` | `Handover: called from outside the code, in answer to the frame above.` | `Passagem de bastão: chamado de fora do código, em resposta ao frame acima.` |
+| `flow.stack.why.other` | `Handover: not a plain call. {note}` | `Passagem de bastão: não é uma chamada comum. {note}` |
 | `flow.stack.proof.entry` | `entry` | `entrada` |
 | `flow.stack.proof.same_file` | `same file` | `mesmo arquivo` |
 | `flow.stack.proof.import` | `the parent imports the child` | `o pai importa o filho` |
@@ -1501,6 +1925,16 @@ substituted by the viewer. Keys and texts:
 | `detail.local` | `· local` | `· local` |
 | `detail.hops` | `Hops ({n})` | `Hops ({n})` |
 | `detail.frames` | `Stack ({n})` | `Pilha ({n})` |
+| `detail.broken` | `Broken citations ({n})` | `Citações quebradas ({n})` |
+| `detail.broken.hop` | `hop` | `hop` |
+| `detail.broken.frame` | `frame` | `frame` |
+| `detail.broken.entry` | `entry point` | `ponto de entrada` |
+| `detail.broken.no_citation` | `no file is cited` | `nenhum arquivo é citado` |
+| `detail.broken.leading_slash` | `the path starts with "/"` | `o caminho começa com "/"` |
+| `detail.broken.no_file` | `the file is not on this map` | `o arquivo não está neste mapa` |
+| `detail.broken.ambiguous_file` | `the path is more than one file of this map` | `o caminho é mais de um arquivo deste mapa` |
+| `detail.broken.no_symbol` | `the file does not declare this name` | `o arquivo não declara esse nome` |
+| `detail.broken.ambiguous_symbol` | `several classes of the file have a method of this name` | `várias classes do arquivo têm um método com esse nome` |
 | `detail.rules` | `Rules involved` | `Regras envolvidas` |
 | `detail.entry_point` | `Entry point` | `Ponto de entrada` |
 | `export.title` | `Export statuses` | `Exportar status` |
@@ -1522,9 +1956,14 @@ a `localStorage` key, so it MUST be the same string in every language.
   groups with no entries are not rendered. Entries keep the order of the array.
 - Each entry shows `label` and, below it, `symbol` (when not null) and the base name of
   `files[i].p`. When `route` is set and differs from `label`, a third line shows
-  `ep.route`. When `ucs` holds names other than `label` itself, a fourth line shows
+  `ep.route`, and one with `also` names the other addresses (`ep.also`). When `ucs` holds names other than `label` itself, a fourth line shows
   `ep.ucs` with at most three of them joined by ` · `, followed by `+N` for the rest
   (`+N` is a marker, not prose: it is not localized).
+- Entries whose `symbol` is a method of a class that has an entry of its own are nested
+  under it and folded; the class entry shows how many there are and opens them
+  (`ep.more`).
+- Above the list, `ep.filter` narrows it by route, HTTP method, symbol or file while
+  typing. It uses the ranking of 13.7 to decide what matches and keeps the panel's order.
 - Clicking an entry sets it active (`activeEp`): in the Context scene the lens dims
   every cluster outside the BFS-depth-2 reach of `entry_points[activeEp].i` and labels
   the entry cluster with the entry's `label`; in the Flow scene it becomes the Flow
@@ -1537,7 +1976,8 @@ a `localStorage` key, so it MUST be the same string in every language.
   `i` titled `flow.call_tree_title` with `label = "<label> · <symbol>"` (or just
   `<label>` when `symbol` is null).
 - The detail panel for an active entry point (title `detail.entry_point`) shows label,
-  kind, the `ep.route` line when `route` differs from the label, symbol, the file link
+  kind, the `ep.route` line when `route` differs from the label, symbol, why its citation
+  did not hold when it has `broken` (`detail.broken.<why>`, 13.4), the file link
   and — when `ucs` is non-empty — every name in `ucs` under a heading reusing
   `panel.usecases`, each name a link that selects that use-case. A name is looked up in
   `ucs[]` by exact match; a name with no match is rendered as plain text. This list is
@@ -1578,19 +2018,24 @@ Flow then falls back to the active use-case, if there is one.
 
 **The call tree follows symbols.** Its root is the entry point's `symbol` or the tree root,
 even when that calls nothing or the file has no such name: then it is one box. The whole
-file is the root only when no symbol is named. From a symbol it follows the calls inside
+file is the root only when no symbol is named. An entry point whose citation did not hold
+(`broken`, 6.1) has no tree: under its title the Flow scene says why
+(`detail.broken.<why>`), and no call of the file is drawn as if it were its own. An inherited method has no code in the
+mounted class, so its tree starts at what it `runs` (6.1), or at `via` when it has
+no `runs`, plus the body of the mounted class; the other methods of that class stay out. From a symbol it follows the calls inside
 the file, collects the cross-file edges it reaches, and repeats from the symbols those
 arrive at, three levels deep. Breadth first: each symbol is opened once, at its shortest
 distance. A box is a file with the symbols the box above reached in it as its second line, so
 a file two others call through different symbols is there twice. A class that is called runs
 the constructor it declares, not all its methods; a constructor it inherits has an edge of
 its own (8.2), and a class that is only named (`k: "ref"`) runs nothing. A mention (`k: "ref"`) is not a call: it is a leaf on a
-dashed line, after the calls, and nothing is followed through it. At most 8 children per node, the rest as `+N`.
+dashed line, after the calls, and nothing is followed through it. At most 8 children per node, the rest as `+N`. It opens at a size that can be read, with the root on screen, even when
+the far branches then need a pan; a tree that fits is fitted.
 
 **Every method in the tree runs on an object of some class.** A class is the pair of its
 file and its name (`on`, section 8) from the root to the last box, so two classes of one
 name in two files are two classes; the name alone is only what a tooltip or a row shows. At
-the root it is the class of the symbol: the class itself for one of its
+the root it is the class of the symbol: the mounted class for an inherited route, the class itself for one of its
 methods. A call on the same object (`self`, section 8) keeps that class, however deep, and
 of its edges only the ones that hold for it (`on`) are followed, the edges inside the file
 and the ones that leave it being one set. A `Sub` therefore runs `Sub.go` where the code of
@@ -1641,7 +2086,9 @@ source follows whatever is left.
   parent: a `call` edge by a plain L-shaped connector, every other kind dashed in the
   accent with its kind named inside the node (an `other` edge shows its `en` note
   instead). A `worker` or `inbound` frame opens a new stack under a dashed rule labelled
-  `flow.stack.new_process`. Right of each row: `reg` verbatim — free registry text the
+  `flow.stack.new_process`. A legend under the title says what solid and dashed mean, and
+  hovering a dashed edge says what kind of handover it is (`flow.stack.why.*`). Right of
+  each row: `reg` verbatim — free registry text the
   viewer never parses — and the `proof` state with `why` on hover, `fail` being the only
   one drawn in `--crit`. A `sr` that starts with `mock:` adds `flow.stack.mocked`.
 - The stack is fitted with `fitTop()` — width only, never above 1:1, top pinned under
@@ -1650,7 +2097,10 @@ source follows whatever is left.
 - The **detail panel** is unaffected: it lists the registry's own lines in JSON order,
   prefix visible, because that is what an author needs when correcting the file. With
   frames it adds a second, indented list under `detail.frames`, one row per frame with
-  its edge glyph and its `reg` text.
+  its edge glyph and its `reg` text. With `broken` (7.4) it adds a third under
+  `detail.broken`: each citation as the registry writes it, then what it is and why it did
+  not hold (`detail.broken.<k>`, `detail.broken.<why>`). Those rows are plain text and
+  open nothing: there is no file, or no symbol, to go to.
 - Clicking a node of the Flow scene (a level box or a stack row) opens that file's panel
   in place of the use-case's. While a use-case is active, the file panel opens with
   `detail.usecase` and a link carrying the use-case's name; one click repaints the
@@ -1697,7 +2147,9 @@ entirely from the embedded object; the pipeline computes nothing for it.
   points at never appears, whatever the list length.
 - Qualifying files are sorted by `ucCount` desc, then `impIn` desc, then `callIn` desc;
   the sort is stable, so files equal on all three keep file order. At most **20** rows
-  are rendered.
+  are rendered. The ranking is one function of those numbers (`rankStars`), which
+  `tests/test_viewer.py` runs on known input; `tools/visual_review.py` fails when the
+  rendered rows are not the files that qualify, up to that limit.
 - The badge shows the number of rows actually rendered (never a padded 20).
 - A row shows the file's base name; when a base name repeats inside the rendered list the
   row shows `<parent folder>/<base name>` instead, and the full path when that still
@@ -1712,6 +2164,40 @@ entirely from the embedded object; the pipeline computes nothing for it.
 
 ### 13.7 Search, and the symbol panel
 
+- The search covers entry points (label, every route, symbol), use-cases (name, actor),
+  files, classes, methods and functions. Accents and case do not count. Every word typed
+  must match.
+- Best match first: exact name, then prefix, then the start of a word inside a name
+  (`CamelCase` and `snake_case` are split), then anywhere in it, then the path. Ties go to
+  entry points, use-cases, classes, functions, files, methods, in that order, then to the
+  shorter label. A file of a muted category loses to an equal match elsewhere.
+- **Finding and answering are two questions.** A typed address finds routes by their text,
+  loosely: scheme, host and query string are ignored, case, accents and the slashes at the
+  ends do not count, a segment such as `12` matches `<pk>`, and an address still being typed
+  matches the routes it begins. These are suggestions. Which entry *answers* an address (a
+  word that starts with `/`) is decided apart, on the address as the framework reads it off
+  a request: as it was typed, with each run of `%XX` that is UTF-8 read once as its
+  characters (`%C3%A9` is `é`, `%2F` a slash, `%252F` the text `%2F`) and a run that is not
+  UTF-8 left as typed. The items of
+  `routes` (6.1) and `outside_routes` are asked in the order of their places, and the first
+  that takes it answers. A route takes an address when its `rx` matches it from end to end
+  (6.5), or, with no `rx`, when its text does, read as 6.5 reads it: the case and a slash
+  at the end count. The entries of the route that answers come first: the one that says the
+  HTTP method typed before the address, else the ones that say none.
+- When nothing is proved to answer, the list starts with a line that says why, and the
+  entry points below it are suggestions: `search.outside` when the first route to take the
+  address is one of `outside_routes`; `search.unsure` when a route that may take it comes
+  first and cannot be read (its `rx` is `""` or does not compile, or its text has a
+  converter this page does not know), for an address its text loosely fits, or, when the
+  route says `under` (6.5), for every address that begins with it: no route that comes
+  later is named as the one that answers such an address;
+  `search.approx` when no route takes the address as typed, when the one that does has no
+  entry for the method, or when an entry with no `routes`, hence no place in the order,
+  takes it by the text of its `route`: it could come before any other. That line is
+  selected, and Enter on it opens nothing: the reader picks an entry below it. `routes` and
+  `outside_routes` may both be absent.
+- The list shows a limited number of results and always says how many it left out
+  (`search.more`). Arrow keys move, Enter opens.
 - *Calls* and *Called by* of a symbol list both internal and cross-file edges, each a link
   to the other end; an edge whose other end is in a hidden category is counted
   (`detail.hidden`), and listed as soon as its category is shown. An edge that holds for
@@ -1768,4 +2254,5 @@ defaulting `route` to `null` and `ucs` to `[]`.
 |---|---|
 | 2026-09 | Entry points: `route` and `ucs` added (6.1); the merge keeps every source's contribution instead of discarding all but the first, so a declared label survives a route parser (6.2); the sort gained `route` as its first text key; the panel shows the route and the declaring use-cases (13.3) with the new UI strings `ep.route` and `ep.ucs` (13.2). |
 | 2026-09 | Frames: a use-case may declare the call stack behind its hops (4.4), emitted as the optional `ucs[].frames` (7.4) with a derived depth, a status capped at the use-case's and an edge checked against the import graph in five proof states. A registry without `frames` produces the same `data.json` bytes as before. `--strict` also fails on a dropped frame and on a hop no frame cites (10.3, 11); the Flow scene gains an opt-in stack view behind a toggle (13.5) with the `flow.stack.*` and `detail.frames` UI strings (13.2). |
-| 2026-12 | Python files are read again with `ast` when `--repo` is given (8.2): imports inside functions and through `__init__`, inheritance, and classes handed over as arguments; `calls` edges may carry a trailing `extra` object. Viewer: call trees start at the symbol (13.4), callers from other files. An edge may say `self`, whose object decides the method (8); `python_roots` names import folders (3.1). An `extra.json` without the new keys still loads, and a build without `--repo` resolves calls as before. |
+| 2026-12 | Python files are read again with `ast` when `--repo` is given (8.2): imports inside functions and through `__init__`, inheritance, and classes handed over as arguments; `calls` edges may carry a trailing `extra` object. The `django-drf` parser follows the project's url configuration (6.4) and emits one entry per method; entry points may carry `also`, `via` and `vi` (6.1). New `check.py` (10.7). Viewer: call trees start at the symbol (13.4), ranked search over routes and use-cases (13.7), callers from other files, a legend for dashed edges (13.5). Inherited routes carry `runs` (6.1), so each one has its own call tree, and every parsed route is in `routes` with its place and verbs. A cited path no longer falls back to a file of the same name in another folder (5.3), and a bare file name is a file at the root. A route may carry the pattern of what it takes, or how that pattern begins when its address is not what the source shows (`under`), and `outside_routes` lists the addresses code outside the map answers (6.1, 6.5); an edge may say `self`, whose object decides the method (8); a use-case may list its `broken` citations (7); `python_roots` names import folders (3.1). `<` is embedded as `\u003c` (8). An `extra.json` without the new keys still loads, and a build without `--repo` resolves calls as before. |
+| 2026-12 | Citations: one rule says what a citation resolves to, for the build, `--strict` and `check.py` (5.4). `--strict` fails on a symbol a Python file is proved not to have (10.3, 10.4, 11). Entry points may carry `broken` (6.1) and use-cases carry `sum` (7.4), which `check.py --html` compares: a map built before has to be built again. In Python a later `del A.run` or `A.run = None` takes the method away and a literal test is read as Python runs it; a seal also covers the conditions a declaration sits under and the branch of each it is in, so a lock with such a declaration has to be sealed again. `check.py` refuses a registry, config, lock or map that is a symbolic link (10.7). |

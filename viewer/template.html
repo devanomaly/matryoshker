@@ -94,6 +94,14 @@
   .ep:hover{background:var(--panel-2); color:var(--ink);}
   .ep.active{background:var(--accent-soft); color:var(--ink); box-shadow:inset 3px 0 0 var(--accent);}
   .ep .vw{color:var(--ink-3);}
+  .ep.sub{padding-left:28px;}
+  .ep[hidden], #epfilter[hidden]{display:none;}
+  .eprow{position:relative;}
+  .epmore{position:absolute; right:6px; top:4px; min-width:30px; padding:2px 7px; border:1px solid var(--line); border-radius:8px;
+          background:var(--panel); font-family:"IBM Plex Mono",monospace; font-size:.62rem; color:var(--accent-ink);}
+  .eprow .ep{padding-right:46px;}
+  #epfilter{display:block; width:calc(100% - 28px); margin:2px 14px 8px; padding:5px 10px; font-size:.74rem; color:var(--ink);
+            background:var(--panel-2); border:1px solid var(--line); border-radius:8px;}
   .star{display:block; width:100%; text-align:left; padding:6px 14px; font-size:.78rem;
         border-bottom:1px solid var(--line); line-height:1.35; word-break:break-all;}
   .star:hover{background:var(--panel-2);}
@@ -177,8 +185,11 @@
            max-height:320px; overflow-y:auto;}
   #results button{display:block; width:100%; text-align:left; padding:6px 12px; font-family:"IBM Plex Mono",monospace;
                   font-size:.72rem; border-bottom:1px solid var(--line);}
-  #results button:hover{background:var(--panel-2);}
+  #results button:hover, #results button.on{background:var(--panel-2);}
+  #results button.on{box-shadow:inset 3px 0 0 var(--accent);}
+  #results .p{display:block; color:var(--ink-3); font-size:.64rem;}
   #results .k{color:var(--ink-3); margin-right:6px;}
+  #results button.note{cursor:default; color:var(--ink-2);}
 
   /* ---------- detail panel ---------- */
   #detail .body{padding:10px 14px 30px; font-size:.8rem;}
@@ -200,6 +211,8 @@
         font-family:"IBM Plex Mono",monospace; font-size:.62rem; font-weight:700; display:flex; align-items:center; justify-content:center;}
   .hr-sym{font-family:"IBM Plex Mono",monospace; font-size:.7rem; color:var(--accent-ink); word-break:break-all;}
   .hr-role{font-size:.72rem; color:var(--ink-2);}
+  .brokenrow{margin:6px 0;}
+  .brokenrow .hr-sym{color:var(--crit);}
   .empty{padding:20px 14px; color:var(--ink-3); font-size:.78rem;}
 </style>
 
@@ -215,6 +228,7 @@
 <div id="app">
   <aside id="sidebar">
     <h2 class="sec" id="ephdr" hidden><span class="car">&#9662;</span><span data-t="panel.entry_points"></span> <span class="badge" id="epn"></span></h2>
+    <input id="epfilter" type="search" data-t-ph="ep.filter" autocomplete="off" spellcheck="false" hidden>
     <div id="eplist" hidden></div>
     <h2 class="sec closed" id="starhdr"><span class="car">&#9662;</span><span data-t="panel.stars"></span> <span class="badge" id="starn"></span></h2>
     <div id="starlist" hidden></div>
@@ -448,6 +462,183 @@ function entryStarts(index, ep){
   return {i: ep.i, cls, body: cls[1],
           starts: runs.filter(r => r[0] === ep.i).map(r => r[1]), more: runs.filter(r => r[0] !== ep.i)};
 }
+
+// lower case, no accents: "sessao" finds "Sessão"
+const fold = s => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+const wordsOf = s => s.replace(/([a-z0-9])([A-Z])/g, '$1 $2').replace(/([A-Z])([A-Z][a-z])/g, '$1 $2')
+  .split(/[^\p{L}\p{N}]+/u).filter(Boolean).map(fold);
+const SEARCH_KINDS = ['ep', 'uc', 'class', 'function', 'file', 'method'];
+// Every `routes` item of the map, an entry point's or one of `outside` (the addresses that
+// code outside the map answers), is asked who answers an address. The latter are no result
+// of their own (`out`). An entry with no such item is found by the text of its route only.
+function searchEntries(files, eps, ucs, isMuted, outside){
+  const out = [];
+  const add = (k, label, names, i, more) => out.push(Object.assign(
+    {k, label, i, names: names.map(fold), words: names.flatMap(wordsOf),
+     path: i == null ? '' : fold(files[i].p), muted: i != null && isMuted(i), sym: null}, more));
+  // [place in the resolver, address, verbs, rule, how the pattern begins when the address does not say]
+  const routed = ([at, route, verbs, rx, under]) => ({at, verbs: (verbs || []).map(fold), ...routePattern(route, rx, under)});
+  eps.forEach((ep, j) => {
+    const shown = [ep.route].concat(ep.also || []).filter(Boolean);
+    add('ep', ep.label, [ep.label].concat(shown, ep.symbol ? [ep.symbol, ep.symbol.split('.').pop()] : []),
+        ep.i, {j, routes: (ep.routes || shown.map(r => [null, r])).map(routed)});
+  });
+  if (outside && outside.length) add('out', '', [], null, {routes: outside.map(routed)});
+  ucs.forEach((u, j) => add('uc', u.name, [u.name, u.actor || ''].filter(Boolean),
+                            u.hops.length ? u.hops[0].i : null, {j, muted: false}));
+  files.forEach((f, i) => {
+    add('file', f.p.split('/').pop(), [f.p.split('/').pop(), f.p.split('/').pop().replace(/\.\w+$/, '')], i);
+    for (const c of f.c){
+      add('class', c[0], [c[0]], i, {sym: c[0]});
+      for (const m of c[3]) add('method', c[0] + '.' + m, [c[0] + '.' + m, m], i, {sym: c[0] + '.' + m});
+    }
+    for (const x of f.f) add('function', x[0], [x[0]], i, {sym: x[0]});
+  });
+  return out;
+}
+// 0 exact name, 1 prefix, 2 start of a word inside it, 3 anywhere in it, 4 in the path
+function tokenScore(entry, token){
+  let best = -1;
+  for (const n of entry.names){
+    if (n === token) return 0;
+    if (n.startsWith(token)) best = 1;
+  }
+  if (best > 0) return best;
+  if (entry.words.some(w => w.startsWith(token))) return 2;
+  if (entry.names.some(n => n.includes(token))) return 3;
+  return entry.path.includes(token) ? 4 : -1;
+}
+// One route, read twice. The loose reading finds suggestions and never decides: `whole`
+// takes a complete address and `parts` its segments, whatever the case, the accents and the
+// slashes at the ends; `<pk>` and `{id}` take one segment, `(en|pt)` one of the two, and
+// `<[0-9]+>` is the regular expression it shows. The exact reading says who answers: `rx`
+// is matched from end to end against the address as it is requested, after its first slash. It
+// is the rule the parser gave, else the text itself, where only `<name>` and the converters
+// below stand for something (data-contract 6.5); null when neither can be read. `under`
+// comes with a route whose text is not what its pattern takes: all that is known of the
+// pattern is how it begins.
+const CONVERTERS = {str: '[^/]+', int: '[0-9]+', slug: '[-a-zA-Z0-9_]+', path: '.+',
+                    uuid: '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'};
+function routePattern(route, rule, under){
+  const quote = text => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  // what `<...>` takes: null for a converter this page does not know, undefined for no name
+  const converter = inside => { const named = /^(?:(\w+):)?\w+$/.exec(inside); return named ? CONVERTERS[named[1] || 'str'] || null : undefined; };
+  const slot = inside => {
+    if (converter(inside) !== undefined) return converter(inside) || '[^/]+';
+    try { new RegExp(inside); return `(?:${inside})`; } catch { return '[^/]+'; }
+  };
+  const parts = [''];
+  let choice = 0;
+  const close = () => { if (parts[parts.length - 1]) parts.push(''); };
+  for (let at = 0; at < route.length; at++){
+    const end = route[at] === '<' ? route.indexOf('>', at) : route[at] === '{' ? route.indexOf('}', at) : -1;
+    if (end > 0){ parts[parts.length - 1] += slot(route.slice(at + 1, end)); at = end; }
+    else if (route[at] === '(' && /^[^()]*\|[^()]*\)/.test(route.slice(at + 1))){ parts[parts.length - 1] += '(?:'; choice++; }
+    else if (choice && route[at] === '|') parts[parts.length - 1] += '|';
+    else if (choice && route[at] === ')'){ parts[parts.length - 1] += ')'; choice--; }
+    else if (route[at] === '/' && !choice) close();
+    else parts[parts.length - 1] += quote(fold(route[at]));
+  }
+  close();
+  parts.pop();
+  let exact = rule === '' ? null : rule, rx = null;
+  if (rule == null){
+    const read = route.replace(/^\//, '').split(/<([^<>]*)>/).map((text, n) => n % 2 ? converter(text) : quote(text));
+    exact = read.every(text => text != null) ? read.join('') : null;
+  }
+  if (exact != null) try { rx = new RegExp(`^(?:${exact})$`); } catch { rx = null; }
+  let begins = null;
+  if (under != null) try { begins = new RegExp(`^(?:${under})`); } catch { begins = /^/; }
+  // two routes are the same one when they show the same text and follow the same rule
+  return {address: route + (rule == null ? '' : '\n' + rule), text: route, rx, begins, parts,
+          whole: new RegExp(`^/*${parts.join('/')}/*$`, 'i')};
+}
+// Whether a route takes a complete address, as it is requested: true or false by its exact
+// reading. One that cannot be read may take whatever its loose reading takes: null. One
+// whose text is not its pattern may take any address that begins as the pattern does.
+function routeTakes(pattern, typed){
+  const address = typed.replace(/^\//, '');
+  if (pattern.rx) return pattern.rx.test(address);
+  return (pattern.begins ? pattern.begins.test(address) : pattern.whole.test(fold(typed))) ? null : false;
+}
+// How the loose reading of a route fits what was typed, lower case and without accents:
+// 0 the whole of it, 1 its beginning, -1 neither.
+function routeScore(pattern, query){
+  if (pattern.parts.length && pattern.whole.test(query)) return 0;
+  const want = query.split('/').filter(Boolean), have = pattern.parts;
+  if (!want.length || want.length > have.length) return -1;
+  for (let n = 0; n < want.length; n++){
+    const last = n === want.length - 1 && !query.endsWith('/');
+    if (!(new RegExp(`^(?:${have[n]})$`, 'i').test(want[n]) || (last && have[n].startsWith(want[n])))) return -1;
+  }
+  return 1;
+}
+// Who answers a complete address: the routes are asked in the order the framework tries
+// them, each by its exact reading, and the first that takes it has the answer. `entries`
+// are then the entries of that route, in that order: the ones that say `verb` when one was
+// typed, else the ones that say none. Nothing is proved (`why`, and no entries) when that
+// route is of code outside the map (`outside`) or when one that may take the address and
+// cannot be read comes first (`unsure`). null when no route takes it, and when one with no
+// place in the order may take it: that one could come before any other.
+function routeThatAnswers(entries, typed, verb){
+  const routes = entries.flatMap(e => (e.routes || []).map(r => ({r, e})));
+  if (routes.some(p => p.r.at == null && routeTakes(p.r, typed) !== false)) return null;
+  const placed = routes.filter(p => p.r.at != null).sort((a, b) => a.r.at - b.r.at);
+  for (const {r, e} of placed){
+    const takes = routeTakes(r, typed);
+    if (takes === false) continue;
+    if (takes === null || e.k === 'out') return {why: takes ? 'outside' : 'unsure', route: r, entry: e, entries: []};
+    const same = placed.filter(p => p.r.address === r.address && p.e.k !== 'out');
+    const says = same.filter(p => p.r.verbs.includes(verb));
+    return {route: r, entry: e, entries: (!verb ? same : says.length ? says : same.filter(p => !p.r.verbs.length)).map(p => p.e)};
+  }
+  return null;
+}
+// An address as the framework reads it off a request: a run of `%XX` that is UTF-8 stands
+// for its characters, a slash (`%2F`) like any other, and is read once. A run that is not
+// UTF-8 stays as it was typed.
+const requested = address => address.replace(/(?:%[0-9a-f]{2})+/gi, run => { try { return decodeURIComponent(run); } catch { return run; } });
+// Every entry matching ALL the words of the query, best first. Muted files (tests) lose
+// to an equally good match elsewhere, and only to that. These are suggestions, found by
+// text. A word that starts with a slash is an address, and who answers it is another
+// question (routeThatAnswers): the entries that do come first. When none is proved to, a
+// line that opens nothing says why (`note`) before the entry points that only look like it.
+function rankSearch(entries, raw){
+  let q = raw.trim();
+  const said = /^(get|post|put|patch|delete)\s+(?=\/|https?:)/i.exec(q), verb = said && said[1].toLowerCase();
+  if (said) q = q.slice(said[0].length);
+  q = q.replace(/^https?:\/\/[^/]+/i, '').replace(/[?#].*$/, '');
+  const typed = q.split(/\s+/).filter(Boolean).map(word => word.startsWith('/') ? requested(word) : word);
+  const tokens = typed.map(fold), hits = [];
+  if (!tokens.length) return hits;
+  const address = typed.find(x => x.startsWith('/'));
+  const answer = address ? routeThatAnswers(entries, address, verb) : null;
+  const proved = answer ? answer.entries : [];
+  entries.forEach((e, order) => {
+    if (e.k === 'out') return;
+    const won = proved.indexOf(e);
+    let score = 0;
+    for (const [n, token] of tokens.entries()){
+      let s = won >= 0 && typed[n] === address ? 0 : tokenScore(e, token);
+      if (s && token.includes('/')) for (const route of e.routes || []){
+        const r = routeScore(route, token);
+        if (r >= 0) s = s < 0 ? r : Math.min(s, r);
+      }
+      if (s < 0) return;
+      score += s;
+    }
+    // a suggestion that does not say the verb comes after one that does
+    if (verb && !(e.k === 'ep' && (e.words.includes(verb) || e.routes.some(r => r.verbs.includes(verb))))) score += 1;
+    hits.push({e, won: won < 0 ? proved.length : won, score: score + (e.muted ? 1.5 : 0), order});
+  });
+  hits.sort((a, b) => a.won - b.won || a.score - b.score || SEARCH_KINDS.indexOf(a.e.k) - SEARCH_KINDS.indexOf(b.e.k)
+                      || a.e.label.length - b.e.label.length || a.order - b.order);
+  const note = (why, label, of) => [{k: 'note', why, label, of, i: null, sym: null}];
+  const first = answer && answer.why ? note(answer.why, answer.route.text, answer.entry.label || answer.route.text)
+    : address && !hits.some(h => h.won < proved.length) && hits.some(h => h.e.k === 'ep')
+      ? note('approx', (said ? said[1].toUpperCase() + ' ' : '') + address) : [];
+  return first.concat(hits.map(h => h.e));
+}
 // --- end graph core ---
 const GRAPH = indexCalls(F, CALLS);
 const callsOf = i => GRAPH.out[i];
@@ -459,12 +650,18 @@ const callsOf = i => GRAPH.out[i];
 // (they come from the config) and the cluster key '(root)'.
 const UI_STRINGS = {
   en: {
-    'search.placeholder': 'search file, class, method…',
+    'search.placeholder': 'search endpoint, use-case, class, method, file…',
     'search.none': 'nothing found',
     'search.kind.file': 'file',
     'search.kind.class': 'class',
     'search.kind.method': 'method',
     'search.kind.function': 'function',
+    'search.kind.ep': 'entry point',
+    'search.kind.uc': 'use-case',
+    'search.more': '+{n} more — keep typing to narrow it down',
+    'search.outside': '{route} is answered by code outside this map',
+    'search.unsure': '{label} may answer this address first: its pattern could not be read',
+    'search.approx': 'nothing on this map is known to answer exactly {route}: what follows only looks like it',
     'toggle.stars': 'stars',
     'panel.entry_points': 'Entry points',
     'kind.http': 'HTTP',
@@ -475,6 +672,10 @@ const UI_STRINGS = {
     'kind.other': 'Other',
     'ep.route': 'route {route}',
     'ep.ucs': 'use-cases: {names}',
+    'ep.also': 'also at {routes}',
+    'ep.via': 'inherited: declared in {via}',
+    'ep.filter': 'filter by route, method or view…',
+    'ep.more': 'show the routes of this view',
     'panel.stars': 'Stars',
     'star.stats': 'UC {uc}/{total} · imp {imp} · calls {calls}',
     'stars.none': 'No file qualifies yet — a file appears here once a use-case, an import or a call points at it.',
@@ -516,6 +717,13 @@ const UI_STRINGS = {
     'flow.stack.edge.on_commit': 'on commit',
     'flow.stack.edge.worker': 'worker',
     'flow.stack.edge.inbound': 'inbound',
+    'flow.stack.legend.call': 'solid: a direct call, in the same process',
+    'flow.stack.legend.handover': 'dashed: a handover — the work goes on later or elsewhere (queue, commit hook, worker, outside call)',
+    'flow.stack.why.queue': 'Handover: published to a queue here; nothing below runs until a worker picks it up.',
+    'flow.stack.why.on_commit': 'Handover: runs only after the database transaction commits.',
+    'flow.stack.why.worker': 'Handover: this frame runs in the worker process, started by what the frame above published.',
+    'flow.stack.why.inbound': 'Handover: called from outside the code, in answer to the frame above.',
+    'flow.stack.why.other': 'Handover: not a plain call. {note}',
     'flow.stack.proof.entry': 'entry',
     'flow.stack.proof.same_file': 'same file',
     'flow.stack.proof.import': 'the parent imports the child',
@@ -554,18 +762,34 @@ const UI_STRINGS = {
     'detail.local': '· local',
     'detail.hops': 'Hops ({n})',
     'detail.frames': 'Stack ({n})',
+    'detail.broken': 'Broken citations ({n})',
+    'detail.broken.hop': 'hop',
+    'detail.broken.frame': 'frame',
+    'detail.broken.entry': 'entry point',
+    'detail.broken.no_citation': 'no file is cited',
+    'detail.broken.leading_slash': 'the path starts with "/"',
+    'detail.broken.no_file': 'the file is not on this map',
+    'detail.broken.ambiguous_file': 'the path is more than one file of this map',
+    'detail.broken.no_symbol': 'the file does not declare this name',
+    'detail.broken.ambiguous_symbol': 'several classes of the file have a method of this name',
     'detail.rules': 'Rules involved',
     'detail.entry_point': 'Entry point',
     'export.title': 'Export statuses',
     'export.body': "Local status changes ({n}). Apply them to the status field of the use-cases in the repo's data file (via PR) to make them official:"
   },
   'pt-BR': {
-    'search.placeholder': 'buscar arquivo, classe, método…',
+    'search.placeholder': 'buscar endpoint, use-case, classe, método, arquivo…',
     'search.none': 'nada encontrado',
     'search.kind.file': 'arquivo',
     'search.kind.class': 'classe',
     'search.kind.method': 'método',
     'search.kind.function': 'função',
+    'search.kind.ep': 'ponto de entrada',
+    'search.kind.uc': 'use-case',
+    'search.more': '+{n} — continue digitando para afunilar',
+    'search.outside': '{route} é respondido por código fora deste mapa',
+    'search.unsure': '{label} pode responder a este endereço antes: o padrão não pôde ser lido',
+    'search.approx': 'nada neste mapa responde, com certeza, exatamente a {route}: o que segue é só parecido',
     'toggle.stars': 'estrelas',
     'panel.entry_points': 'Pontos de entrada',
     'kind.http': 'HTTP',
@@ -576,6 +800,10 @@ const UI_STRINGS = {
     'kind.other': 'Outros',
     'ep.route': 'rota {route}',
     'ep.ucs': 'use-cases: {names}',
+    'ep.also': 'também em {routes}',
+    'ep.via': 'herdado: declarado em {via}',
+    'ep.filter': 'filtrar por rota, método ou view…',
+    'ep.more': 'mostrar as rotas desta view',
     'panel.stars': 'Estrelas',
     'star.stats': 'UC {uc}/{total} · imp {imp} · cham {calls}',
     'stars.none': 'Nenhum arquivo se qualifica ainda — um arquivo aparece aqui quando um use-case, um import ou uma chamada aponta para ele.',
@@ -617,6 +845,13 @@ const UI_STRINGS = {
     'flow.stack.edge.on_commit': 'no commit',
     'flow.stack.edge.worker': 'worker',
     'flow.stack.edge.inbound': 'entrada externa',
+    'flow.stack.legend.call': 'contínua: chamada direta, no mesmo processo',
+    'flow.stack.legend.handover': 'tracejada: passagem de bastão — o trabalho continua depois ou em outro lugar (fila, commit, worker, chamada externa)',
+    'flow.stack.why.queue': 'Passagem de bastão: publicado numa fila aqui; nada abaixo roda até um worker pegar.',
+    'flow.stack.why.on_commit': 'Passagem de bastão: só roda depois do commit da transação no banco.',
+    'flow.stack.why.worker': 'Passagem de bastão: este frame roda no processo do worker, a partir do que o frame acima publicou.',
+    'flow.stack.why.inbound': 'Passagem de bastão: chamado de fora do código, em resposta ao frame acima.',
+    'flow.stack.why.other': 'Passagem de bastão: não é uma chamada comum. {note}',
     'flow.stack.proof.entry': 'entrada',
     'flow.stack.proof.same_file': 'mesmo arquivo',
     'flow.stack.proof.import': 'o pai importa o filho',
@@ -655,6 +890,16 @@ const UI_STRINGS = {
     'detail.local': '· local',
     'detail.hops': 'Hops ({n})',
     'detail.frames': 'Pilha ({n})',
+    'detail.broken': 'Citações quebradas ({n})',
+    'detail.broken.hop': 'hop',
+    'detail.broken.frame': 'frame',
+    'detail.broken.entry': 'ponto de entrada',
+    'detail.broken.no_citation': 'nenhum arquivo é citado',
+    'detail.broken.leading_slash': 'o caminho começa com "/"',
+    'detail.broken.no_file': 'o arquivo não está neste mapa',
+    'detail.broken.ambiguous_file': 'o caminho é mais de um arquivo deste mapa',
+    'detail.broken.no_symbol': 'o arquivo não declara esse nome',
+    'detail.broken.ambiguous_symbol': 'várias classes do arquivo têm um método com esse nome',
     'detail.rules': 'Regras envolvidas',
     'detail.entry_point': 'Ponto de entrada',
     'export.title': 'Exportar status',
@@ -717,7 +962,7 @@ for (const [s0,t0] of IMP){
 
 // reverse index file -> use-cases (join on hops[].i; precision = file level).
 // Hops only, on purpose: frames are derived, and would inflate a curated signal
-// (data-contract 7.4). tests/test_viewer.py pins it.
+// (data-contract 7.4). tests/test_viewer_truth.py pins it.
 const ucByFile = new Map();
 UCS.forEach((u,j)=>{
   for (const h of u.hops){
@@ -742,6 +987,7 @@ const dtitle = document.getElementById('dtitle');
 const uclist = document.getElementById('uclist');
 const eplist = document.getElementById('eplist');
 const ephdr = document.getElementById('ephdr');
+const epfilter = document.getElementById('epfilter');
 const ucclear = document.getElementById('ucclear');
 const results = document.getElementById('results');
 const input = document.getElementById('search');
@@ -994,19 +1240,8 @@ function paintState(){
   let seq = [], rows = [];
   if (activeUC >= 0){
     for (const h of UCS[activeUC].hops) if (pos[h.i]) ucSet.add(h.i);
-    // one row per level (data-contract 5.1), each holding the distinct files its
-    // hops point at. This overlay is file-level and dedups consecutive hops of the
-    // same file, so a fan whose siblings share the selector's file collapses here;
-    // the Flow scene, which is hop-level, still shows it.
-    for (const lv of groupHops(UCS[activeUC].hops)){
-      const row = [];
-      for (const h of lv.hops){
-        if (!pos[h.i] || row.includes(h.i)) continue;
-        if (rows.length && rows[rows.length-1].length === 1 && rows[rows.length-1][0] === h.i) continue;
-        row.push(h.i);
-      }
-      if (row.length) rows.push(row);
-    }
+    // one row per level (data-contract 5.1)
+    rows = overlayRows(groupHops(UCS[activeUC].hops), i => !!pos[i]);
     for (const row of rows) for (const i of row) if (!seq.includes(i)) seq.push(i);
   }
   world.querySelectorAll('.node').forEach(el=>{
@@ -1019,13 +1254,10 @@ function paintState(){
   if (!ov) return;
   let s = '';
   if (activeUC >= 0 && rows.length){
-    // edges: cartesian product between consecutive levels, as in the Flow scene
-    for (let j=0;j<rows.length-1;j++){
-      for (const ai of rows[j]) for (const bi of rows[j+1]){
-        const a = nodeCenter(ai), b = nodeCenter(bi);
-        if (!a || !b || ai === bi) continue;
-        s += `<path class="flowline" marker-end="url(#arr)" d="${liftedCurve(a, b, 70, 0.22)}"/>`;
-      }
+    // edges between consecutive rows, as in the Flow scene
+    for (const [ai, bi] of rowEdges(rows)){
+      const a = nodeCenter(ai), b = nodeCenter(bi);
+      if (a && b) s += `<path class="flowline" marker-end="url(#arr)" d="${liftedCurve(a, b, 70, 0.22)}"/>`;
     }
     // badge per file: the level number, suffixed a/b/c when the level is a fan
     const order = new Map();
@@ -1242,6 +1474,7 @@ function paintFileEdges(){
 }
 // cross-file call tree rooted at a file or at some of its symbols; built by buildCallTree()
 const TREE_DEPTH = 3, TREE_KIDS = 8;
+let treeTop = null;         // center of the root box of the tree on screen, in world units
 function callTreeSvg(root){
   const NODEW=176, NODEH=38, LX=24, LY=92, CAP=23, SUBCAP=27;
   const tree = buildCallTree(GRAPH, root, TREE_DEPTH, TREE_KIDS);
@@ -1254,6 +1487,7 @@ function callTreeSvg(root){
     let cx = x;
     for (const c of n.kids){ place(c, cx, y + LY); cx += c.w + LX; }
   })(tree, 0, 24);
+  treeTop = {x: tree.x + NODEW/2, y: tree.y};
   let s = '';
   (function draw(n){
     for (const c of n.kids){
@@ -1294,6 +1528,31 @@ function groupHops(hops){
     levels.push({n: levels.length + 1, fan: !!isBranch, hops: [h]});
   }
   return levels;
+}
+// The lines between consecutive rows: every member of one to every member of the next
+// (1xN, Nx1, 1x1), and never a member to itself.
+function rowEdges(rows){
+  const edges = [];
+  for (let j = 0; j < rows.length - 1; j++)
+    for (const a of rows[j]) for (const b of rows[j + 1]) if (a !== b) edges.push([a, b]);
+  return edges;
+}
+// The rows of the map overlay: for each level, the distinct files its hops point at, among
+// the ones the map draws (`drawn`). The overlay is file-level and drops a file that only
+// repeats the single file of the row before, so a fan whose siblings share the selector's
+// file collapses there; the Flow scene, which is hop-level, still shows it.
+function overlayRows(levels, drawn){
+  const rows = [];
+  for (const lv of levels){
+    const row = [];
+    for (const h of lv.hops){
+      if (!drawn(h.i) || row.includes(h.i)) continue;
+      if (rows.length && rows[rows.length-1].length === 1 && rows[rows.length-1][0] === h.i) continue;
+      row.push(h.i);
+    }
+    if (row.length) rows.push(row);
+  }
+  return rows;
 }
 // --- end fan-out grouping ---
 
@@ -1372,8 +1631,9 @@ function stackSvg(u){
     const d = reopen
       ? `M${px},${py} C${px},${py + 24} ${b.x + 60},${b.y - 28} ${b.x + 60},${b.y}`
       : `M${px},${py} L${px},${cy} L${b.x},${cy}`;
+    const why = dashed ? t('flow.stack.why.' + (STACK_EDGE[f.e] ? f.e : 'other'), {note: f.en || ''}).trim() : '';
     edges += `<path class="calledge" d="${d}" style="opacity:.8;${dashed ? 'stroke:var(--accent);stroke-width:1.6;' : ''}"`
-      + `${dashed ? ' stroke-dasharray="5 4"' : ''}${reopen ? ' marker-end="url(#arra)"' : ''}/>`;
+      + `${dashed ? ' stroke-dasharray="5 4"' : ''}${reopen ? ' marker-end="url(#arra)"' : ''}>${why ? `<title>${esc(why)}</title>` : ''}</path>`;
   }
   let nodes = '', fails = 0;
   for (const f of fr){
@@ -1400,6 +1660,13 @@ function stackSvg(u){
   return {svg: rules + edges + nodes, hdr: u.name, width,
           sub: t('flow.stack.summary', {frames: fr.length, hops: u.hops.length, fails})};
 }
+// What the two line styles mean, drawn above the stack: two samples and their sentences.
+function stackLegendSvg(x, y){
+  const row = (n, key, style) => `<path class="calledge" d="M${x},${y + n * 14 - 3} h26" style="opacity:.9;${style}"/>`
+    + `<text class="flowt2" x="${x + 34}" y="${y + n * 14}">${esc(t(key))}</text>`;
+  return row(0, 'flow.stack.legend.call', '')
+    + row(1, 'flow.stack.legend.handover', 'stroke:var(--accent);stroke-width:1.6;stroke-dasharray:5 4');
+}
 // The one control that swaps the two Flow readings of the same use-case.
 function stackToggleSvg(x, y, toStack){
   const label = t(toStack ? 'flow.stack.show' : 'flow.stack.hide');
@@ -1411,11 +1678,12 @@ function stackToggleSvg(x, y, toStack){
 // the Flow scene draws whichever selection `flowPick` names (the most recent one)
 function renderFlow(){
   let s = '';
+  treeTop = null;
   if (flowPick === 'uc' && UCS[activeUC].frames && flowStack){
     const st = stackSvg(UCS[activeUC]);
-    s = stackToggleSvg(0, -74, false) +
-        `<text class="classhdr" x="0" y="-34">${esc(st.hdr)}</text>` +
-        `<text class="flowt2" x="0" y="-18">${esc(st.sub)}</text>` + st.svg;
+    s = stackToggleSvg(0, -108, false) +
+        `<text class="classhdr" x="0" y="-68">${esc(st.hdr)}</text>` +
+        `<text class="flowt2" x="0" y="-52">${esc(st.sub)}</text>` + stackLegendSvg(0, -32) + st.svg;
   } else if (flowPick === 'uc'){
     // use-case flow: one row per level; the siblings of a fan share a row
     const u = UCS[activeUC];
@@ -1433,13 +1701,10 @@ function renderFlow(){
                                                 : (totalW - span) / 2;
       return lv.hops.map((h, k) => ({h, lv, k, w, y, x: x0 + k * (w + GAP)}));
     });
-    // edges: cartesian product between consecutive levels (1xN, Nx1, 1x1)
-    for (let li = 0; li < boxes.length - 1; li++){
-      for (const a of boxes[li]) for (const b of boxes[li + 1]){
-        // a seam hop is entered through a dashed edge; fan edges stay solid
-        const dash = b.h.k === 'seam' ? ' stroke-dasharray="6 4"' : '';
-        s += `<path class="flowline" marker-end="url(#arr)"${dash} d="M${a.x+a.w/2},${a.y+H} C${a.x+a.w/2},${a.y+H+9} ${b.x+b.w/2},${b.y-9} ${b.x+b.w/2},${b.y}"/>`;
-      }
+    for (const [a, b] of rowEdges(boxes)){
+      // a seam hop is entered through a dashed edge; fan edges stay solid
+      const dash = b.h.k === 'seam' ? ' stroke-dasharray="6 4"' : '';
+      s += `<path class="flowline" marker-end="url(#arr)"${dash} d="M${a.x+a.w/2},${a.y+H} C${a.x+a.w/2},${a.y+H+9} ${b.x+b.w/2},${b.y-9} ${b.x+b.w/2},${b.y}"/>`;
     }
     for (const row of boxes) for (const b of row){
       const h = b.h, f = F[h.i];
@@ -1473,7 +1738,7 @@ function renderFlow(){
             : flowPick === 'ep' ? 'ep:' + activeEp
             : flowPick === 'tree' ? 'tree:' + treeRoot.i + ':' + (treeRoot.symbol || '')
             : '';
-  if (sig !== flowDrawn && (isStackDrawn() ? fitTop() : fit())) flowDrawn = sig;   // a bailed fit stays pending, and is retried
+  if (sig !== flowDrawn && fitFlow()) flowDrawn = sig;   // a bailed fit stays pending, and is retried
 }
 
 // ==================== scene navigation ====================
@@ -1482,7 +1747,7 @@ function go(sc, opts={}){
   if (sc === 'file' && opts.i != null){ fileFocus = opts.i; selSym = opts.sym || null; }
   if (sc !== 'file') selSym = null;
   render();
-  if (isStackDrawn()) fitTop(); else fit();
+  if (sc === 'flow') fitFlow(); else fit();
   if (sc === 'file') fileDetail();
 }
 document.getElementById('bctx').onclick = ()=> go('ctx');
@@ -1515,12 +1780,28 @@ function fit(){
   try { bb = world.getBBox(); } catch(e){ return false; }
   const W = svg.clientWidth, H = svg.clientHeight;
   if (!bb.width || !W) return false;
-  k = Math.min(W/(bb.width+60), H/(bb.height+60), 2.2);
+  // the breadcrumb bar floats over the top of the map: nothing is fitted under it
+  const CRUMBS_H = 44, free = Math.max(H - CRUMBS_H, 1);
+  k = Math.min(W/(bb.width+60), free/(bb.height+60), 2.2);
   tx = (W - bb.width*k)/2 - bb.x*k;
-  ty = (H - bb.height*k)/2 - bb.y*k;
+  ty = CRUMBS_H + (free - bb.height*k)/2 - bb.y*k;
   apply();
   return true;
 }
+// A call tree opens readable: when fitting all of it would shrink the 11px labels below
+// 9px, it opens at that size on its root instead, and the rest is a pan away.
+const TREE_MIN_K = 0.82;
+function fitTree(){
+  if (!fit()) return false;
+  if (treeTop && k < TREE_MIN_K){
+    k = TREE_MIN_K;
+    tx = svg.clientWidth/2 - treeTop.x*k;
+    ty = 84 - (treeTop.y - 24)*k;
+    apply();
+  }
+  return true;
+}
+function fitFlow(){ return isStackDrawn() ? fitTop() : treeTop ? fitTree() : fit(); }
 // A call stack is read top-down. Fit its width (never above 1:1) and pin the top
 // under the crumbs bar instead of shrinking the whole column into the viewport.
 function isStackDrawn(){ return scene === 'flow' && flowPick === 'uc' && activeUC >= 0 && !!UCS[activeUC].frames && flowStack; }
@@ -1714,7 +1995,10 @@ function entryDetail(j){
   dbody.innerHTML = `<strong>${esc(ep.label)}</strong>
     <div class="muted">${esc(t('kind.' + ep.kind))}</div>` +
     (epRoute(ep) ? `<div class="muted">${esc(t('ep.route', {route: epRoute(ep)}))}</div>` : '') +
+    ((ep.also || []).length ? `<div class="muted">${esc(t('ep.also', {routes: ep.also.join(', ')}))}</div>` : '') +
     (ep.symbol ? `<div class="sym">${esc(ep.symbol)}</div>` : '') +
+    (ep.broken ? `<div class="brokenrow"><span class="hr-role">${esc(t('detail.broken.' + ep.broken))}</span></div>` : '') +
+    (ep.via ? `<div class="muted">${esc(t('ep.via', {via: ep.via}))}${ep.vi != null ? ' · ' + fileLink(ep.vi) : ''}</div>` : '') +
     `<div class="path">${esc(f.p)}</div>
     <div class="sym">${fileLink(ep.i)}</div>` +
     (names.length ? `<h3>${esc(t('panel.usecases'))}</h3><ul>` + names.map(n=>{
@@ -1788,6 +2072,14 @@ uclist.addEventListener('click', e=>{
   const j = +b.dataset.j;
   setUC(j === activeUC ? -1 : j);
 });
+// The citations of a use-case that did not hold when the map was built (7.4), as written
+// in the registry and with the reason. Plain text: there is no file or symbol to open.
+function brokenRows(u){
+  if (!u.broken) return '';
+  return `<h3>${esc(t('detail.broken', {n: u.broken.length}))}</h3>` + u.broken.map(b =>
+    `<div class="brokenrow"><span class="hr-sym">${esc(b.c)}</span><br>` +
+    `<span class="hr-role">${esc(t('detail.broken.' + b.k))} · ${esc(t('detail.broken.' + b.why))}</span></div>`).join('');
+}
 // opts.pick === false repaints the panel for the use-case already active without
 // claiming the Flow source (the status-change refresh); a real selection omits it.
 function setUC(j, opts={}){
@@ -1819,6 +2111,7 @@ function setUC(j, opts={}){
           <span class="hopn" style="${f.e !== 'call' ? 'color:var(--accent)' : ''}">${esc(STACK_GLYPH[f.e] || '\u00B7')}</span>
           <span><span class="hr-sym">${esc(baseName(F[f.i].p))}${f.s ? ' : ' + esc(f.s) : ''}</span> <span class="muted" style="font-size:.62rem">${esc(f.reg)}</span><br>
           <span class="hr-role">${esc(f.r)}</span></span></div>`).join('') : '') +
+      brokenRows(u) +
       (u.rules.length ? `<h3>${esc(t('detail.rules'))}</h3><div class="sym muted">${esc(u.rules.join(', '))}</div>` : '');
   } else if (selected < 0){
     dtitle.textContent = t('detail.title');
@@ -1846,37 +2139,76 @@ const EP_UCS_MAX = 3;
 function epRoute(ep){ return ep.route && ep.route !== ep.label ? ep.route : null; }
 // the use-cases of an entry point, minus the one whose name is already its label
 function epUcs(ep){ return (ep.ucs || []).filter(n => n !== ep.label); }
+function epButton(o, cls){
+  const names = epUcs(o.ep), shown = names.slice(0, EP_UCS_MAX);
+  const ucs = shown.join(' · ') +
+    (names.length > shown.length ? ' +' + (names.length - shown.length) : '');
+  return `<button class="ep${cls}" data-ep="${o.j}">${esc(o.ep.label)}<br><span class="vw">` +
+    esc((o.ep.symbol ? o.ep.symbol + ' · ' : '') + baseName(F[o.ep.i].p)) + `</span>` +
+    (epRoute(o.ep) && !o.ep.label.endsWith(' ' + o.ep.route) ? `<br><span class="vw">${esc(t('ep.route', {route: epRoute(o.ep)}))}</span>` : '') +
+    (names.length ? `<br><span class="vw">${esc(t('ep.ucs', {names: ucs}))}</span>` : '') +
+    `</button>`;
+}
 // grouped by kind; the whole section (header and list) disappears when the map has none,
 // and starts open when it has entries — entry points are the headline navigation
 if (ENTRY_POINTS.length){
   ephdr.hidden = false;
   eplist.hidden = false;
+  epfilter.hidden = false;
   document.getElementById('epn').textContent = ENTRY_POINTS.length;
   let html = '';
   for (const kind of KINDS){
     const group = ENTRY_POINTS.map((ep,j)=>({ep, j})).filter(o=>o.ep.kind === kind);
     if (!group.length) continue;
     html += `<div class="kindhdr">${esc(t('kind.' + kind))} · ${group.length}</div>`;
-    html += group.map(o=>{
-      const names = epUcs(o.ep), shown = names.slice(0, EP_UCS_MAX);
-      const ucs = shown.join(' · ') +
-        (names.length > shown.length ? ' +' + (names.length - shown.length) : '');
-      return `<button class="ep" data-ep="${o.j}">${esc(o.ep.label)}<br><span class="vw">` +
-        esc((o.ep.symbol ? o.ep.symbol + ' · ' : '') + baseName(F[o.ep.i].p)) + `</span>` +
-        (epRoute(o.ep) ? `<br><span class="vw">${esc(t('ep.route', {route: epRoute(o.ep)}))}</span>` : '') +
-        (names.length ? `<br><span class="vw">${esc(t('ep.ucs', {names: ucs}))}</span>` : '') +
-        `</button>`;
-    }).join('');
+    // the routes of one view hang under the entry of its class, closed until asked for
+    const parent = new Map(group.filter(o=>o.ep.symbol && !o.ep.symbol.includes('.'))
+                                .map(o=>[o.ep.i + ':' + o.ep.symbol, o]));
+    const kids = new Map(), tops = [];
+    for (const o of group){
+      const up = o.ep.symbol && o.ep.symbol.includes('.')
+        ? parent.get(o.ep.i + ':' + o.ep.symbol.split('.')[0]) : null;
+      if (up) (kids.get(up) || kids.set(up, []).get(up)).push(o); else tops.push(o);
+    }
+    for (const o of tops){
+      const sub = kids.get(o) || [];
+      html += `<div class="eprow">${epButton(o, '')}` +
+        (sub.length ? `<button class="epmore" data-epmore aria-expanded="false" title="${esc(t('ep.more'))}">${sub.length} &#9662;</button>` : '') +
+        `<div class="epsub" hidden>${sub.map(x=>epButton(x, ' sub')).join('')}</div></div>`;
+    }
   }
   eplist.innerHTML = html;
 }
 ephdr.addEventListener('click', function(){
   this.classList.toggle('closed');
-  eplist.hidden = !eplist.hidden;
+  eplist.hidden = epfilter.hidden = !eplist.hidden;
+});
+// filters the panel in place: a view with a matching route opens and shows those routes
+epfilter.addEventListener('input', ()=>{
+  const q = epfilter.value.trim();
+  const keep = q ? new Set(rankSearch(searchIndex().filter(e=>e.k === 'ep'), q).map(e=>e.j)) : null;
+  eplist.querySelectorAll('.eprow').forEach(row=>{
+    const [top, ...subs] = row.querySelectorAll('.ep');
+    const box = row.querySelector('.epsub');
+    let any = false;
+    subs.forEach(b=>{ const on = !keep || keep.has(+b.dataset.ep); b.hidden = !on; any = any || (!!keep && on); });
+    row.hidden = !!keep && !any && !keep.has(+top.dataset.ep);
+    box.hidden = !any;
+  });
 });
 eplist.addEventListener('click', e=>{
+  const more = e.target.closest('[data-epmore]');
+  if (more){
+    const box = more.parentElement.querySelector('.epsub');
+    box.hidden = !box.hidden;
+    more.setAttribute('aria-expanded', String(!box.hidden));
+    return;
+  }
   const b = e.target.closest('[data-ep]'); if (!b) return;
-  activeEp = +b.dataset.ep;
+  pickEntryPoint(+b.dataset.ep);
+});
+function pickEntryPoint(j){
+  activeEp = j;
   treeRoot = null;
   flowPick = 'ep';
   const ep = ENTRY_POINTS[activeEp];
@@ -1887,19 +2219,21 @@ eplist.addEventListener('click', e=>{
     selected = ep.i; paintState(); centerOn(ep.i);
   }
   entryDetail(activeEp);
-});
+}
 
 // ==================== stars panel (most central files) ====================
-// A file qualifies only when something points at it: at least one use-case, one inbound
-// import or one inbound call. Order: ucCount desc, impIn desc, callIn desc; the sort is
-// stable, so files equal on all three keep file order (the ranking is deterministic).
-// Muted categories (tests) stay out of the ranking; at most STAR_MAX rows.
+// `rows[i]` is [muted, use-cases, inbound imports, inbound calls] of file i. A file
+// qualifies only when something points at it: at least one of the three. Order: use-cases
+// desc, imports desc, calls desc; the sort is stable, so files equal on all three keep file
+// order (the ranking is deterministic). Muted categories (tests) stay out; at most `max`.
+function rankStars(rows, max){
+  return rows.map((_, i) => i)
+    .filter(i => !rows[i][0] && (rows[i][1] > 0 || rows[i][2] > 0 || rows[i][3] > 0))
+    .sort((a, b) => rows[b][1] - rows[a][1] || rows[b][2] - rows[a][2] || rows[b][3] - rows[a][3])
+    .slice(0, max);
+}
 const STAR_MAX = 20;
-const starRank = F.map((_,i)=>i)
-  .filter(i=> !isMutedCat(F[i].g))
-  .filter(i=> ucCount[i] > 0 || impIn[i] > 0 || callIn[i] > 0)
-  .sort((a,b)=> ucCount[b]-ucCount[a] || impIn[b]-impIn[a] || callIn[b]-callIn[a])
-  .slice(0, STAR_MAX);
+const starRank = rankStars(F.map((f, i) => [isMutedCat(f.g), ucCount[i], impIn[i], callIn[i]]), STAR_MAX);
 // rows whose base name repeats in the list show their parent folder (and, if that still
 // repeats, the full path), so two "models.py" are told apart; the title keeps the path
 const starLabel = (function(){
@@ -1930,36 +2264,54 @@ document.getElementById('starlist').addEventListener('click', e=>{
 });
 
 // ==================== search ====================
-const searchIndex = [];
-F.forEach((f,i)=>{
-  searchIndex.push({k:'file', t:f.p, i, sym:null});
-  f.c.forEach(c=>{ searchIndex.push({k:'class', t:c[0]+' — '+f.p, i, sym:null});
-    c[3].forEach(m=> searchIndex.push({k:'method', t:c[0]+'.'+m+' — '+f.p, i, sym:c[0]+'.'+m})); });
-  f.f.forEach(x=> searchIndex.push({k:'function', t:x[0]+' — '+f.p, i, sym:x[0]}));
-});
+// Ranked by rankSearch() (graph core). The index is built on the first use.
+const SEARCH_SHOWN = 40;
+let searchCache = null, searchAt = -1;
+function searchIndex(){ return searchCache || (searchCache = searchEntries(F, ENTRY_POINTS, UCS, i=>isMutedCat(F[i].g), DATA.outside_routes)); }
 input.addEventListener('input', ()=>{
-  const q = input.value.trim().toLowerCase();
+  const q = input.value.trim();
   searchHits = new Set();
+  searchAt = -1;
   if (q.length < 2){ results.style.display='none'; paintState(); return; }
-  const hits = [];
-  for (const e of searchIndex){
-    if (e.t.toLowerCase().includes(q)){ hits.push(e); if (hits.length > 400) break; }
-  }
-  hits.forEach(h=>{ if (pos[h.i]) searchHits.add(h.i); });
-  results.innerHTML = hits.slice(0,12).map((h,z)=>
-    `<button data-z="${z}"><span class="k">${esc(t('search.kind.' + h.k))}</span>${esc(h.t)}</button>`).join('') ||
+  const hits = rankSearch(searchIndex(), q);
+  hits.forEach(h=>{ if (h.i != null && h.k !== 'uc' && pos[h.i]) searchHits.add(h.i); });
+  const rest = hits.length - SEARCH_SHOWN;
+  results.innerHTML = hits.slice(0, SEARCH_SHOWN).map((h,z)=> h.k === 'note'
+    ? `<button data-z="${z}" class="note"><span class="k">!</span>${esc(t('search.' + h.why, {route: h.label, label: h.of}))}</button>`
+    : `<button data-z="${z}"><span class="k">${esc(t('search.kind.' + h.k))}</span>${esc(h.label)}` +
+    (h.k === 'uc' ? '' : `<span class="p">${esc(F[h.i].p)}</span>`) + `</button>`).join('') +
+    (rest > 0 ? `<button disabled>${esc(t('search.more', {n: rest}))}</button>` : '') ||
     `<button disabled><span class="k">—</span>${esc(t('search.none'))}</button>`;
   results.style.display = 'block';
+  results.scrollTop = 0;
   results._hits = hits;
+  if (hits.length) markHit(0);
   paintState();
 });
-results.addEventListener('click', e=>{
-  const b = e.target.closest('button[data-z]'); if (!b) return;
-  const h = results._hits[+b.dataset.z];
+function markHit(n){
+  const rows = results.querySelectorAll('button[data-z]');
+  if (!rows.length) return;
+  searchAt = (n + rows.length) % rows.length;
+  rows.forEach((b,z)=> b.classList.toggle('on', z === searchAt));
+  rows[searchAt].scrollIntoView({block:'nearest'});
+}
+input.addEventListener('keydown', e=>{
+  if (results.style.display !== 'block') return;
+  if (e.key === 'ArrowDown' || e.key === 'ArrowUp'){ e.preventDefault(); markHit(searchAt + (e.key === 'ArrowDown' ? 1 : -1)); }
+  else if (e.key === 'Enter' && searchAt >= 0){ e.preventDefault(); openHit(results._hits[searchAt]); }
+});
+function openHit(h){
+  if (h.k === 'note') return;        // it says where the address goes; choosing is left to the reader
   results.style.display = 'none';
+  if (h.k === 'uc'){ setUC(h.j); return; }
+  if (h.k === 'ep'){ pickEntryPoint(h.j); go('flow'); return; }
   if (!visible(h.i)){ document.getElementById('tgtests').checked = true; showMuted = true; }
   if (h.sym){ go('file', {i:h.i, sym:h.sym}); symDetail(); }
   else { if (scene!=='pac') go('pac'); else render(); selectFile(h.i); centerOn(h.i); }
+}
+results.addEventListener('click', e=>{
+  const b = e.target.closest('button[data-z]'); if (!b) return;
+  openHit(results._hits[+b.dataset.z]);
 });
 document.addEventListener('pointerdown', e=>{
   if (!results.contains(e.target) && e.target !== input) results.style.display = 'none';
@@ -1991,6 +2343,6 @@ document.getElementById('commitline').textContent =
 refreshUCChips();
 render();
 fit();
-window.addEventListener('resize', () => isStackDrawn() ? fitTop() : fit());
+window.addEventListener('resize', () => scene === 'flow' && treeTop ? fitTree() : isStackDrawn() ? fitTop() : fit());
 })();
 </script>

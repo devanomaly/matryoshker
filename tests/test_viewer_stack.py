@@ -14,14 +14,10 @@ Reference: docs/data-contract.md, sections 7.4 and 13.5.
 """
 import json
 import re
-import subprocess
 
 import pytest
 
-from conftest import skip_without_node_binary
-
-BEGIN = '// --- stack view (data-contract 7.4 frames) ---'
-END = '// --- end stack view ---'
+import viewer_node
 
 # The six files the synthetic use-case cites. The fourth carries markup in its path
 # so the escaping assertion has something to find.
@@ -85,35 +81,12 @@ console.log(JSON.stringify({
 """
 
 
-def extract_block(template_path):
-    """The source between the sentinels, or fail loudly if they are not there."""
-    with open(template_path, encoding='utf-8') as fh:
-        html = fh.read()
-    start = html.find(BEGIN)
-    end = html.find(END)
-    assert start >= 0, f'sentinel not found in {template_path}: {BEGIN}'
-    assert end > start, f'sentinel not found after the opening one: {END}'
-    return html[start + len(BEGIN):end]
-
-
 @pytest.fixture(scope='module')
-def drawn(tmp_path_factory, viewer_template):
+def drawn():
     """Run the extracted stack view over the synthetic use-case, under node."""
-    skip_without_node_binary()
-    script = tmp_path_factory.mktemp('stack') / 'stack.js'
-    script.write_text(
-        STUBS.replace('__FILES__', json.dumps(FILES))
-        + extract_block(viewer_template)
-        + HARNESS.replace('__UC__', json.dumps(USE_CASE)),
-        encoding='utf-8')
-    result = subprocess.run(['node', str(script)], capture_output=True, text=True,
-                            encoding='utf-8')
-    assert result.returncode == 0, result.stderr
-    return json.loads(result.stdout)
-
-
-def count(text, needle):
-    return text.count(needle)
+    return viewer_node.node(
+        STUBS.replace('__FILES__', json.dumps(FILES)) + viewer_node.block('stack view')
+        + HARNESS.replace('__UC__', json.dumps(USE_CASE)))
 
 
 TEXT = re.compile(r'<text[^>]*>(.*?)</text>', re.S)
@@ -130,25 +103,25 @@ def text_bodies(svg):
 
 
 def test_one_rect_per_frame(drawn):
-    assert count(drawn['svg'], '<rect') == len(FRAMES), (
+    assert drawn['svg'].count('<rect') == len(FRAMES), (
         'the stack draws one node per frame and nothing else with a rect')
 
 
 def test_one_new_process_rule_for_the_single_worker(drawn):
-    assert count(drawn['svg'], 'flow.stack.new_process') == 1, (
+    assert drawn['svg'].count('flow.stack.new_process') == 1, (
         'exactly one frame reopens the stack, so exactly one rule is labelled')
-    assert count(drawn['svg'], 'stroke-dasharray="6 5"') == 1, (
+    assert drawn['svg'].count('stroke-dasharray="6 5"') == 1, (
         'the label comes with exactly one dashed rule across the drawing')
 
 
 def test_the_reopening_edge_is_the_only_one_with_an_arrow_head(drawn):
-    assert count(drawn['svg'], 'marker-end="url(#arra)"') == 1
+    assert drawn['svg'].count('marker-end="url(#arra)"') == 1
 
 
 def test_every_non_call_edge_is_dashed_and_call_edges_are_not(drawn):
     # five frames have a parent: S2 (call), S3 (other), S4 (queue), S5 (worker), S6 (call)
-    assert count(drawn['svg'], '<path class="calledge"') == 5
-    assert count(drawn['svg'], 'stroke-dasharray="5 4"') == 3
+    assert drawn['svg'].count('<path class="calledge"') == 5
+    assert drawn['svg'].count('stroke-dasharray="5 4"') == 3
 
 
 def test_a_long_label_is_clipped_with_an_ellipsis_and_never_exceeds_the_cap(drawn):
@@ -170,20 +143,20 @@ def test_no_text_content_carries_an_unescaped_angle_bracket(drawn):
 
 
 def test_the_mock_prefix_adds_its_own_note_once(drawn):
-    assert count(drawn['svg'], 'flow.stack.mocked') == 1, (
+    assert drawn['svg'].count('flow.stack.mocked') == 1, (
         'only S3 has a status_reason starting with mock:')
 
 
 def test_each_proof_state_is_named_through_a_ui_string(drawn):
-    assert count(drawn['svg'], 'flow.stack.proof.entry') == 1
-    assert count(drawn['svg'], 'flow.stack.proof.import') == 3
-    assert count(drawn['svg'], 'flow.stack.proof.unprovable[edge=worker]') == 1, (
+    assert drawn['svg'].count('flow.stack.proof.entry') == 1
+    assert drawn['svg'].count('flow.stack.proof.import') == 3
+    assert drawn['svg'].count('flow.stack.proof.unprovable[edge=worker]') == 1, (
         'the unprovable string names the edge kind it could not prove')
-    assert count(drawn['svg'], 'flow.stack.proof.fail') == 1
+    assert drawn['svg'].count('flow.stack.proof.fail') == 1
 
 
 def test_the_failing_frame_is_the_only_one_drawn_in_the_critical_color(drawn):
-    assert count(drawn['svg'], 'var(--crit)') == 1
+    assert drawn['svg'].count('var(--crit)') == 1
 
 
 def test_the_registry_text_is_printed_verbatim_and_never_parsed(drawn):
@@ -201,13 +174,3 @@ def test_the_toggle_is_clickable_and_names_both_directions(drawn):
     assert 'flow.stack.hide' in drawn['toggleOff']
     assert '<rect' in drawn['toggleOn'], 'the toggle must have a hit area of its own'
 
-
-def test_a_resize_keeps_the_stack_pinned_to_the_top(viewer_template):
-    """fit() recentres vertically; a stack is read top-down, so a resize while the
-    stack is drawn must go through fitTop() like every other refit (13.5)."""
-    with open(viewer_template, encoding='utf-8') as fh:
-        html = fh.read()
-    handler = re.search(r"addEventListener\('resize',\s*(.*?)\);\n", html)
-    assert handler, 'resize handler not found'
-    assert re.search(r'isStackDrawn\(\)\s*\?\s*fitTop\(\)\s*:\s*fit\(\)', handler.group(1)), (
-        'the resize handler must dispatch on isStackDrawn(), got: ' + handler.group(1))

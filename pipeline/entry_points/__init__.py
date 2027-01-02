@@ -6,28 +6,30 @@ three sources (route parsers, use-case declarations, first-hop fallback) which
 `merge_entry_points` merges into one entry per (file, symbol) — keeping the declared
 label, the parser's route and the use-cases involved — and orders.
 
-A parser module exposes `parse(files, class_file, options) -> list[dict]`, where each
-dict is {'label', 'kind', 'path', 'symbol'} and `path` is a value taken from
-`class_file`, so the caller can always turn it into a file index. A parser never sees
-or invents file indices.
+A parser module exposes `parse(files, class_file, options)`, which returns what one run
+found and keeps nothing: `(entries, outside, drops)`. Each entry is a dict
+{'label', 'kind', 'path', 'symbol'} and `path` is a file of the extraction, so
+the caller can always turn it into a file index. A parser never sees or invents file
+indices. It may add `route` (when the label is more than the route), `via` (the class
+that really declares the symbol, when it is inherited), `via_path` (its file), `runs`
+(the (path, symbol) pairs an inherited symbol leads to in the project) and `routes`, a list
+of [place in the framework's order, address, verbs], with the pattern of the address as a
+fourth item when the address does not show all of it, and after an empty one the pattern of
+the part that is known, when the address is not the source's. `outside` lists, in the same
+form, the routes answered by code the map does not hold. `drops` is how many routes the
+parser could not map; it reports each on stderr itself, and `--strict` counts them.
 
 Reference: docs/data-contract.md, section 6.
 """
 try:
-    from _common import warn
     from usecases import KINDS
 except ImportError:  # imported as part of the package
-    from pipeline._common import warn
     from pipeline.usecases import KINDS
 
 from . import django_drf
 
 # Registry name -> parser module. A config names parsers by these keys.
 PARSERS = {'django-drf': django_drf}
-
-# Routes a parser could not map, since the last reset_parser_drops(). Parsers report
-# each drop on stderr themselves; the log exists so that --strict can see them.
-_DROPPED = []
 
 
 def get_parser(name, label='--config'):
@@ -37,22 +39,6 @@ def get_parser(name, label='--config'):
         available = ', '.join(sorted(PARSERS))
         raise SystemExit(f'{label}: unknown entry-point parser "{name}"; available: {available}')
     return parser
-
-
-def reset_parser_drops():
-    """Clear the parser drop log (called once before running the parsers)."""
-    _DROPPED.clear()
-
-
-def record_parser_drop(parser, source_file, reason, what):
-    """Report one route a parser could not map, and remember it for --strict."""
-    _DROPPED.append((parser, source_file, reason, what))
-    warn(f'parser {parser} ({source_file}): dropped [{reason}]: {what}')
-
-
-def parser_drops():
-    """How many routes the parsers dropped since the last reset."""
-    return len(_DROPPED)
 
 
 # Where a colliding entry point takes its label and its kind from: a hand-written
@@ -68,8 +54,9 @@ def _parser_routes(parsed):
     """Map (file index, symbol) -> the route the first parser produced for it."""
     routes = {}
     for entry in parsed:
-        if entry.get('label'):
-            routes.setdefault((entry['i'], entry.get('symbol') or ''), entry['label'])
+        route = entry.get('route') or entry.get('label')
+        if route:
+            routes.setdefault((entry['i'], entry.get('symbol') or ''), route)
     return routes
 
 
@@ -95,8 +82,10 @@ def merge_entry_points(parsed, declared, fallback):
     that keeps what every source knows about that place: the label of the most
     precedent source (declared > parsers > fallback), the first kind that is not
     'other' in that same order, the route a parser produced for it or for its class,
-    and the names of the use-cases it belongs to, in registry order. The result is
-    sorted by (kind, route or label, label, symbol, index).
+    the other routes it answers at (`also`), where an inherited one is declared (`via`,
+    `vi`, `runs`), why its symbol is not there (`broken`, and then none of those three) and
+    the names of the use-cases it belongs to, in registry order. The result
+    is sorted by (kind, route or label, label, symbol, index).
 
     `declared` and `fallback` entries carry the name of their use-case in the internal
     key 'uc' and its position in the loaded registry in the internal key 'ucpos'; both
@@ -131,6 +120,16 @@ def merge_entry_points(parsed, declared, fallback):
                 if kind != 'other' and rank < kind_rank[key]:
                     target['kind'] = kind
                     kind_rank[key] = rank
+            target = merged[at[key]]
+            for extra in ('via', 'vi', 'runs', 'broken'):
+                if entry.get(extra) is not None:
+                    target.setdefault(extra, entry[extra])
+            if entry.get('routes'):
+                target['routes'] = target.get('routes', []) + entry['routes']
+            mount = (entry.get('route') or entry['label']) if source == 'parsers' else None
+            if mount and mount != target['route'] and mount not in target.get('also', ()):
+                # The same view mounted twice is one place in the code and two addresses.
+                target.setdefault('also', []).append(mount)
             uc = entry.get('uc')
             if uc:
                 # The sources are walked declared-list-then-fallback-list, which is not
@@ -144,6 +143,9 @@ def merge_entry_points(parsed, declared, fallback):
 
     for key, index in at.items():
         merged[index]['ucs'] = sorted(ucs[key], key=ucs[key].get)
+        if 'broken' in merged[index]:       # a symbol that is not there leads nowhere
+            for extra in ('via', 'vi', 'runs'):
+                merged[index].pop(extra, None)
 
     def sort_key(entry):
         kind = entry['kind']

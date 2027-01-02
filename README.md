@@ -68,9 +68,11 @@ Every control below exists in the demo under exactly this name.
    ones on the left are the files that call it. Click a pill — `renew`, for example — and
    the panel lists *Calls* and *Called by* from the extraction, across files. This is the second source of information: what the code says,
    with no curation. Comparing it with the hop list is how a reviewer checks a use-case.
-4. **Follow an entry point.** In *Entry points*, click *POST /api/books/{id}/borrow*.
+4. **Follow an entry point.** In *Entry points*, type `/api/books/12/borrow` in the
+   filter, or open the routes of the view with its `▾`, and click
+   *POST /api/books/{id}/borrow*.
    The breadcrumb gains `entry point: … ×`, the *Flow* scene switches to a **call tree**
-   rooted at the view (depth 3, breadth-first over extracted calls), and the right panel
+   rooted at that method of the view (depth 3, breadth-first over extracted calls), and the right panel
    lists the use-cases that enter there. A call tree and a use-case Flow look alike but
    are different things: the tree is mechanical and exhaustive up to its depth, the
    use-case is a person's selection. Click the `×` on the crumb and Flow falls back to the
@@ -143,11 +145,12 @@ Verified against the current pipeline and viewer; the details, with commands, ar
   git history of the registry file.
 - **Changing the code does not change a status.** The pipeline copies `status` verbatim
   on every build. What it does detect, on stderr, is a hop whose **file** no longer
-  exists (the hop is dropped, and `--strict` turns that into exit code 3) and a hop
-  whose **symbol** is no longer declared in that file (a warning; the hop still counts
-  and still draws, and `--strict` does not fail on it). A method that was renamed
-  therefore shows up as a warning you must read, under a status that still says
-  `human-verified`.
+  exists (the hop is dropped) and a hop whose **symbol** is no longer declared in that
+  file (the hop still counts and still draws). `--strict` turns the first into exit
+  code 3, and the second too when the file is Python; in another language a method
+  that was renamed is a warning you must read, under a status that still says
+  `human-verified`. **A build without `--strict` stops neither; the
+  [freshness gate](#keep-the-registry-honest-in-ci) does.**
 - **The commit and date in the header are config values**, typed into
   `config/<repo>.json`. Nothing reads git. Updating them when you rebuild is part of
   the maintenance routine, not automatic.
@@ -160,6 +163,46 @@ is a small, versioned, diffable claim, and the map gives a reviewer the extracte
 edges to check it against. The tool does not verify authorship, prove that a use-case
 is complete, or keep it fresh on its own.
 
+## Keep the registry honest in CI
+
+A use-case that cites a deleted file and still says `human-verified` is worse than no
+use-case. `pipeline/check.py` fails when that happens. It needs Python and git, no Node and
+no extraction, so it is cheap enough for a commit hook. In the repository that holds the
+registry:
+
+```yaml
+# .pre-commit-config.yaml
+repos:
+  - repo: https://github.com/devanomaly/matryoshker
+    rev: <commit SHA>
+    hooks:
+      - id: matryoshker-check        # reads docs/matryoshker/usecases.json by default
+```
+
+```yaml
+# a GitHub Actions job
+steps:
+  - uses: actions/checkout@v4
+  - uses: devanomaly/matryoshker@<commit SHA>
+```
+
+Pin a commit you have read, not a branch: this code runs in your CI. Both read
+`docs/matryoshker/usecases.json` by default and take the same options: the hook as `args`,
+the action as inputs named after the flags (`repo`, `ucs`, `config`, `exclude`, `lock`,
+`require-lock`, `html`). `--seal` has no input: it writes the lock, and is run by hand.
+
+It fails when a hop, a frame or an entry point names a file or a symbol the code no longer
+has, whatever the status. Fixing the citation is one way out; marking the use-case
+`outdated` is the other, and it shows on the map.
+
+That catches what was removed or renamed. To also catch code that *changed* under a verified
+use-case, run `python pipeline/check.py --seal` once and commit the
+`usecases.lock.json` it writes: from then on, editing a cited function fails the check until
+someone re-reads the use-case and seals it again. With `--require-lock` (`require-lock: true`
+in the action), deleting that file fails too. It is opt-in because it asks for that work
+on every change. Neither one can tell whether the explanation is right.
+Reference: section 10.7 of the [data contract](docs/data-contract.md).
+
 ## What is extracted, what you supply
 
 | Automatic (extracted, or derived by the viewer from the embedded data) | Comes from you or an agent (curated) |
@@ -168,7 +211,7 @@ is complete, or keep it fresh on its own.
 | import edges between files | use-case name, actor, goal, status |
 | classes, methods, functions with line ranges | the hops: which symbols, in what order, one role each |
 | call edges: followed through the syntax tree in Python, matched by name in other languages | business rules, tests, failure paths (documentation-only fields) |
-| HTTP routes, when a route parser is configured (Django/DRF today) | declared entry points (a command, an event, a scheduled job, a route the parser missed) |
+| HTTP routes and the method each one runs, when a route parser is configured (Django/DRF today) | declared entry points (a command, an event, a scheduled job, a route the parser missed) |
 | the *Stars* ranking, the reverse index file → use-cases, the call trees (derived in the viewer; the first two also read the registry) | the header's `commit` and `date` |
 
 ## What the viewer offers
@@ -189,7 +232,8 @@ More:
 - a reverse index **file → use-cases**: clicking a file lists the UCs that pass through
   it (linked by file, not by route) and jumps back to each one;
 - a status dropdown in the UC panel (local draft, see above);
-- search by file/class/method and a toggle to reveal `muted` categories (tests, hidden
+- a ranked search over routes, use-cases, files, classes and methods — a pasted URL finds
+  its route — and a toggle to reveal `muted` categories (tests, hidden
   by default);
 - Obsidian-style node dragging: Context and Symbols always, Packages only with an active
   UC. Layout is saved to `localStorage` per commit — **per UC** in Packages, per scene
@@ -268,10 +312,10 @@ the data contract).
 
 ## Known limits
 
-- The only bundled entry-point parser is Django/DRF-specific
-  (`router.register` + `path(...as_view)`); other frameworks need a new parser
-  (section 6.3 of the data contract). Without one, entry points come only from the
-  registry.
+- The only bundled entry-point parser is Django/DRF-specific. It reads the url
+  configuration from source (section 6.4 of the data contract), so routes computed at run
+  time are missed. Other frameworks need a new parser (section 6.3); without one, entry
+  points come only from the registry.
 - Extraction requires Node 22+; the extractor is vendored under `extractor/` (a minimal
   derivative of Understand-Anything's phase-1, MIT, commit pinned in `extractor/NOTICE`
   — no external clone, no TypeScript build step at use time). QUICKSTART lists the
@@ -279,11 +323,6 @@ the data contract).
 - In Python, a call is followed through imports, inheritance and local names (section 8.2
   of the data contract). A call on an untyped parameter, or through a computed name, makes
   no edge: a missing edge does not prove that nothing is called.
-- An entry point cited through a class that only inherits the method (`app.py:Sub.hook`,
-  with `hook` declared in a base class) draws a call tree of one box: the
-  citation is not followed to the class that declares the method. The build says
-  `unverified symbol` for it only where the same citation is also a hop. Pull request
-  #29 starts the tree at the declaring method.
 - The other languages the extractor parses go through a name matching tuned for Python:
   edges are noisier (their builtins are not skipped) or thinner (`this.method()` resolves
   on `this`). Files, imports, symbols and
@@ -299,9 +338,9 @@ the data contract).
 - A map is a snapshot of one build. Keeping it fresh per branch requires generating the
   HTML in CI and hosting it; the bundled Pages workflow does that for `main` of this
   repository only.
-- Freshness of the registry is a human routine (see the labels section and
-  [CONTRIBUTING.md](CONTRIBUTING.md#keeping-a-registry-current)); the CI gate that would
-  re-check citations on every PR is on the roadmap, not implemented.
+- The [freshness gate](#keep-the-registry-honest-in-ci) checks citations, not meaning.
+  Whether the roles, the order and the rules still hold is a human routine
+  ([CONTRIBUTING.md](CONTRIBUTING.md#keeping-a-registry-current)).
 
 ## Where it sits among other tools
 
@@ -321,10 +360,8 @@ visualization layer over plain JSON files you keep in your own repository.
    hops built by **autocomplete over the graph itself** (file:symbol validated at
    selection time — this removes the unverified-symbol problem at the source), producing
    a JSON snippet ready for a PR against the registry.
-2. A CI freshness gate for the registries (hops/citations re-resolved against the graph
-   on every PR).
-3. Per-branch generation in CI (real branch-preview builds).
-4. Entry-point parsers for more frameworks.
+2. Per-branch generation in CI (real branch-preview builds).
+3. Entry points for more frameworks, starting with a neutral source: an OpenAPI document.
 
 See [docs/ROADMAP.md](docs/ROADMAP.md) for these as candidate issues. Documentation in
 Portuguese: [docs/pt-BR/README.md](docs/pt-BR/README.md).

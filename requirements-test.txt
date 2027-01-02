@@ -1,0 +1,9 @@
+# What the test matrix installs. pytest is enough to run the suite: Django and the REST
+# framework are only what tests/test_truth_django.py compares the parser with, and it is
+# skipped without them. The pipeline itself needs neither (docs/data-contract.md, principle 1).
+#
+# Pinned exactly because that test also compares a table of framework classes with the
+# sources of these versions. Django 5.2 is the last one that runs on Python 3.10.
+pytest>=7.0
+Django==5.2.20
+djangorestframework==3.18.3

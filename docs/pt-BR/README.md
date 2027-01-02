@@ -164,10 +164,10 @@ Verificado contra o pipeline e o viewer atuais; os detalhes, com comandos, estã
 - **Mudar o código não muda um status.** O pipeline copia `status` como está a cada
   build. O que ele detecta, em stderr, é um hop cujo **arquivo** não existe mais (o hop
   é descartado, e `--strict` transforma isso em código de saída 3) e um hop cujo
-  **símbolo** não está mais declarado naquele arquivo (um aviso; o hop continua contando
-  e sendo desenhado, e `--strict` não falha por ele). Um método renomeado aparece,
-  portanto, como um aviso que você precisa ler, sob um status que ainda diz
-  `human-verified`.
+  **símbolo** não está mais declarado naquele arquivo (o hop continua contando e sendo
+  desenhado). `--strict` também sai com código 3 nesse segundo caso quando o arquivo é
+  Python e o build o leu (`--repo`); em outra linguagem, um método renomeado é um aviso
+  que você precisa ler, sob um status que ainda diz `human-verified`.
 - **O commit e a data do cabeçalho são valores do config**, digitados em
   `config/<repo>.json`. Nada lê o git. Atualizá-los quando você reconstrói faz parte da
   rotina de manutenção, não é automático.
@@ -190,14 +190,15 @@ e, aplicada a uma entrada, na seção 9 de [first-use-case.md](first-use-case.md
 | arestas de import entre arquivos | nome, ator, objetivo e status do use-case |
 | classes, métodos, funções com faixas de linha | os hops: quais símbolos, em que ordem, um papel cada |
 | arestas de chamada: seguidas pela árvore sintática em Python, por nome nas outras linguagens | regras de negócio, testes, caminhos de falha (campos só de documentação) |
-| rotas HTTP, quando há parser de rotas configurado (só Django/DRF hoje) | pontos de entrada declarados (um comando, um evento, um job agendado, uma rota que o parser não pegou) |
+| rotas HTTP e o método que cada uma executa, quando há parser de rotas configurado (só Django/DRF hoje) | pontos de entrada declarados (um comando, um evento, um job agendado, uma rota que o parser não pegou) |
 | o ranking *Stars*, o índice reverso arquivo → use-cases, as árvores de chamadas (derivados no viewer; os dois primeiros também leem o registro) | o `commit` e a `date` do cabeçalho |
 
 ## Limites conhecidos
 
-- O único parser de pontos de entrada é específico de Django/DRF (`router.register` +
-  `path(...as_view)`); outros frameworks precisam de um parser novo (seção 6.3 do
-  contrato). Sem parser, os pontos de entrada vêm só do registro.
+- O único parser de pontos de entrada é específico de Django/DRF. Ele lê a configuração de
+  URLs pelo código-fonte (seção 6.4 do contrato), então rotas calculadas em tempo de
+  execução ficam de fora. Outros frameworks precisam de um parser novo (seção 6.3); sem
+  parser, os pontos de entrada vêm só do registro.
 - A extração exige Node 22+; o extractor é vendorado em `extractor/` (derivado mínimo da
   fase-1 do Understand-Anything, MIT, commit pinado em `extractor/NOTICE`). O QUICKSTART
   lista as linguagens que ele analisa.
@@ -211,7 +212,10 @@ e, aplicada a uma entrada, na seção 9 de [first-use-case.md](first-use-case.md
   moram no arquivo do próprio seletor não aparece lá — a cena Fluxo mostra.
 - Um mapa é um snapshot de um build. Mantê-lo fresco por branch exige gerar o HTML no CI
   e hospedar; o workflow de Pages incluído faz isso só para o `main` deste repositório.
-- A frescura do registro é uma rotina humana; o gate de CI que reconferiria as citações
-  a cada PR está no roadmap ([`docs/ROADMAP.md`](../ROADMAP.md)), não implementado.
+- `pipeline/check.py` (hook de pre-commit e action do GitHub, veja *Keep the registry
+  honest in CI* no [README em inglês](../../README.md)) falha quando um use-case cita um
+  arquivo ou símbolo que não existe mais. O caminho citado vale como está escrito: um
+  arquivo de mesmo nome em outra pasta não o substitui. Se os papéis, a ordem e as regras continuam
+  verdadeiros é uma rotina humana.
 
 Roadmap, atribuição do extractor e licença (MIT): veja o [README em inglês](../../README.md).

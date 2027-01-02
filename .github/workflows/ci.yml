@@ -40,10 +40,13 @@ jobs:
         run: npm ci --ignore-scripts
 
       - name: Install test dependencies
-        run: pip install pytest
+        run: pip install -r requirements-test.txt
 
       - name: Run the test suite
         run: python -m pytest -q tests
+
+      - name: The bundled registry still describes the bundled code
+        run: python pipeline/check.py --repo examples/sample-drf --ucs examples/sample-drf/usecases.json
 
   # Builds the demo map with both bundled configs and drives it in a real browser, so a
   # reviewer can download the HTML and read the metrics table instead of trusting numbers
@@ -84,6 +87,25 @@ jobs:
       # is `visual-review/` at the repository root, which .gitignore covers.
       - name: Build the demo maps and run the visual-review harness
         run: python tools/visual_review.py run --out "$RUNNER_TEMP/visual-review"
+
+      # The same browser then checks a finished map against requests that really ran
+      # (tests/test_viewer_truth.py). That test writes a small Django project and maps it
+      # from scratch, so unlike the harness above it needs Node, the extractor and the
+      # frameworks of requirements-test.txt. -rs prints a skip: there should be none here.
+      - name: Set up Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install extractor dependencies
+        working-directory: extractor
+        run: npm ci --ignore-scripts
+
+      - name: Install the frameworks the map is compared with
+        run: pip install -r requirements-test.txt
+
+      - name: The map in a browser against requests that really ran
+        run: python -m pytest -q -rs tests/test_viewer_truth.py
 
       - name: Metrics table into the job summary
         if: always()

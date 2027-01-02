@@ -81,6 +81,27 @@ finally:
 print(json.dumps(calls))
 '''
 
+RUN_REQUESTS = WATCH + '''
+os.environ["DJANGO_SETTINGS_MODULE"] = "settings"
+import django
+django.setup()
+from django.test import RequestFactory
+from django.urls import resolve
+out = []
+for verb, address in json.loads(sys.argv[1]):
+    calls, match = [], resolve(address)
+    request = getattr(RequestFactory(), verb.lower())(address)
+    sys.setprofile(watching(calls))
+    try:
+        response = match.func(request, *match.args, **match.kwargs)
+    finally:
+        sys.setprofile(None)
+    view = match.func
+    out.append({"status": response.status_code, "calls": calls,
+                "answers": f"{view.cls.__name__}.{view.actions[verb.lower()]}"})
+print(json.dumps(out))
+'''
+
 
 def python(root, script, *args):
     done = subprocess.run([sys.executable, '-c', script, *args], cwd=root,
@@ -471,9 +492,447 @@ process.stdout.write(JSON.stringify({{callers, boxes: read(entryStarts(INDEX, {{
             [call for call in under if call[0] is not None or call[1] == ('app.py', root)])
 
 
+# ---------------------------------------------------------------- a Django project, end to end
+
+SITE = {'settings.py': (
+    'SECRET_KEY = "x"\nROOT_URLCONF = "urls"\nALLOWED_HOSTS = ["*"]\n'
+    'INSTALLED_APPS = ["django.contrib.contenttypes", "django.contrib.auth", "rest_framework"]\n'),
+    'urls.py': '''
+from django.urls import include, path
+from rest_framework.routers import SimpleRouter
+
+import basex
+import mount
+
+router = SimpleRouter()
+router.register("d", mount.D, basename="d")
+router.register("b", basex.B, basename="b")
+router.register("sub", mount.Sub, basename="sub")
+router.register("base", basex.Base, basename="base")
+router.register("peer", mount.Peer, basename="peer")
+urlpatterns = [path("", include(router.urls))]
+''', 'basex.py': '''
+from django.http import HttpResponse
+from rest_framework import viewsets
+
+from tools import bad
+
+
+class A(viewsets.ViewSet):
+    def go(self):
+        return bad()
+
+
+class B(A):
+    def list(self, request):
+        return HttpResponse(super().go())
+
+
+class Base(viewsets.ViewSet):
+    def list(self, request):
+        return HttpResponse(self.render())
+
+    def render(self):
+        return self.go()
+
+    def go(self):
+        return bad()
+''', 'mount.py': '''
+from django.http import HttpResponse
+
+from basex import A, B, Base
+from tools import good, plain
+
+
+class C(A):
+    def go(self):
+        return good()
+
+
+class D(B, C):
+    pass
+
+
+class Sub(Base):
+    def go(self):
+        return good()
+
+
+class Peer(Base):
+    def list(self, request):
+        return HttpResponse(Base().go() + self.render())
+
+    def go(self):
+        return plain()
+''', 'tools.py': '''
+def bad():
+    return "bad"
+
+
+def good():
+    return "good"
+
+
+def plain():
+    return "plain"
+'''}
 CONFIG = {'repo': 'site', 'commit': '0000000', 'date': '2026-01-01', 'lang': 'en',
           'categories': [{'id': 'code', 'label': 'Code'}], 'rules': [], 'fallback_category': 'code',
           'test_category': 'code', 'entry_points': {'parsers': [{'name': 'django-drf', 'files': []}]}}
+# request, the method Django hands it to, and the functions of tools.py it ends in. Between
+# them they make every call the project has, so its `Called by` lists are closed.
+REQUESTS = [('GET', '/d/', 'D.list', {'good'}), ('GET', '/sub/', 'Sub.list', {'good'}),
+            ('GET', '/base/', 'Base.list', {'bad'}), ('GET', '/peer/', 'Peer.list', {'bad', 'plain'}),
+            ('GET', '/b/', 'B.list', {'bad'})]
+
+
+@pytest.fixture(scope='module')
+def site(tmp_path_factory):
+    """The project, what each request ran in it, and its map as one HTML page."""
+    pytest.importorskip('django')
+    pytest.importorskip('rest_framework')
+    skip_without_node()
+    root, out = tmp_path_factory.mktemp('site'), tmp_path_factory.mktemp('built')
+    write(root, SITE)
+    at, classes = declared(SITE)
+    ran = python(root, RUN_REQUESTS, json.dumps([r[:2] for r in REQUESTS]))
+    for (_, _, answers, ends), one in zip(REQUESTS, ran):
+        one['calls'] = named(one['calls'], at)
+        assert (one['status'], one['answers']) == (200, answers)
+        assert {s for _, (path, s), _ in one['calls'] if path == 'tools.py'} == ends
+    (out / 'config.json').write_text(json.dumps(CONFIG), encoding='utf-8')
+    built = subprocess.run(
+        [sys.executable, os.path.join(REPO_ROOT, 'pipeline', 'build.py'), '--repo', str(root),
+         '--config', str(out / 'config.json'), '--out', str(out / 'map.html'),
+         '--extract-out', str(out / 'extract'), '--strict'],
+        capture_output=True, text=True, encoding='utf-8')
+    assert built.returncode == 0, built.stderr
+    page = (out / 'map.html').read_text(encoding='utf-8')
+    data = json.loads(viewer_node.EMBEDDED.search(page).group(2))
+    return {'page': page, 'ran': ran, 'classes': classes,
+            'all': [call for one in ran for call in one['calls']],
+            'runs': {entry['symbol']: {(data['files'][at]['p'], symbol) for at, symbol in entry.get('runs', ())}
+                     for entry in data['entry_points']}}
+
+
+@pytest.mark.parametrize('request_at', range(len(REQUESTS)))
+def test_the_page_opens_what_answered_and_draws_what_ran(site, request_at):
+    """The functions of the built page, under node, on the data embedded in that page."""
+    verb, address, answers, _ = REQUESTS[request_at]
+    page = site['page']
+    depth, kids = re.search(r'const TREE_DEPTH\s*=\s*(\d+),\s*TREE_KIDS\s*=\s*(\d+)', page).groups()
+    said = viewer_node.node(f'''const DATA = {viewer_node.EMBEDDED.search(page).group(2)}, FILES = DATA.files, CALLS = DATA.calls;
+const DEPTH = {depth}, KIDS = {kids};
+{viewer_node.block('graph core', page)}{READ}
+const hit = rankSearch(searchEntries(FILES, DATA.entry_points, DATA.ucs, i => false, DATA.outside_routes), {json.dumps(f"{verb} {address}")})[0];
+const entry = DATA.entry_points[hit.j];
+process.stdout.write(JSON.stringify({{kind: hit.k, symbol: entry.symbol, callers, boxes: read(entryStarts(INDEX, entry))}}));''')
+    assert (said['kind'], said['symbol']) == ('ep', answers)
+    compare(*as_tuples(said), site['classes'], site['ran'][request_at]['calls'], site['all'],
+            site['runs'][answers])
+
+
+# Typing in the search box and reading the screen. `Called by` is read off the panel of each
+# symbol, which the search opens too.
+BROWSE = '''async ([query, symbols]) => {
+  const files = JSON.parse(document.getElementById('data').textContent).files;
+  const input = document.getElementById('search'), results = document.getElementById('results');
+  const type = text => { input.value = text; input.dispatchEvent(new Event('input', {bubbles: true})); };
+  type(query);
+  input.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', bubbles: true}));
+  const detail = document.getElementById('dbody');
+  const out = {symbol: (detail.querySelector('.sym') || {}).textContent, callers: {},
+               shown: results.style.display,
+               boxes: [...document.querySelectorAll('#map g[data-i] title')].map(t => t.textContent.split('\\n'))};
+  for (const [path, symbol] of symbols){
+    type(symbol);
+    const row = [...results.querySelectorAll('button[data-z]')].find(b =>
+      b.querySelector('.p') && b.querySelector('.p').textContent === path && b.lastChild.previousSibling.textContent === symbol);
+    if (!row){ out.callers[path + ' ' + symbol] = null; continue; }
+    row.click();
+    const lists = detail.querySelectorAll('ul');
+    out.callers[path + ' ' + symbol] = [...lists[1].querySelectorAll('li')].map(li => {
+      const a = li.querySelector('a.symlink');
+      return [a.dataset.opensym ? files[+a.dataset.opensym].p : path, a.dataset.sym || a.dataset.selsym,
+              li.textContent];
+    });
+  }
+  return out;
+}'''
+
+
+@pytest.fixture(scope='module')
+def browser():
+    sync_api = pytest.importorskip('playwright.sync_api')
+    with sync_api.sync_playwright() as pw:
+        try:
+            chromium = pw.chromium.launch(
+                executable_path=os.environ.get('MATRYOSHKER_CHROMIUM') or None,
+                args=['--no-sandbox', '--disable-dev-shm-usage'])
+        except sync_api.Error:
+            pytest.skip('no Chromium available to Playwright')
+        yield chromium
+        chromium.close()
+
+
+def opened(browser, html, errors):
+    """The map in a tab. It is handed over in memory: no file is opened, nothing leaves."""
+    page = browser.new_page()
+    page.on('pageerror', lambda error: errors.append(str(error)))
+    page.route('**/*', lambda route: route.fulfill(
+        status=200, content_type='text/html; charset=utf-8', body=html)
+        if route.request.url == 'http://map.test/' else route.abort())
+    page.goto('http://map.test/')
+    return page
+
+
+def changed(html, change):
+    """The map with its embedded data changed in place by `change`."""
+    data = viewer_node.EMBEDDED.search(html)
+    embedded = json.loads(data.group(2))
+    change(embedded)
+    return html.replace(data.group(2), json.dumps(embedded).replace('<', '\\u003c'))
+
+
+def file_at(embedded, path):
+    return [f['p'] for f in embedded['files']].index(path)
+
+
+def on_screen(seen, classes):
+    """What BROWSE read, as `compare` takes it. A box says its file, then its symbols: a
+    method says the class of its object after its name when that is not its own class,
+    and a mention ends with a line in brackets. A row of `Called by` says the same way
+    which classes it holds for. Only the name of a class is on screen."""
+    said = re.compile(r'when the object is a ([\w, ]+)')
+
+    def own(path, sym):
+        return sym.split('.')[0] if '.' in sym or (path, sym) in classes else None
+    boxes = [(lines[0], [(text.split(' · ')[0], (said.search(text) or [0, own(lines[0], text)])[1])
+                         for text in lines[1:] if not text.startswith('(')],
+              lines[-1].startswith('(')) for lines in seen['boxes']]
+
+    def callers(symbol):
+        listed = seen['callers'][' '.join(symbol)]
+        assert listed is not None, f'the search does not find {symbol}'
+        return [(path, name, said.search(text).group(1).split(', ') if said.search(text) else [])
+                for path, name, text in listed if 'mentioned' not in text]
+    return boxes, callers
+
+
+@pytest.mark.parametrize('request_at', range(len(REQUESTS)))
+def test_the_browser_opens_what_answered_and_draws_what_ran(site, browser, request_at):
+    verb, address, answers, _ = REQUESTS[request_at]
+    calls = site['ran'][request_at]['calls']
+    errors = []
+    page = opened(browser, site['page'], errors)
+    wanted = sorted({callee for _, callee, _ in calls}
+                    | {(path, s.split('.')[0]) for _, (path, s), _ in calls if s.endswith('.__init__')})
+    seen = page.evaluate(BROWSE, [f'{verb} {address}', wanted])
+    page.close()
+    assert errors == []
+    assert (seen['symbol'], seen['shown']) == (answers, 'none')
+    boxes, callers = on_screen(seen, site['classes'])
+    assert boxes, 'no call tree on screen'
+    compare(boxes, callers, site['classes'], calls, site['all'], site['runs'][answers])
+
+
+# Routes as a parser writes them when the text of an address does not say what it takes
+# (data-contract 6.1): a rule as the fourth item, and addresses answered outside the map.
+RULES = [('GET /obj/<pk>/', 'bad', [[90, '/obj/<pk>/', ['GET'], r'obj/(\d+)/']]),
+         ('GET /obj/<slug:name>/', 'good', [[91, '/obj/<slug:name>/', ['GET']]]),
+         ('GET /same/', 'plain', [[93, '/same/', ['GET']]]),
+         ('GET /odd/<x>/', 'bad', [[94, '/odd/<x>/', ['GET'], '']]),
+         ('GET /odd/<slug:x>/', 'good', [[95, '/odd/<slug:x>/', ['GET']]]),
+         ('GET /Case/', 'bad', [[96, '/Case/', ['GET']]]), ('GET /case/', 'good', [[97, '/case/', ['GET']]]),
+         ('GET /bar/', 'bad', [[98, '/bar/', ['GET']]]), ('GET /bar', 'good', [[99, '/bar', ['GET']]])]
+TYPE = '''([text, keys]) => {
+  const input = document.getElementById('search'), results = document.getElementById('results');
+  document.getElementById('dbody').innerHTML = '';
+  input.value = text;
+  input.dispatchEvent(new Event('input', {bubbles: true}));
+  const rows = [...results.querySelectorAll('button[data-z]')].map(b => [b.className, b.textContent]);
+  for (const key of keys) input.dispatchEvent(new KeyboardEvent('keydown', {key, bubbles: true}));
+  return {rows, open: results.style.display === 'block',
+          symbol: (document.querySelector('#dbody .sym') || {}).textContent || null,
+          why: (document.querySelector('#dbody .brokenrow') || {}).textContent || null,
+          boxes: document.querySelectorAll('#world g[data-i]').length,
+          drawn: [...document.querySelectorAll('#world text')].map(t => t.textContent)};
+}'''
+
+
+def test_the_browser_says_where_an_address_goes_before_it_opens_anything(site, browser):
+    def more_routes(embedded):
+        tools = file_at(embedded, 'tools.py')
+        embedded['entry_points'] += [{'label': label, 'kind': 'http', 'i': tools, 'symbol': symbol,
+                                      'route': routes[0][1], 'ucs': [], 'routes': routes}
+                                     for label, symbol, routes in RULES]
+        # a citation of a name the file does not have, as the pipeline marks it
+        embedded['entry_points'].append({'label': 'Wipes the disk', 'kind': 'other', 'i': tools,
+                                         'symbol': 'gone', 'route': None, 'ucs': [], 'broken': 'no_symbol'})
+        embedded['outside_routes'] = [[92, '/same/', []]]
+    errors = []
+    page = opened(browser, changed(site['page'], more_routes), errors)
+
+    def typed(text, *keys):
+        return page.evaluate(TYPE, [text, list(keys)])
+    assert typed('/obj/42/', 'Enter')['symbol'] == 'bad'
+    assert typed('/obj/foo/', 'Enter')['symbol'] == 'good'
+    # what answers is first; the other only looks like the address
+    assert [text for _, text in typed('/obj/foo/')['rows']] == [
+        'entry pointGET /obj/<slug:name>/tools.py', 'entry pointGET /obj/<pk>/tools.py']
+    # the case and the slash at the end are part of an address
+    assert [typed(address, 'Enter')['symbol'] for address in ('GET /case/', 'GET /Case/', '/bar/', '/bar')] == [
+        'good', 'bad', 'bad', 'good']
+    # nothing takes the address as it was typed: the list says so, and Enter alone opens nothing
+    near = typed('GET /CASE/', 'Enter')
+    assert near['rows'][0] == ['note on', '!nothing on this map is known to answer exactly GET /CASE/: '
+                                          'what follows only looks like it']
+    assert [text for _, text in near['rows'][1:]] == [
+        'entry pointGET /Case/tools.py', 'entry pointGET /case/tools.py']
+    assert (near['open'], near['symbol']) == (True, None)
+    assert typed('GET /CASE/', 'ArrowDown', 'Enter')['symbol'] == 'bad'
+    # code outside the map answers first: the list says so, and Enter alone opens nothing
+    outside = typed('/same/', 'Enter')
+    assert outside['rows'][0] == ['note on', '!/same/ is answered by code outside this map']
+    assert (outside['open'], outside['symbol']) == (True, None)
+    assert typed('/same/', 'ArrowDown', 'Enter')['symbol'] == 'plain'
+    # a rule that could not be written: its route may answer, and the next one may too
+    unsure = typed('GET /odd/x/', 'Enter')
+    assert unsure['rows'][0][1] == '!GET /odd/<x>/ may answer this address first: its pattern could not be read'
+    assert [text for _, text in unsure['rows'][1:]] == [
+        'entry pointGET /odd/<x>/tools.py', 'entry pointGET /odd/<slug:x>/tools.py']
+    assert (unsure['open'], unsure['symbol']) == (True, None)
+    # an entry point that cites a name its file does not have says so, and has no tree:
+    # the calls of the rest of the file are not its calls
+    broken = typed('gone', 'Enter')
+    assert (broken['symbol'], broken['why'], broken['boxes']) == (
+        'gone', 'the file does not declare this name', 0)
+    assert broken['drawn'][1:] == ['the file does not declare this name']
+    assert typed('/obj/42/', 'Enter')['boxes'] == 1
+    page.close()
+    assert errors == []
+
+
+# ---------------------------------------------------------------- selections, as a reader makes them
+
+STORY = 'Reader lists what is there'
+EMBEDDED = "() => JSON.parse(document.getElementById('data').textContent)"
+
+
+def with_stories(embedded):
+    """Two use-cases as the pipeline writes them (data-contract 7.4). The only hop of the
+    second is in basex.py, and its stack goes on into tools.py, which no hop cites."""
+    frame = {'e': 'call', 'r': '', 'reg': '', 'st': 'inferred', 'en': '', 'sr': '', 'why': '', 'ok': True}
+    base, tools = file_at(embedded, 'basex.py'), file_at(embedded, 'tools.py')
+    story = {'actor': 'Reader', 'goal': '', 'seam': False, 'rules': [], 'status': 'inferred'}
+    embedded['ucs'] = [
+        dict(story, name='Reader borrows', hops=[{'i': file_at(embedded, 'mount.py'), 's': 'Sub.go', 'r': 'lends'}]),
+        dict(story, name=STORY, hops=[{'i': base, 's': 'Base.list', 'r': 'answers'}], frames=[
+            dict(frame, id='S1', parent=None, e='entry', i=base, s='Base.list', d=0, proof='entry'),
+            dict(frame, id='S2', parent='S1', i=tools, s='bad', d=1, proof='import')])]
+
+
+CHOOSE_STORY = '#uclist .uc[data-j="1"]'
+
+
+@pytest.fixture
+def stories(site, browser):
+    """The map of the site with those use-cases, in a tab. No error of the page goes unseen."""
+    errors = []
+    page = opened(browser, changed(site['page'], with_stories), errors)
+    yield page
+    page.close()
+    assert errors == []
+
+
+def test_the_browser_draws_in_flow_the_selection_made_last(stories):
+    """A use-case, an entry point and a call tree may be chosen one over the other. Flow draws
+    the one chosen last, falls back on what is left when that one is cleared, and has its
+    crumb for as long as there is something to draw (data-contract 13.4)."""
+    page = stories
+    first = int(page.get_attribute('#eplist .ep >> nth=0', 'data-ep'))
+    entry = page.evaluate(EMBEDDED)['entry_points'][first]['label']
+
+    def title():
+        return page.text_content('#world .classhdr')
+    assert not page.is_visible('#bflow')
+    page.click('#eplist .ep >> nth=0')
+    page.click('#bflow')
+    assert entry in title()
+    # the use-case over the entry point, which stays chosen
+    page.click(CHOOSE_STORY)
+    assert title() == STORY and page.is_visible('#bep')
+    # a call tree opened from a symbol over the use-case; the entry point makes way for it
+    page.fill('#search', 'plain')
+    page.press('#search', 'Enter')
+    page.click('#dbody [data-tree="sym"]')
+    assert 'tools.py · plain' in title() and not page.is_visible('#bep')
+    # the tree is cleared: the use-case is what is left
+    page.click('#btree')
+    assert title() == STORY
+    # the entry point over the use-case, which stays chosen
+    page.click('#eplist .ep >> nth=0')
+    assert entry in title() and page.is_visible('#ucclear')
+    # cleared one by one, down to nothing to draw
+    page.click('#bep')
+    assert title() == STORY and page.is_visible('#bflow')
+    page.click('#ucclear')
+    assert STORY not in title() and not page.is_visible('#bflow')
+    assert page.locator('#world g[data-i]').count() == 0
+
+
+def test_the_browser_lists_a_use_case_under_the_files_of_its_hops_only(stories):
+    """`Use-cases passing here` is curated: the stack of a use-case adds no file to it. While
+    a use-case is chosen, the panel of any file opens with the way back to it, the only one
+    there is from a file that is only in its stack (data-contract 7.4, 13.5)."""
+    page = stories
+    embedded = page.evaluate(EMBEDDED)
+
+    def panel(path):
+        """The use-cases the panel of a file links to, and whether its first line holds one."""
+        page.click(f'#world .node[data-i="{file_at(embedded, path)}"]')
+        return page.evaluate("""() => { const body = document.getElementById('dbody');
+            return [[...body.querySelectorAll('[data-setuc]')].map(a => a.textContent),
+                    !!body.firstElementChild.querySelector('[data-setuc]')]; }""")
+    assert panel('tools.py') == [[], False]
+    assert panel('basex.py') == [[STORY], False]
+    page.click(CHOOSE_STORY)
+    assert panel('basex.py') == [[STORY, STORY], True]
+    assert panel('tools.py') == [[STORY], True]
+    assert page.text_content('#dbody > :first-child') == f'Use-case: {STORY}'
+    page.click('#dbody [data-setuc]')
+    assert (page.text_content('#dtitle'), page.text_content('#dbody strong')) == ('Use-case', STORY)
+
+
+def test_the_browser_keeps_a_stack_under_the_crumbs_when_the_window_changes(stories):
+    """A stack is read from the top: every fit pins its top under the crumbs instead of
+    centring it, a change of the window included (data-contract 13.5)."""
+    page = stories
+    page.click(CHOOSE_STORY)
+    page.click('#bflow')
+    page.click('#world [data-stacktoggle]')
+
+    def top():
+        return page.evaluate("""() => { const world = document.getElementById('world');
+            const at = world.transform.baseVal.consolidate().matrix;
+            return Math.round(world.getBBox().y * at.d + at.f); }""")
+    assert top() == 56
+    page.set_viewport_size({'width': 1000, 'height': 500})
+    page.wait_for_function('() => window.innerHeight === 500')
+    assert top() == 56
+
+
+def test_the_browser_opens_the_entry_points_and_has_no_panel_for_none(site, browser):
+    """A map with entry points shows them open; one with none has no header, no filter and
+    no list (data-contract 13.3)."""
+    errors = []
+    page = opened(browser, site['page'], errors)
+    assert page.is_visible('#ephdr:not(.closed)') and page.is_visible('#eplist .ep')
+    page.close()
+    page = opened(browser, changed(site['page'], lambda embedded: embedded.update(entry_points=[])), errors)
+    assert not any(page.is_visible(part) for part in ('#ephdr', '#epfilter', '#eplist'))
+    page.close()
+    assert errors == []
 
 
 def built(root, out, config, *more):
@@ -486,6 +945,59 @@ def built(root, out, config, *more):
         capture_output=True, text=True, encoding='utf-8')
     assert done.returncode == 0, done.stderr
     return (out / 'map.html').read_text(encoding='utf-8')
+
+
+# ---------------------------------------------------------------- an address, as it is pasted
+
+ANSWERS = ('accent', 'under', 'slash', 'escaped', 'percent', 'space', 'rest')
+PASTED_SITE = {'settings.py': 'SECRET_KEY = "x"\nROOT_URLCONF = "urls"\nALLOWED_HOSTS = ["*"]\n',
+               'urls.py': '''
+from django.urls import path, re_path
+
+import views
+
+urlpatterns = [
+    path("café/", views.accent),
+    path("café/<str:name>/", views.under),
+    path("a/b/", views.slash),
+    path("a%2Fb/", views.escaped),
+    path("100%/", views.percent),
+    path("x y/", views.space),
+    re_path(r"^(?P<rest>.*)$", views.rest),
+]
+''', 'views.py': 'from django.http import HttpResponse\n' + ''.join(
+    f'\n\ndef {name}(request, **kwargs):\n    return HttpResponse("{name}")\n' for name in ANSWERS)}
+# An address as a browser shows it, and the view that answers it: every route is tried
+# before the one that takes anything, so that one answers whatever is read another way.
+PASTED = {'/caf%C3%A9/': 'accent', '/caf%C3%A9/100%/': 'under', '/a%2Fb/': 'slash',
+          '/a%252Fb/': 'escaped', '/100%25/': 'percent', '/x%20y/': 'space', '/caf%E9/': 'rest'}
+RUN_PASTED = '''
+import json, os, sys
+os.environ["DJANGO_SETTINGS_MODULE"] = "settings"
+import django
+django.setup()
+from django.test import Client
+print(json.dumps({address: Client().get(address).content.decode() for address in json.loads(sys.argv[1])}))
+'''
+
+
+def test_the_page_reads_a_pasted_address_as_django_reads_the_request(tmp_path):
+    """Django matches its routes against the path of a request with the `%XX` of the address
+    read as UTF-8, once, and left alone where they are not. The page has to find the same
+    view for the address pasted whole, scheme and host included."""
+    pytest.importorskip('django')
+    skip_without_node()
+    root, out = tmp_path / 'site', tmp_path / 'built'
+    write(root, PASTED_SITE)
+    served = python(root, RUN_PASTED, json.dumps(list(PASTED)))
+    assert served == PASTED
+    page = built(root, out, CONFIG)
+    said = viewer_node.node(f'''const DATA = {viewer_node.EMBEDDED.search(page).group(2)};
+{viewer_node.block('graph core', page)}
+const entries = searchEntries(DATA.files, DATA.entry_points, DATA.ucs, i => false, DATA.outside_routes);
+const first = text => {{ const hit = rankSearch(entries, text)[0]; return hit.k === 'ep' ? DATA.entry_points[hit.j].symbol : hit.k; }};
+process.stdout.write(JSON.stringify(Object.fromEntries({json.dumps(list(PASTED))}.map(a => [a, first('http://map.test' + a)]))));''')
+    assert said == served
 
 
 # ---------------------------------------------------------------- a method, as it is cited
@@ -515,10 +1027,11 @@ class Sub(Base):
         return good()
 ''', 'tools.py': TOOLS}
 # What a use-case may cite as the place its story enters the code, and the class of app.py
-# Python is asked to run that method on: a method with its class, and by its name alone.
-# The last one is cited as a hop only: the first hop of a use-case that declares no entry
-# point is its entry point.
-CITED = {'app.py:Owner.work': 'Owner', 'app.py:work': 'Owner', 'app.py:step': 'Sub'}
+# Python is asked to run that method on: a method with its class, by its name alone, and
+# through a class that inherits it. The last one is cited as a hop only: the first hop of a
+# use-case that declares no entry point is its entry point.
+CITED = {'app.py:Owner.work': 'Owner', 'app.py:work': 'Owner', 'app.py:Sub.hook': 'Sub',
+         'app.py:step': 'Sub'}
 HOP_ONLY = 'app.py:step'
 RUN_CITED = WATCH + '''
 import app
@@ -569,3 +1082,87 @@ const starts = (root.starts || []).map(s => [root.i, s]).concat(root.more || [])
 process.stdout.write(JSON.stringify({{starts, callers, boxes: read(root)}}));''')
     # the tree starts where the page says the cited method is, whoever called it
     compare(*as_tuples(said), cited['classes'], calls, runs=[tuple(start) for start in said['starts']])
+
+
+# ---------------------------------------------------------------- an address a route may take
+
+DOUBT_SITE = {'settings.py': PASTED_SITE['settings.py'], 'urls.py': '''
+import os
+
+from django.urls import include, path, re_path
+from rest_framework.routers import SimpleRouter
+
+import views
+
+router = SimpleRouter()
+router.register(os.environ.get("SHELF", "books"), views.Books, basename="book")
+
+urlpatterns = [
+    path("first/", views.first),
+    path("api/", include(router.urls)),
+    path("docs/", views.docs),
+    re_path(r"^(?P<rest>.*)$", views.rest),
+]
+''', 'views.py': '''
+from django.http import HttpResponse
+from rest_framework import viewsets
+from rest_framework.response import Response
+
+
+class Books(viewsets.ViewSet):
+    def list(self, request):
+        return Response()
+
+    def retrieve(self, request, pk=None):
+        return Response()
+
+
+def first(request):
+    return HttpResponse()
+
+
+def docs(request):
+    return HttpResponse()
+
+
+def rest(request, rest=None):
+    return HttpResponse()
+'''}
+# An address and what Django resolves it to. The viewset is registered at a prefix only the
+# run knows, so the map shows its routes without knowing what they take. SETTLED are the
+# addresses no route of that router can take: one that Django tries before them answers,
+# or they are not under the mount of the router.
+DOUBT = {'/first/': 'first', '/api/books/': 'Books.list', '/api/books/7/': 'Books.retrieve',
+         '/api/7/': 'rest', '/docs/': 'docs', '/other/': 'rest'}
+SETTLED = ('/first/', '/docs/', '/other/')
+RUN_RESOLVED = '''
+import json, os, sys
+os.environ["DJANGO_SETTINGS_MODULE"] = "settings"
+import django
+django.setup()
+from django.urls import resolve
+def name(view):
+    return f"{view.cls.__name__}.{view.actions['get']}" if hasattr(view, "actions") else view.__name__
+print(json.dumps({address: name(resolve(address).func) for address in json.loads(sys.argv[1])}))
+'''
+
+
+def test_the_page_names_no_later_route_for_an_address_an_unread_one_may_take(tmp_path):
+    """Django asks its routes in order. Where one of them is on the map without its pattern,
+    the page cannot tell which addresses under its mount it takes, whatever its text looks
+    like: for those it names no route that comes later as the one that answers, and says
+    that it does not know. Everywhere else it names the view Django resolves."""
+    pytest.importorskip('rest_framework')
+    skip_without_node()
+    root, out = tmp_path / 'site', tmp_path / 'built'
+    write(root, DOUBT_SITE)
+    resolved = python(root, RUN_RESOLVED, json.dumps(list(DOUBT)))
+    assert resolved == DOUBT
+    page = built(root, out, CONFIG)
+    said = viewer_node.node(f'''const DATA = {viewer_node.EMBEDDED.search(page).group(2)};
+{viewer_node.block('graph core', page)}
+const entries = searchEntries(DATA.files, DATA.entry_points, DATA.ucs, i => false, DATA.outside_routes);
+const first = text => {{ const hit = rankSearch(entries, text)[0]; return hit.k === 'ep' ? DATA.entry_points[hit.j].symbol : hit.why; }};
+process.stdout.write(JSON.stringify(Object.fromEntries({json.dumps(list(DOUBT))}.map(a => [a, first(a)]))));''')
+    assert said == {address: view if address in SETTLED else 'unsure'
+                    for address, view in resolved.items()}

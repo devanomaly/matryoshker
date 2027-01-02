@@ -6,7 +6,43 @@ All notable changes to this project are documented in this file.
 
 ### Added
 
+- **A freshness gate for the registry.** `pipeline/check.py` fails when a use-case cites a
+  file or a symbol the code no longer has, whatever its status; marking it `outdated` is
+  the way out. It needs Python and git, no Node and no extraction. `.pre-commit-hooks.yaml`
+  and `action.yml` make it one line in another repository. Opt-in on top of it: `--seal`
+  fingerprints the code each verified use-case cites, and a later change to that code fails
+  the check until someone re-reads it; `--require-lock` makes that mandatory. Data contract,
+  section 10.7.
+- **The gate checks what a name means once its module has run**, seals every statement
+  behind it without touching a string, excuses only a use-case marked `outdated` as a whole
+  (and so does `--strict`), applies only the exclusion files the commit carries, and no
+  longer takes a comment for a symbol. The map lists the citations that broke
+  (`ucs[].broken`).
+- **One rule says what a citation resolves to**, for the build, `--strict` and the gate.
+  `--strict` now fails on a symbol a Python file does not have, and an entry point that
+  names one is marked instead of offering a call tree. `del A.run` or `A.run = None` after
+  the class takes the method away; a seal covers every test a declaration sits under and
+  which branch of each it is in, so a lock with a declaration under an `if`, a `try`, a
+  `with`, a `match` or a loop has to be sealed again. `check.py --html` compares every
+  citation as written, in order: rebuild the map once. A registry, config or lock that is
+  a symbolic link is refused.
+- **A seal covers a declaration that starts where the header of its branch ends**: a
+  decorated function that is the first statement under an `if` or a `try`, and a statement
+  written on the line of the header and continued below. A lock that cites one has to be
+  sealed again.
+- **The gate reads an exclusion pattern that ends in `/**/`, or that has a backslash before
+  a slash, as the extractor does**: `a/**/` leaves out everything under `a`, so a citation
+  into it fails the gate as it fails `--strict`, and `a\/` leaves out nothing in `a`, so a
+  citation into it passes both.
+- **The action takes `config` and `lock`**, for a config or a lock file that is not beside
+  the registry, as the hook takes `--config` and `--lock`.
+- **Search finds routes and use-cases**, ranks exact names first, finds a route from a
+  pasted URL and always says how many results it left out. The entry points panel gains a
+  filter, and the routes of one view are folded under it.
 - **The Symbols scene shows who calls the file**, not only what it calls.
+- A legend for the solid and dashed edges of the stack view, and an explanation on hover.
+- **A `hop_path_prefixes` entry written with `\` is the same folder as with `/`**: a path
+  behind it resolves, and one that also exists elsewhere is ambiguous.
 
 ### Changed
 
@@ -17,6 +53,22 @@ All notable changes to this project are documented in this file.
   assignments and the class of the object count, and the build says on stderr which names it
   left without an edge because they may mean two things. Expect more edges and different
   *Stars* on the same code.
+- **Routes say nothing where the url configuration does not decide.** A list of two
+  patterns given to `include` keeps both; a url list changed through a second name
+  (`backup = urlpatterns`), in a module or in a router's `get_urls`, is read as Python runs
+  it. A list handed to code that is not followed, an `@action` whose `detail` is computed
+  and a converter whose `to_python` may refuse are no longer guessed: the first two are
+  drops that leave an unknown in their place, the third an empty `rx`.
+- **A router that is not the REST framework's own gives no definite address.** A nested
+  router called through an alias, a subclass or keyword arguments keeps its routes under
+  the parent's registration, and the routes of any router whose constructor is a library's,
+  or the project's own `__init__`, carry an empty `rx` instead of a pattern that was
+  guessed.
+- **Search names no later route for an address an unread one may take.** A route under a
+  prefix the source does not show (a nested router, `i18n_patterns`, a viewset registered
+  at a computed prefix) says how its pattern begins (`under`, a fifth item of `routes`), and
+  for every address that begins so the page says that this route may answer first, instead
+  of naming the fallback written after it. Data contract, sections 6.1, 6.5 and 13.7.
 - **Python edges say nothing where the source does not decide.** An object made in sight
   wins over its annotation; an annotation several classes implement leaves a mention of the
   annotated class, a name bound in code that may not run makes no edge, and both are
@@ -37,19 +89,44 @@ All notable changes to this project are documented in this file.
   a mention when a `__new__` of the map, which may give another object, comes before it),
   and a class one of whose inherited methods was called is a mention there
   (`k: "ref"`, `via`), so its call tree no longer opens a constructor nothing ran.
+- **A citation means the path it says.** `old/views.py:run` used to fall back to any other
+  `views.py` when the file was gone; now it is dropped, and the reason names the other file.
+  When the cited file is missing, a file mentioned in the role no longer takes its place. A
+  bare file name is a file at the root, and with `hop_path_prefixes` a path that is two
+  files is dropped as ambiguous. A registry that relied on either has to write the whole path.
+- **The `django-drf` parser follows the whole url configuration** instead of matching two
+  regular expressions: `include()`, routers under any name, function views, `@action`,
+  nested and merged routers, real mount points from `ROOT_URLCONF`. It emits one entry per
+  method and route, in the order Django tries them, and leaves out (and names on stderr)
+  the ones Django never reaches. `files` may be empty; `route_prefix` now applies only to
+  files the project does not mount. Expect more entry points.
+- **A route says what its address takes.** Where the address alone would mislead, a route
+  carries a pattern that Python and JavaScript read alike, and addresses answered outside
+  the project come in their place as `outside_routes`. A router's own `get_urls`, list
+  changes by place and constants in `include` are followed like Django runs them; what
+  cannot be followed is a drop, never a silence or a failed build. Data contract, 6.4, 6.5.
 - **The call tree of an entry point starts at its method.** Two actions of the same view no
   longer draw the same tree. A name that is only mentioned is a leaf on a dashed line and is
-  not followed as a call.
+  not followed as a call. It opens at a readable size.
 - **A call tree follows the class of the object.** Where the code of a base class says
   `self.go()`, the tree of a subclass draws the `go` of that subclass and not the other one
-  as well, at any depth, and *Called by* names the classes each call holds for.
+  as well, at any depth, and *Called by* names the classes each call holds for. A pasted
+  address opens the first route that really takes it, and the search says so when that
+  route is outside the map or cannot be read.
+- **The search claims an address only when a route takes it as typed**, case and final
+  slash included; otherwise its first line says that what follows only looks like it. An
+  entry point that cites a name its file does not have says why and draws no tree, and two
+  classes of one name in two files no longer share a call tree.
 
 ### Fixed
 
-- A Python method cited as an entry point by its name alone (`app.py:work`) and with its
-  class (`app.py:Owner.work`) made two entries. It is one entry, written `Owner.work`, and
-  its call tree starts at that method.
+- An entry point cited by the name of a method alone (`app.py:work`), or through a class
+  that inherits the method (`app.py:Sub.hook`), drew a call tree of one box. The first is
+  one entry with `Owner.work`; the second says where the method is declared and starts there.
+- A pasted address with `%XX` in it (`/caf%C3%A9/`) was matched as written, not as the
+  framework reads it, and opened the route that takes anything instead of `café/`.
 - A class declared under `if`, `try` or `with` at module level was missing from the map.
+- A name in the code containing `<!--<script>` stopped the map from opening.
 
 ## [1.5.0] - 2026-09-18
 
