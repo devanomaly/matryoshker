@@ -39,6 +39,9 @@ LEAD_TRIM = re.compile(r'\s*[(\[{]*\s*$')
 # en dash (U+2013) or a plain hyphen.
 TAIL_TRIM = re.compile('^' + r'\s*[)\]}]*\s*(?:[' + chr(0x2014) + chr(0x2013) + r'-]\s*)?')
 
+# A role separator between two paths (data-contract 5.1): what follows it is free text.
+SEPARATOR = re.compile('\\s-\\s|[' + chr(0x2014) + chr(0x2013) + ']')
+
 # Role prefix of a hop, e.g. "branch: " / "ramo: ". Recognized in English and in
 # Portuguese, case-insensitively, and only at the very start of the role text
 # (data-contract 5.1). The prefix stays inside the role; the derived kind is
@@ -205,8 +208,8 @@ def find_citation(text, in_parentheses=False):
     The text alone decides, never which files exist: otherwise deleting the cited file
     would promote whatever file the explanation mentions next. It is the first path that
     does not start with '/', so an address in a label is skipped. In an entry point, a
-    parenthesis with a symbol beats a file name that has none and belongs to the label:
-    'GET report.csv (views.py:Export)'.
+    parenthesis with a symbol beats a file name that has none and belongs to the label,
+    when no role separator comes between them: 'GET report.csv (views.py:Export)'.
     """
     candidates = list(CITATION.finditer(text))
     if not candidates:
@@ -218,7 +221,8 @@ def find_citation(text, in_parentheses=False):
     first = candidates[0]
     if in_parentheses and not first.group(2):
         for match in candidates[1:]:
-            if match.group(2) and text[:match.start()].rstrip().endswith('('):
+            if match.group(2) and text[:match.start()].rstrip().endswith('(') \
+                    and not SEPARATOR.search(text, first.end(), match.start()):
                 return match, None
     return first, None
 
