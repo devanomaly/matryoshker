@@ -190,14 +190,15 @@ e, aplicada a uma entrada, na seção 9 de [first-use-case.md](first-use-case.md
 | arestas de import entre arquivos | nome, ator, objetivo e status do use-case |
 | classes, métodos, funções com faixas de linha | os hops: quais símbolos, em que ordem, um papel cada |
 | arestas de chamada: seguidas pela árvore sintática em Python, por nome nas outras linguagens | regras de negócio, testes, caminhos de falha (campos só de documentação) |
-| rotas HTTP, quando há parser de rotas configurado (só Django/DRF hoje) | pontos de entrada declarados (um comando, um evento, um job agendado, uma rota que o parser não pegou) |
+| rotas HTTP e o método que cada uma executa, quando há parser de rotas configurado (só Django/DRF hoje) | pontos de entrada declarados (um comando, um evento, um job agendado, uma rota que o parser não pegou) |
 | o ranking *Stars*, o índice reverso arquivo → use-cases, as árvores de chamadas (derivados no viewer; os dois primeiros também leem o registro) | o `commit` e a `date` do cabeçalho |
 
 ## Limites conhecidos
 
-- O único parser de pontos de entrada é específico de Django/DRF (`router.register` +
-  `path(...as_view)`); outros frameworks precisam de um parser novo (seção 6.3 do
-  contrato). Sem parser, os pontos de entrada vêm só do registro.
+- O único parser de pontos de entrada é específico de Django/DRF. Ele lê a configuração de
+  URLs pelo código-fonte (seção 6.4 do contrato), então rotas calculadas em tempo de
+  execução ficam de fora. Outros frameworks precisam de um parser novo (seção 6.3); sem
+  parser, os pontos de entrada vêm só do registro.
 - A extração exige Node 22+; o extractor é vendorado em `extractor/` (derivado mínimo da
   fase-1 do Understand-Anything, MIT, commit pinado em `extractor/NOTICE`). O QUICKSTART
   lista as linguagens que ele analisa.

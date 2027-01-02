@@ -584,6 +584,11 @@ points and no `urls.py`. The v1 `endpoints` key no longer exists.
 | `symbol` | string \| null | Declaring symbol (view class, handler, function) when known. A method of a Python file cited without its class is written `Class.method`, as the call edges name it (6.2). |
 | `route` | string \| null | The route a parser produced for this entry point — its own, or the one of the class it is a method of. `null` when no parser contributed. Kept next to `label` so turning a parser on never destroys a written label. |
 | `ucs` | array of strings | Names of the use-cases this entry point belongs to (they declared it, or it is their first-hop fallback), in registry order, each at most once. `[]` when only parsers contributed. |
+| `also` | array of strings, optional | The other routes the same symbol is mounted at. Absent when there is one. |
+| `via` | string, optional | Set when `symbol` is inherited: where the behavior is really declared — `Class.method` of a file of the map, or the name of a framework class. |
+| `vi` | integer, optional | File of `via`, when it is in the map. |
+| `routes` | array of `[place, address, verbs]`, `[place, address, verbs, rx]` or `[place, address, verbs, "", under]`, optional | Every address a parser gave for this symbol: its place in the order the framework tries them, the address, and the HTTP methods it answers there (`[]` when not known). `rx` is there only when the address as it reads does not say exactly what it takes: the pattern of 6.5, or `""` when no pattern can say it. `under` comes after an empty `rx` when the address itself is not what the source shows: the pattern of the part that is known (6.5). The same address may come twice with two patterns. The search decides with it which entry answers an address (13.7). |
+| `runs` | array of `[file, symbol]`, optional | Set when `symbol` is inherited: the methods of the project that serving it runs on the same object — its declaration and the hooks reached from it, each where it is declared. Its call tree starts there (13.4). |
 
 ### 6.2 Sources and merge (normative)
 
@@ -617,7 +622,10 @@ first. With the source precedence **declared > parsers > fallback**:
 | `i`, `symbol` | the group key; identical in every member by construction |
 | `label` | the label of the first member of the most precedent source present. A hand-written declaration wins over a generated route; a fallback label (the use-case name) never overrides either. |
 | `kind` | the kind of the first member, in source precedence order, whose kind is not `"other"`; `"other"` when every member is `"other"`. An unprefixed declaration therefore does not demote a parser's `http`, while an explicit `command:` on the same symbol does. |
-| `route` | the label a route parser produced for the key, or — when `symbol` is `Class.method` — the one it produced for `(i, "Class")`. `null` when no parser contributed. An entry that comes from a parser alone has `route == label`. |
+| `route` | the route a parser gave for the key (its `route`, else its label), or — when `symbol` is `Class.method` — the one it gave for `(i, "Class")`. `null` when no parser contributed. |
+| `also` | every other route the parsers gave for the same key, in order. |
+| `via`, `vi`, `runs` | those of the first member that has them. |
+| `routes` | those of every parser member, in order. |
 | `ucs` | the names of the use-cases that declared the entry point or contributed it as a fallback, in registry order, each name at most once. |
 
 The merged entry keeps the list position of its first member (parsers, then declared,
@@ -663,7 +671,8 @@ Package `pipeline/entry_points/`:
 
 ```
 pipeline/entry_points/__init__.py   PARSERS = {'django-drf': django_drf}; get_parser(name); merge_entry_points(...)
-pipeline/entry_points/django_drf.py parse(files, class_file, options) -> list[dict]
+pipeline/entry_points/django_drf.py parse(files, class_file, options, index=None, repo_root=None) -> (entries, outside, drops)
+pipeline/entry_points/portable.py   rewrite(pattern, whole=False): a Python pattern as text JavaScript reads alike (6.5)
 ```
 
 - `get_parser(name)` returns the module or raises
@@ -678,48 +687,219 @@ pipeline/entry_points/django_drf.py parse(files, class_file, options) -> list[di
     the first file in extraction order wins.
   - `options`: the config entry minus `name` and `files`. A parser MUST ignore options
     it does not know and print `warning: parser <name>: unknown option "<key>"`.
-  - returns a list of `{"label": str, "kind": str, "path": str, "symbol": str|None}`
+  - returns `(entries, outside, drops)`, all of that run and of no other. `entries` is a
+    list of `{"label": str, "kind": str, "path": str, "symbol": str|None}`
     where `path` is a value taken from `class_file` (so it always maps to an index).
     `prep_extra.py` turns `path` into `i`. A parser never sees or invents file indices.
     `kind` MUST be one of `KINDS` (6.1); `prep_extra.py` validates it and, for anything
     else, prints `warning: parser <name>: unknown kind "<k>", using "other"` and coerces
     it to `other` — the viewer renders only the six declared groups, so an unvalidated
     kind would silently drop the entry point from the panel.
+  - five optional keys go through to 6.1: `route` (when the label says more than the
+    route), `via`, `via_path` (a path, turned into `vi`), `runs` (`(path, symbol)`
+    pairs, whose paths are turned into indices) and `routes`, whose places a parser counts
+    from zero; `prep_extra.py` moves them after the places of the parsers before it.
+  - `outside` lists the routes that code outside the extraction answers, in the form of
+    `routes` and counted with them. They become `outside_routes` (section 8).
   - a parser reports what it could not map as
-    `parser <name> (<file>): dropped [<reason>]: <what>` on stderr and continues.
+    `parser <name> (<file>): dropped [<reason>]: <what>` on stderr and continues; `drops`
+    is how many it reported.
 
-The parser interface is unchanged by the label/route merge: a parser still returns only
-label/kind/path/symbol, and `prep_extra.py` derives an entry point's route from the
-parser's own label (section 6.2).
+A module that sets `USES_INDEX = True` also receives `index` (the `PyIndex` of the
+extraction, section 8.2) and `repo_root` as keyword arguments. One that does not is called
+with the three arguments above.
 
 Config entry for a parser (`config.entry_points.parsers[n]`):
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
 | `name` | string | required | Registry name. Unknown → fatal, listing available parsers. |
-| `files` | array of strings (paths relative to the target repo root) | `[]` | Files the parser scans. `django-drf` requires at least one (warning + no output otherwise). |
-| `route_prefix` | string; `""` or starting with `/` | `""` | Prepended to every route label. A trailing `/` is stripped. |
-| `ignore_views` | array of strings | `[]` | A view whose class name contains any of these substrings is skipped silently. |
+| `files` | array of strings (paths relative to the target repo root) | `[]` | Files the parser scans. For `django-drf`, `[]` means the whole url configuration, found through `ROOT_URLCONF`; when there is none either, it warns and produces nothing. |
+| `route_prefix` | string; `""` or starting with `/` | `""` | Where the routes of a listed file start when the project does not say (6.4). A trailing `/` is stripped. |
+| `ignore_views` | array of strings | `[]` | A view whose class name contains any of these substrings is left off the map silently. It keeps its place in `outside_routes`. |
 | other keys | any | — | Parser-specific; unknown ones warn. |
 
 ### 6.4 The `django-drf` parser
 
-Scans each file with two regexes (multiline):
+Reads the url configuration with `ast`. Nothing is imported or executed: the target
+project does not need to be installed. The answer aimed at is the one Django's own resolver
+would give. `tests/test_django_urls.py` holds it to a table of a fixture that has one of each
+shape below, and `tests/test_truth_django.py` loads small projects in the installed Django
+and REST framework and compares the answers, a 404 included.
 
-```python
-ROUTER_REGISTER = re.compile(r"^\s*router\.register\(r?['\"]([^'\"]+)['\"]\s*,\s*(?:\w+\.)?(\w+)", re.M)
-PATH_AS_VIEW    = re.compile(r"path\(['\"]([^'\"]+)['\"]\s*,\s*(?:\w+\.)?(\w+)\.as_view")
-```
+**Where it starts.** Every settings module's `ROOT_URLCONF` is followed, which gives each
+file its real mount. `files` then *filters*: only routes that pass through a listed file
+are kept, and an empty `files` keeps them all. A listed file that no root reaches starts at
+`route_prefix`. For a file the root does reach, `route_prefix` is ignored with a warning,
+because the project already says where it is mounted.
 
-For each match: `view = group(2)`; skip it if any `ignore_views` substring is in `view`;
-`route = route_prefix + '/' + group(1).lstrip('/')` (kept verbatim otherwise, including a
-trailing `/`); `path = class_file.get(view)`; if `path` is missing → stderr
-`parser django-drf (<file>): dropped [view class not found in the extraction]: <route> <view>`;
-else emit `{"label": route, "kind": "http", "path": path, "symbol": view}`.
-Output order: files in config order; inside a file, all `router.register` matches, then
-all `path(..., X.as_view)` matches, each in source order.
+**What it follows.** `path`, `re_path` and `url`; `include()` of a module, a list, a
+`(patterns, app_name)` pair or a router, named directly or through a constant: one that is
+imported, built from other constants with `+` or an f-string, or read from `settings` when
+one settings module of the project gives it. The pair is a tuple, as Django has it: a list
+is a list of patterns, whatever its length. Lists built with `+`, `+=`, `.append`,
+`.extend` or a comprehension, changed with `.insert`, `.pop`, `.clear`, `.reverse`, `del` or
+an assignment to an index or a slice, each with the meaning Python gives it (negative and
+out-of-range indexes included), or made again from what they were
+(`urlpatterns = format_suffix_patterns(urlpatterns)`). A list is one list under every name
+it is given (`backup = urlpatterns`): a change through any of them counts, a change to a
+copy (`urlpatterns + []`, `[*urlpatterns]`) does not, and a name that gets another list
+later still means the first one where it was included before. F-strings and constants in a
+route; `if` and `try` at module level; views that are classes, functions,
+`X.as_view({"get": "list"})` or wrapped by a decorator call; converters registered with
+`register_converter`. Routers under any variable name, imported from another file,
+registered in a loop, nested (`Nested*Router`) or merged through `registry.extend`: the
+registrations of the other router, with the routes the router that received them builds.
+`path`, `include`, `action` and `api_view` are recognized by where they come from, so an
+alias counts and a homonym does not. HTTP methods may be in a constant.
 
-Function-based views and `include()` are out of scope for this parser (a contribution).
+**Router classes.** A router gives the standard routes only when the `get_urls` that runs
+is the REST framework's own, and the patterns of those routes only when the constructor
+is: a `SimpleRouter` or a `DefaultRouter`, by whatever name the module imports it, or a
+class of the project with no other base outside the project and no `__init__` of its own.
+The routes of a router made any other way (a class of a library, a name the source does
+not resolve) are emitted with an empty `rx`, at the address the source shows. One whose
+class is a `Nested*Router` hangs them off its parent's registration, read from
+`parent_router` and `parent_prefix`, by name or by position, and from `lookup`; a part the
+call does not show reads `{}` in the address. A class of the project that defines
+`get_urls` is read when
+it builds one list in a straight line (literals, `+`, `+=`, `.append`, `.extend`, `.insert`,
+a second name for the list, a helper function or method of the project):
+`super().get_urls()` there is what the next
+class in the method resolution order gives, at any depth and through mixins, and
+`super(Class, self)` and `Parent.get_urls(self)` are followed the same way. A
+`DefaultRouter` adds its index view and, to every route, the same route with a format
+suffix; `include_root_view`, `include_format_suffixes`, `trailing_slash` and
+`use_regex_path` are read. Any other `get_urls`, and one that ends in a class of a
+library, is not guessed (see what is left out).
+
+**In what order.** Routes come out as Django tries them; the extra actions of a viewset
+come in the order of their names, which is how the framework lists them, inherited and
+overridden ones included. One whose address an earlier pattern always takes never answers
+and is not emitted: the same pattern, or `<pk>/` before `new/`. Only certain cases count: a
+pattern under an `if` or a `try`, or under a prefix Django matches once
+(`<path:p>/`, `(?:a|ab)`), takes nothing from the ones after it. A pattern that code outside
+the extraction answers takes its addresses like any other, and one that also answers with
+a format suffix is never left out for its address alone. When a change to a list puts a
+pattern at a place the source does not give (`insert` at a computed index), stderr says
+where, and the pattern is emitted with an empty `rx`: it hides nothing and nothing hides it.
+So is a pattern under a prefix the source does not show: one given to `i18n_patterns` or
+to a decorator, a route of a router that is not made by the REST framework's own
+constructor (a nested one included), a viewset registered at a prefix or looked up by a
+pattern that is not literal. Such a route says how its pattern begins (`under`, 6.5): the
+prefix Django had matched where the source stopped showing it, which is the mount of the
+list, of the `include` or of the router.
+
+**What it emits**, all of `kind` `http`:
+
+- one entry per mounted class, labelled with its route, `symbol` = the class;
+- one per method it serves, labelled `VERB /route`, `symbol` = `Class.method`: the
+  standard actions of a viewset, `@action` and its `.mapping`, `get`/`post`/… of a plain
+  view, inherited ones included (`via`), limited by `http_method_names`. Verbs that reach
+  the same method are joined: `PUT, PATCH /books/<pk>`. An `@action` needs a `detail` that
+  is `True` or `False`, written there or in a constant: it decides the address;
+- one per function view, with the verbs of `@api_view` when it has them.
+
+A regular expression is shown as a route: `(?P<pk>[^/.]+)` becomes `<pk>`, `(?:en|pt)/`
+becomes `(en|pt)/`, and what has no name keeps its text, `<[0-9]+>/`. What may be absent is
+left out. A trailing slash is not always the project's. That address is for reading; what
+the pattern really takes travels beside it as `rx` (6.5).
+
+**What answers outside the project.** A pattern whose view no file of the extraction holds
+— a view of the framework or of a package, the index of a `DefaultRouter`, a lambda, a view
+named in `ignore_views` — is an item of `outside_routes` (section 8), in its place. A
+subtree the parser cannot see into — an included package, `admin.site.urls`, `static(...)`,
+anything it could not follow — is two items with an empty `rx`: its mount, and its mount
+followed by `<path:rest>`. Their text is what is known of them; they say `under` only when
+the mount itself hangs under a prefix the source does not show.
+
+An inherited method also says what it `runs`: methods reached through `self` and `super()`,
+looked up from the mounted class, so an override counts and the version it replaces does
+not. Where each search starts, and what a nested function runs, is read as for the call
+edges (8.2). Naming a method without calling it does not count. Where the way goes through the
+framework, the parser holds a table of its classes and of what each of their methods calls
+(`update` calls `get_object`, `get_serializer` and `perform_update`). The tests ask the
+installed classes, without the table, what every method a handler can reach calls on its
+object, and compare. It lists what may run, not what a given request does run, and it
+starts at the handler: what the framework runs before it for every request (`dispatch`,
+`initial`, the permission and throttle checks) is not listed.
+
+**What it says it left out.** A view that is not in the extraction is dropped (6.3). A
+route into an installed package (the admin, a schema view) is listed on stderr as *leading
+outside the extraction* and is not a drop: no file of the map could show it, even when a
+class of the project has the same name. Also listed, and not drops: patterns in a list
+that nothing mounts, routes an earlier one always takes, changes to a list that leave a
+place unknown, and routes whose HTTP methods the source does not say (they are on the map,
+without a verb).
+
+What is mounted and cannot be followed is a drop, named by its mount and its line, and
+none of its routes is guessed: an `include` of a name made at run time or of what a function
+computes, a member of a url list that is no pattern the parser reads, a list or a router
+that holds itself, a router class that redefines how its routes are built (`routes`,
+`get_routes`, a `get_urls` that is not a straight line or that calls into a class of a
+library). Each keeps its place as a subtree the parser cannot see into. Two more are drops
+that leave such a subtree at the first place they could hold. A statement that names a url
+list and is none of the changes above (a function given the list, a loop over something
+the source does not list, a `while`) may have changed it in any way: the subtree is in
+front of the list, and the patterns the list had go out with an empty `rx`. When all it
+does with the list is `.append`, `.extend` or `+=`, the subtree comes after those patterns
+and they keep their place. An `@action` whose `detail` is computed has no route: the
+subtree is under the prefix of its viewset, where the actions on the whole list come. No
+source stops the build: should the parser itself fail on a member of a list, that member
+alone is lost, as a drop whose reason starts with `the parser failed on it`. A condition on
+a setting's value is not evaluated: every branch is read.
+
+### 6.5 What an address takes: `rx`
+
+An address such as `/obj/<pk>/` is for reading. Whether a typed address is one of its
+addresses is a question for the pattern behind it, and a page has no Python to ask. So a
+route carries, when its address alone would mislead, the source of a regular expression
+that **Python's `re` and a JavaScript `RegExp` (with no flag, or with `u`) read alike**.
+
+- It has no anchors and no leading slash: an address belongs to the route when the whole
+  of it, after its first `/`, matches (`re.fullmatch(rx, address[1:])`,
+  `new RegExp('^(?:' + rx + ')$').test(address.slice(1))`). Matching is case-sensitive.
+- **Absent** (an item of three): the address says it all, read this way and no other: text
+  stands for itself; `<name>` and `<str:name>` are one or more characters other than `/`;
+  `<int:name>` is `[0-9]+`; `<slug:name>` is `[-a-zA-Z0-9_]+`; `<uuid:name>` is a lower-case
+  UUID; `<path:name>` is one or more characters other than a line break.
+- **`""`**: there is a pattern and it has no such form. The route may answer addresses
+  its text does not show and refuse some that it shows; a reader takes it for a candidate
+  and concludes nothing from it. The same holds for a route whose place is not known and
+  for a subtree the parser cannot see into (6.4).
+- **`""` followed by `under`** (an item of five): the address is not what the source shows
+  either, so its text says nothing of what the route takes. `under` is a pattern of the
+  same kind for the part that is known, matched at the start only: the route may answer any
+  address that begins with it (`re.match(under, address[1:])`,
+  `new RegExp('^(?:' + under + ')').test(address.slice(1))`), and no other. An empty `under`
+  is any address.
+
+`pipeline/entry_points/portable.py` writes it from the pattern as the parser of `re`
+itself reads it, so an escape or a class means what Python means:
+
+| In the pattern | In `rx` |
+|---|---|
+| `(?P<pk>...)`, `(...)` | `(?:...)`: a group is not needed to match |
+| `\d`, `\s` | the decimal digits, the white space of Unicode's Basic Multilingual Plane, listed; `[0-9]` and the ASCII ones under `(?a)` |
+| `.` | `[^\n]`; `[\s\S]` under `(?s)` |
+| `$` at the end, `\Z` | the end, or the line break before it; the end |
+| `(?x)` | the pattern without its layout |
+| `\w`, `\b`, `(?i)`, `(?m)`, `(?L)`, a look-behind, a back-reference, a conditional, an atomic or possessive form, a character outside that plane, a converter whose pattern the source does not give or whose `to_python` may refuse what the pattern takes | none: `rx` is `""` |
+
+What Django does around the pattern is part of it. `re_path` searches, so a pattern with
+no `^` begins with `[\s\S]*?`, and a view's pattern with no `$` ends with `[\s\S]*`.
+`path()` takes the whole address, converters included. A converter of the project counts
+when its `regex` is a literal and its `to_python` only returns what it is given; any other
+may raise `ValueError`, which sends Django on to the next route, and it is neither run nor
+guessed. A prefix
+is matched once before what hangs under it is tried, and never again in another way: one
+that could match in two ways is written `(?=(prefix))\1(?:)`, the only use `rx` makes of a
+capturing group and of a back-reference. A router's route has in `rx` what its address
+leaves out: the end of its urls, `lookup_value_regex` or `lookup_value_converter`, and the
+format suffix when there is one.
+
+A character outside the Basic Multilingual Plane is one character to Python and may be two
+to JavaScript: `rx` is exact for addresses that have none.
 
 ---
 
@@ -920,6 +1100,7 @@ what keeps that click from being a dead end.
 | `calls` | object keyed by file index **as a string** | only files with at least one edge appear |
 | `calls[i].n` | array of `[caller, callee, line]` or `[caller, callee, line, extra]` | internal edges: callee is a class, method or function of the same file |
 | `calls[i].x` | array of `[caller, target_index, symbol, line]` or the same plus `extra` | cross-file edges: `symbol` is declared in `files[target_index]` |
+| `outside_routes` | array of `routes` items (6.1), optional | addresses that code outside the extraction answers (6.4). They take addresses in the same order as the `routes` of the entry points, by `place`, and lead to no file. Absent when there is none. |
 
 `extra`, present only when it says something: `k: "ref"` marks a symbol that is named and
 not called there (a class passed as an argument, listed in an attribute), or an inherited
@@ -966,6 +1147,8 @@ scene (13.4), *Calls* and *Called by* (13.7) and the `callIn` centrality.
 - `data.entry_points = extra.get('entry_points', [])` and `data.calls = extra.get('calls', {})`;
 - without `--extra`, both keys are still written as `[]` / `{}` so the embedded object
   always has all six keys;
+- `data.outside_routes = extra.outside_routes` when `extra.json` has the key, and no key
+  otherwise;
 - if `extra.nfiles` is present and `!= data.meta.nfiles` → fatal:
   `--extra: nfiles=<a> does not match --data meta.nfiles=<b> (different extractions?)`.
 
@@ -981,7 +1164,8 @@ DATA = { meta, files, imports, ucs, entry_points, calls }
 
 The viewer reads it as `JSON.parse(document.getElementById('data').textContent)` and
 MUST tolerate `entry_points` and `calls` being absent (default `[]` / `{}`) and
-`meta.categories` being absent or empty.
+`meta.categories` being absent or empty. A seventh key, `outside_routes` (section 8), is
+there only when a parser found some.
 
 ### 8.2 `pyindex.py` and the viewer's graph core
 
@@ -1033,7 +1217,7 @@ target. It also adds declarations the extractor does not see (a class under `if`
   `self.go()`, the `go` the class itself finds and the one of every class that inherits the
   code and finds another. A class with no `go` of its own (a mixin) still gets the edges of
   the classes that use it. All of them carry `self` (section 8). A property is not a target.
-- **Where the search starts is read in one place**, for these edges.
+- **Where the search starts is read in one place**, for these edges and for `runs` (6.4).
   `self.go()` starts at the class of the object, `super().go()` past the class the code is
   in, `super(Class, self).go()` past `Class`, all three in the resolution order of the
   object; `Base.go(self)`, with `Base` one of the bases, is the `go` of `Base` whatever the
@@ -1151,8 +1335,8 @@ import path of the file, ...`). `tests/test_truth_python.py` starts a fresh Pyth
 layout and compares.
 
 In the viewer, the block between the sentinels `graph core` in `viewer/template.html`
-turns `calls` into both directions of every edge, builds the call trees.
-It is a set of pure functions with no DOM, run by `tests/test_viewer_graph.py`
+turns `calls` into both directions of every edge, builds the call trees and ranks the
+search. It is a set of pure functions with no DOM, run by `tests/test_viewer_graph.py`
 under bare `node`. *Calls* of one symbol and *Called by* of another are read off the same
 edge, so they cannot disagree.
 
@@ -1174,6 +1358,7 @@ pipeline/
   entry_points/
     __init__.py        PARSERS, get_parser(name), merge_entry_points(parsed, declared, fallback) -> list
     django_drf.py      parse(files, class_file, options)
+    portable.py        rewrite(pattern): a Python pattern as text JavaScript reads alike (6.5)
   prep_data.py         CLI (section 10.3)
   prep_extra.py        CLI (section 10.4)
   inject.py            CLI (section 10.5)
@@ -1406,12 +1591,18 @@ substituted by the viewer. Keys and texts:
 
 | Key | en | pt-BR |
 |---|---|---|
-| `search.placeholder` | `search file, class, method…` | `buscar arquivo, classe, método…` |
+| `search.placeholder` | `search endpoint, use-case, class, method, file…` | `buscar endpoint, use-case, classe, método, arquivo…` |
 | `search.none` | `nothing found` | `nada encontrado` |
 | `search.kind.file` | `file` | `arquivo` |
 | `search.kind.class` | `class` | `classe` |
 | `search.kind.method` | `method` | `método` |
 | `search.kind.function` | `function` | `função` |
+| `search.kind.ep` | `entry point` | `ponto de entrada` |
+| `search.kind.uc` | `use-case` | `use-case` |
+| `search.more` | `+{n} more — keep typing to narrow it down` | `+{n} — continue digitando para afunilar` |
+| `search.outside` | `{route} is answered by code outside this map` | `{route} é respondido por código fora deste mapa` |
+| `search.unsure` | `{label} may answer this address first: its pattern could not be read` | `{label} pode responder a este endereço antes: o padrão não pôde ser lido` |
+| `search.approx` | `nothing on this map is known to answer exactly {route}: what follows only looks like it` | `nada neste mapa responde, com certeza, exatamente a {route}: o que segue é só parecido` |
 | `toggle.stars` | `stars` | `estrelas` |
 | `panel.entry_points` | `Entry points` | `Pontos de entrada` |
 | `kind.http` | `HTTP` | `HTTP` |
@@ -1422,6 +1613,8 @@ substituted by the viewer. Keys and texts:
 | `kind.other` | `Other` | `Outros` |
 | `ep.route` | `route {route}` | `rota {route}` |
 | `ep.ucs` | `use-cases: {names}` | `use-cases: {names}` |
+| `ep.also` | `also at {routes}` | `também em {routes}` |
+| `ep.via` | `inherited: declared in {via}` | `herdado: declarado em {via}` |
 | `panel.stars` | `Stars` | `Estrelas` |
 | `star.stats` | `UC {uc}/{total} · imp {imp} · calls {calls}` | `UC {uc}/{total} · imp {imp} · cham {calls}` |
 | `stars.none` | `No file qualifies yet — a file appears here once a use-case, an import or a call points at it.` | `Nenhum arquivo se qualifica ainda — um arquivo aparece aqui quando um use-case, um import ou uma chamada aponta para ele.` |
@@ -1522,7 +1715,7 @@ a `localStorage` key, so it MUST be the same string in every language.
   groups with no entries are not rendered. Entries keep the order of the array.
 - Each entry shows `label` and, below it, `symbol` (when not null) and the base name of
   `files[i].p`. When `route` is set and differs from `label`, a third line shows
-  `ep.route`. When `ucs` holds names other than `label` itself, a fourth line shows
+  `ep.route`, and one with `also` names the other addresses (`ep.also`). When `ucs` holds names other than `label` itself, a fourth line shows
   `ep.ucs` with at most three of them joined by ` · `, followed by `+N` for the rest
   (`+N` is a marker, not prose: it is not localized).
 - Clicking an entry sets it active (`activeEp`): in the Context scene the lens dims
@@ -1578,7 +1771,9 @@ Flow then falls back to the active use-case, if there is one.
 
 **The call tree follows symbols.** Its root is the entry point's `symbol` or the tree root,
 even when that calls nothing or the file has no such name: then it is one box. The whole
-file is the root only when no symbol is named. From a symbol it follows the calls inside
+file is the root only when no symbol is named. An inherited method has no code in the
+mounted class, so its tree starts at what it `runs` (6.1), or at `via` when it has
+no `runs`, plus the body of the mounted class; the other methods of that class stay out. From a symbol it follows the calls inside
 the file, collects the cross-file edges it reaches, and repeats from the symbols those
 arrive at, three levels deep. Breadth first: each symbol is opened once, at its shortest
 distance. A box is a file with the symbols the box above reached in it as its second line, so
@@ -1590,7 +1785,7 @@ dashed line, after the calls, and nothing is followed through it. At most 8 chil
 **Every method in the tree runs on an object of some class.** A class is the pair of its
 file and its name (`on`, section 8) from the root to the last box, so two classes of one
 name in two files are two classes; the name alone is only what a tooltip or a row shows. At
-the root it is the class of the symbol: the class itself for one of its
+the root it is the class of the symbol: the mounted class for an inherited route, the class itself for one of its
 methods. A call on the same object (`self`, section 8) keeps that class, however deep, and
 of its edges only the ones that hold for it (`on`) are followed, the edges inside the file
 and the ones that leave it being one set. A `Sub` therefore runs `Sub.go` where the code of
@@ -1712,6 +1907,40 @@ entirely from the embedded object; the pipeline computes nothing for it.
 
 ### 13.7 Search, and the symbol panel
 
+- The search covers entry points (label, every route, symbol), use-cases (name, actor),
+  files, classes, methods and functions. Accents and case do not count. Every word typed
+  must match.
+- Best match first: exact name, then prefix, then the start of a word inside a name
+  (`CamelCase` and `snake_case` are split), then anywhere in it, then the path. Ties go to
+  entry points, use-cases, classes, functions, files, methods, in that order, then to the
+  shorter label. A file of a muted category loses to an equal match elsewhere.
+- **Finding and answering are two questions.** A typed address finds routes by their text,
+  loosely: scheme, host and query string are ignored, case, accents and the slashes at the
+  ends do not count, a segment such as `12` matches `<pk>`, and an address still being typed
+  matches the routes it begins. These are suggestions. Which entry *answers* an address (a
+  word that starts with `/`) is decided apart, on the address as the framework reads it off
+  a request: as it was typed, with each run of `%XX` that is UTF-8 read once as its
+  characters (`%C3%A9` is `é`, `%2F` a slash, `%252F` the text `%2F`) and a run that is not
+  UTF-8 left as typed. The items of
+  `routes` (6.1) and `outside_routes` are asked in the order of their places, and the first
+  that takes it answers. A route takes an address when its `rx` matches it from end to end
+  (6.5), or, with no `rx`, when its text does, read as 6.5 reads it: the case and a slash
+  at the end count. The entries of the route that answers come first: the one that says the
+  HTTP method typed before the address, else the ones that say none.
+- When nothing is proved to answer, the list starts with a line that says why, and the
+  entry points below it are suggestions: `search.outside` when the first route to take the
+  address is one of `outside_routes`; `search.unsure` when a route that may take it comes
+  first and cannot be read (its `rx` is `""` or does not compile, or its text has a
+  converter this page does not know), for an address its text loosely fits, or, when the
+  route says `under` (6.5), for every address that begins with it: no route that comes
+  later is named as the one that answers such an address;
+  `search.approx` when no route takes the address as typed, when the one that does has no
+  entry for the method, or when an entry with no `routes`, hence no place in the order,
+  takes it by the text of its `route`: it could come before any other. That line is
+  selected, and Enter on it opens nothing: the reader picks an entry below it. `routes` and
+  `outside_routes` may both be absent.
+- The list shows a limited number of results and always says how many it left out
+  (`search.more`). Arrow keys move, Enter opens.
 - *Calls* and *Called by* of a symbol list both internal and cross-file edges, each a link
   to the other end; an edge whose other end is in a hidden category is counted
   (`detail.hidden`), and listed as soon as its category is shown. An edge that holds for
@@ -1768,4 +1997,4 @@ defaulting `route` to `null` and `ucs` to `[]`.
 |---|---|
 | 2026-09 | Entry points: `route` and `ucs` added (6.1); the merge keeps every source's contribution instead of discarding all but the first, so a declared label survives a route parser (6.2); the sort gained `route` as its first text key; the panel shows the route and the declaring use-cases (13.3) with the new UI strings `ep.route` and `ep.ucs` (13.2). |
 | 2026-09 | Frames: a use-case may declare the call stack behind its hops (4.4), emitted as the optional `ucs[].frames` (7.4) with a derived depth, a status capped at the use-case's and an edge checked against the import graph in five proof states. A registry without `frames` produces the same `data.json` bytes as before. `--strict` also fails on a dropped frame and on a hop no frame cites (10.3, 11); the Flow scene gains an opt-in stack view behind a toggle (13.5) with the `flow.stack.*` and `detail.frames` UI strings (13.2). |
-| 2026-12 | Python files are read again with `ast` when `--repo` is given (8.2): imports inside functions and through `__init__`, inheritance, and classes handed over as arguments; `calls` edges may carry a trailing `extra` object. Viewer: call trees start at the symbol (13.4), callers from other files. An edge may say `self`, whose object decides the method (8); `python_roots` names import folders (3.1). An `extra.json` without the new keys still loads, and a build without `--repo` resolves calls as before. |
+| 2026-12 | Python files are read again with `ast` when `--repo` is given (8.2): imports inside functions and through `__init__`, inheritance, and classes handed over as arguments; `calls` edges may carry a trailing `extra` object. The `django-drf` parser follows the project's url configuration (6.4) and emits one entry per method; entry points may carry `also`, `via` and `vi` (6.1). Viewer: call trees start at the symbol (13.4), ranked search over routes and use-cases (13.7), callers from other files. Inherited routes carry `runs` (6.1), so each one has its own call tree, and every parsed route is in `routes` with its place and verbs. A route may carry the pattern of what it takes, or how that pattern begins when its address is not what the source shows (`under`), and `outside_routes` lists the addresses code outside the map answers (6.1, 6.5); an edge may say `self`, whose object decides the method (8); `python_roots` names import folders (3.1). An `extra.json` without the new keys still loads, and a build without `--repo` resolves calls as before. |

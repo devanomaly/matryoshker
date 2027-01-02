@@ -189,9 +189,9 @@ no Windows os caminhos saem com barras invertidas):
 
 ```
 files=25 imports=33 ucs=7 hops=42 -> out/data.json (11KB)
-entry points: 4 from parsers, 6 declared, 2 fallback, 2 duplicates merged
-entry_points=10 calls: internal=49 cross=71 -> out/extra.json (6KB)
-matryoshker.html: 99KB
+entry points: 13 from parsers, 6 declared, 2 fallback, 6 duplicates merged
+entry_points=15 calls: internal=57 cross=104 -> out/extra.json (12KB)
+matryoshker.html: 133KB
 ```
 
 Leia os contadores contra o que você escreveu: `ucs=7` (seis mais o seu), `hops=42`

@@ -6,6 +6,8 @@ All notable changes to this project are documented in this file.
 
 ### Added
 
+- **Search finds routes and use-cases**, ranks exact names first, finds a route from a
+  pasted URL and always says how many results it left out.
 - **The Symbols scene shows who calls the file**, not only what it calls.
 
 ### Changed
@@ -17,6 +19,22 @@ All notable changes to this project are documented in this file.
   assignments and the class of the object count, and the build says on stderr which names it
   left without an edge because they may mean two things. Expect more edges and different
   *Stars* on the same code.
+- **Routes say nothing where the url configuration does not decide.** A list of two
+  patterns given to `include` keeps both; a url list changed through a second name
+  (`backup = urlpatterns`), in a module or in a router's `get_urls`, is read as Python runs
+  it. A list handed to code that is not followed, an `@action` whose `detail` is computed
+  and a converter whose `to_python` may refuse are no longer guessed: the first two are
+  drops that leave an unknown in their place, the third an empty `rx`.
+- **A router that is not the REST framework's own gives no definite address.** A nested
+  router called through an alias, a subclass or keyword arguments keeps its routes under
+  the parent's registration, and the routes of any router whose constructor is a library's,
+  or the project's own `__init__`, carry an empty `rx` instead of a pattern that was
+  guessed.
+- **Search names no later route for an address an unread one may take.** A route under a
+  prefix the source does not show (a nested router, `i18n_patterns`, a viewset registered
+  at a computed prefix) says how its pattern begins (`under`, a fifth item of `routes`), and
+  for every address that begins so the page says that this route may answer first, instead
+  of naming the fallback written after it. Data contract, sections 6.1, 6.5 and 13.7.
 - **Python edges say nothing where the source does not decide.** An object made in sight
   wins over its annotation; an annotation several classes implement leaves a mention of the
   annotated class, a name bound in code that may not run makes no edge, and both are
@@ -37,15 +55,32 @@ All notable changes to this project are documented in this file.
   a mention when a `__new__` of the map, which may give another object, comes before it),
   and a class one of whose inherited methods was called is a mention there
   (`k: "ref"`, `via`), so its call tree no longer opens a constructor nothing ran.
+- **The `django-drf` parser follows the whole url configuration** instead of matching two
+  regular expressions: `include()`, routers under any name, function views, `@action`,
+  nested and merged routers, real mount points from `ROOT_URLCONF`. It emits one entry per
+  method and route, in the order Django tries them, and leaves out (and names on stderr)
+  the ones Django never reaches. `files` may be empty; `route_prefix` now applies only to
+  files the project does not mount. Expect more entry points.
+- **A route says what its address takes.** Where the address alone would mislead, a route
+  carries a pattern that Python and JavaScript read alike, and addresses answered outside
+  the project come in their place as `outside_routes`. A router's own `get_urls`, list
+  changes by place and constants in `include` are followed like Django runs them; what
+  cannot be followed is a drop, never a silence or a failed build. Data contract, 6.4, 6.5.
 - **The call tree of an entry point starts at its method.** Two actions of the same view no
   longer draw the same tree. A name that is only mentioned is a leaf on a dashed line and is
   not followed as a call.
 - **A call tree follows the class of the object.** Where the code of a base class says
   `self.go()`, the tree of a subclass draws the `go` of that subclass and not the other one
-  as well, at any depth, and *Called by* names the classes each call holds for.
+  as well, at any depth, and *Called by* names the classes each call holds for. A pasted
+  address opens the first route that really takes it, and the search says so when that
+  route is outside the map or cannot be read.
+- **The search claims an address only when a route takes it as typed**, case and final
+  slash included; otherwise its first line says that what follows only looks like it.
 
 ### Fixed
 
+- A pasted address with `%XX` in it (`/caf%C3%A9/`) was matched as written, not as the
+  framework reads it, and opened the route that takes anything instead of `café/`.
 - A Python method cited as an entry point by its name alone (`app.py:work`) and with its
   class (`app.py:Owner.work`) made two entries. It is one entry, written `Owner.work`, and
   its call tree starts at that method.

@@ -34,9 +34,10 @@ reviewed, not just what already landed on `main`.
 
 ## 4. More entry-point parsers
 
-The only bundled parser is `django-drf` (`pipeline/entry_points/django_drf.py`), covering
-`router.register(...)` and `path(..., X.as_view())`. Function-based Django views,
-`include()`, and other frameworks entirely (FastAPI, Flask, Express, Rails routes, ...)
-are all open. See `docs/data-contract.md` section 6.3 for the parser interface
+The only bundled parser is `django-drf` (`pipeline/entry_points/django_drf.py`), which
+follows a Django url configuration. Other frameworks (FastAPI, Flask, Express, Rails
+routes, ...) are all open. The most useful next one may not be a framework at all: a parser
+that reads an **OpenAPI document** would serve any project that publishes one, whatever it
+is written in, and would need only a way to tie each operation to a symbol. See `docs/data-contract.md` section 6.3 for the parser interface
 (`parse(files, class_file, options) -> list[dict]`) and
 `.github/ISSUE_TEMPLATE/new-entry-point-parser.md` for what a proposal should include.
