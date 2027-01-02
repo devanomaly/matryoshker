@@ -141,10 +141,11 @@ first entry when you have read the code for one behavior.
 [docs/first-use-case.md](docs/first-use-case.md) does exactly that on the bundled
 fixture, including the build counters to check and what a wrong citation prints;
 [CONTRIBUTING.md](CONTRIBUTING.md) has the hop grammar and the status rule. Build with
-`--strict` once the registry exists: a hop whose file does not resolve then stops the
-build (exit 3) instead of silently drawing a shorter flow. To hold every pull request to
-it, add the pre-commit hook or the GitHub action of the README's *Keep the registry honest
-in CI*: it also fails on a symbol that is gone, and needs no build.
+`--strict` once the registry exists: a hop whose file does not resolve, or whose symbol a
+Python file is proved not to have, then stops the build (exit 3). To hold every pull request
+to it, add the pre-commit hook or the GitHub action of the README's *Keep the registry honest
+in CI*: it also fails on a symbol that is gone from a file in another language, and needs no
+build.
 
 ## 3. The four steps, standalone
 
@@ -206,8 +207,8 @@ symbol on stderr, per use-case, and still exits 0 — the exit code alone never 
 registry is fully wired to the graph; read the stderr, or pass `--strict` to
 `prep_data.py`/`prep_extra.py`/`build.py` to turn any **dropped** citation into exit
 code 3. An **unverified symbol** (the file resolved, the symbol after the colon is not
-declared in it) is a warning only: the hop still counts, still draws, and `--strict`
-does not fail on it. See [CONTRIBUTING.md](CONTRIBUTING.md) for the citation grammar
+declared in it) leaves the hop counted and drawn. `--strict` also exits 3 for it when the
+file is Python and the build read it (`--repo`); in any other file it is a warning only. See [CONTRIBUTING.md](CONTRIBUTING.md) for the citation grammar
 these scripts parse and [docs/first-use-case.md](docs/first-use-case.md) for both
 messages as they actually print.
 

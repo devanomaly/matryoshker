@@ -193,6 +193,26 @@ def test_a_stale_citation_cannot_be_sealed(repo):
     assert not (repo / 'docs/matryoshker/usecases.lock.json').exists()
 
 
+@pytest.mark.parametrize('name', ['usecases.json', 'config.json', 'map.html'])
+def test_a_seal_is_never_written_over_one_of_its_inputs(repo, full_map, name):
+    folder = repo / 'docs/matryoshker'
+    register(repo, **FULL)
+    configure(repo)
+    shutil.copy(full_map, folder / 'map.html')
+    os.link(folder / name, folder / 'alias.json')           # the same file by another name
+    before = {path.name: path.read_bytes() for path in folder.iterdir()}
+    for lock in (folder / name, folder / '..' / 'matryoshker' / name, folder / 'alias.json'):
+        assert 'a seal would replace it' in str(
+            run(repo, '--html', str(folder / 'map.html'), '--seal', '--lock', str(lock)))
+        assert {path.name: path.read_bytes() for path in folder.iterdir()} == before
+    # A lock is written where there is none, and over one that is there, damaged or not.
+    for _ in range(2):
+        assert run(repo, '--seal') == 0 and run(repo, '--require-lock') == 0
+        (folder / 'usecases.lock.json').write_text('{', encoding='utf-8')
+    assert run(repo, '--seal') == 0 and run(repo, '--require-lock') == 0
+    assert (folder / 'usecases.json').read_bytes() == before['usecases.json']
+
+
 def test_only_the_lines_of_code_count_and_a_string_is_code(repo, capsys):
     path = repo / 'app/loans.py'
     path.write_text('def note():\n    return """\n# one\n\n  two  \n"""\n', encoding='utf-8')
@@ -329,7 +349,8 @@ def test_a_sealed_use_case_that_left_the_registry_is_a_change(repo, capsys):
     run(repo, '--seal')
     (repo / 'docs/matryoshker/usecases.json').write_text('[]', encoding='utf-8')
     assert run(repo) == check.STALE_EXIT
-    assert 'not in the registry any more' in capsys.readouterr().err
+    told = capsys.readouterr().err
+    assert 'not in the registry any more' in told and '1 of 1 use-cases' in told
 
 
 def test_deleting_the_lock_is_no_way_out_when_it_is_required(repo, capsys):
@@ -545,6 +566,7 @@ ONLY_IN_A_COMMENT = [
     ('page.sql', 'SELECT other -- run\nFROM t;\n'),
     ('page.sql', '/* run */ SELECT other FROM t;\n'),
     ('page.html', '<p>other</p><!-- run -->\n'),
+    ('page.html', '<p>other</p><!-- <script>function run() {}</script> -->\n'),
     ('page.vue', '<template><!-- run --><p/></template>\n<script>\n// run\n'
                  'const other = 1 /* run */\n</script>\n'),
 ]
@@ -567,6 +589,7 @@ NOT_A_COMMENT = [
     ('page.html', '<a href="//cdn/x">run</a>\n'),
     ('page.vue', '<template><a href="//x">run</a></template>\n'),
     ('page.vue', '<script>\nconst url = "//x"; const run = 1\n</script>\n'),
+    ('page.html', '<script>const s = "<!--"; run()</script><!-- x -->\n'),
     ('page.css', '.a { background: url(//x/run.png) }\n'),
     ('page.md', 'See // run\n'),
     ('page.txt', '# run\n'),
@@ -697,6 +720,18 @@ def test_the_check_leaves_out_what_the_extractor_leaves_out(tmp_path):
     assert list(gitignore.DEFAULTS) == defaults
     ignored = gitignore.ignore_filter(str(tmp_path), PATTERNS)
     assert {p: ignored(p) for p in PATHS} == dict(zip(PATHS, answers))
+
+
+def test_outside_git_the_walk_skips_the_folders_the_extractor_skips(repo):
+    with open(os.path.join(REPO_ROOT, 'extractor/scan-project.mjs'), encoding='utf-8') as fh:
+        listed = re.search(r'HARD_SKIP_DIRS = new Set\(\[(.*?)\]\)', fh.read(), re.S).group(1)
+    skipped = re.findall(r"'([^']+)'", listed)
+    for folder in (*skipped, '.hive'):
+        (repo / 'app' / folder).mkdir()
+        (repo / 'app' / folder / 'x.py').write_text('def x(): pass\n', encoding='utf-8')
+    # no pattern leaves them out, so only the walk does
+    found = check.repo_files(str(repo), ','.join(f'!{folder}/' for folder in skipped))
+    assert [f for f in found if f.endswith('/x.py')] == ['app/.hive/x.py']
 
 
 # ---------------------------------------------------------------------------
@@ -860,6 +895,18 @@ def test_a_map_built_from_another_registry_fails(repo, full_map, capsys, change)
     register(repo, **dict(FULL, **change))
     assert run(repo, '--html', full_map) == check.STALE_EXIT
     assert 'Rebuild the map' in capsys.readouterr().err
+
+
+def test_a_map_without_digests_is_not_the_map_of_an_empty_registry(
+        repo, full_map, published, tmp_path):
+    with open(full_map, encoding='utf-8') as fh:
+        page = fh.read()
+    old = tmp_path / 'old.html'
+    old.write_text(re.sub(r',\s*"sum":\s*"\w+"', '', page), encoding='utf-8')
+    assert 'sum' not in embedded(old)['ucs'][0]
+    (repo / 'docs/matryoshker/usecases.json').write_text('[]', encoding='utf-8')
+    assert run(repo, '--html', str(old)) == check.STALE_EXIT
+    assert run(repo, '--html', published()) == 0
 
 
 # ---------------------------------------------------------------------------
@@ -1155,3 +1202,22 @@ def test_packaging_metadata_git_does_not_have_changes_no_answer(repo):
     assert run(repo) == check.STALE_EXIT
     git(repo, 'add', '-A')
     assert run(repo) == 0
+
+
+# The ignore file: a byte-order mark is not part of its first pattern.
+def test_an_exclusion_file_with_a_byte_order_mark_leaves_out_its_first_pattern(repo):
+    register(repo, 'inferred', hops=['app/loans.py:desk'])
+    for mark in (b'', b'\xef\xbb\xbf'):
+        (repo / '.understandignore').write_bytes(mark + b'app/\r\n')
+        assert run(repo) == check.STALE_EXIT
+
+
+# action.yml: an input that starts with a dash is a value, not an option.
+@pytest.mark.skipif(os.name != 'posix', reason='the action runs in bash')
+def test_the_action_takes_an_input_that_starts_with_a_dash(tmp_path, repo):
+    (repo / '-draft.py').write_text('print("draft")\n', encoding='utf-8')
+    register(repo, 'inferred', hops=['-draft.py'])
+    assert action(repo) == 0
+    assert (action(repo, exclude='-draft.py'), action(repo, exclude='/-draft.py')) == (3, 3)
+    shutil.copytree(repo, tmp_path / '-service')
+    assert action(tmp_path, repo='-service') == 0
