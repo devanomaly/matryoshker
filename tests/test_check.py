@@ -349,7 +349,8 @@ def test_a_sealed_use_case_that_left_the_registry_is_a_change(repo, capsys):
     run(repo, '--seal')
     (repo / 'docs/matryoshker/usecases.json').write_text('[]', encoding='utf-8')
     assert run(repo) == check.STALE_EXIT
-    assert 'not in the registry any more' in capsys.readouterr().err
+    told = capsys.readouterr().err
+    assert 'not in the registry any more' in told and '1 of 1 use-cases' in told
 
 
 def test_deleting_the_lock_is_no_way_out_when_it_is_required(repo, capsys):

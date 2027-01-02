@@ -544,7 +544,9 @@ def main(argv=None):
                  f'differ (first: {different[0]}). Rebuild the map.')
 
     if stale:
-        warn(f'check: {len(stale)} of {len(ucs)} use-cases no longer describe the code. '
+        # a name only the lock or the map has is stale, so it is in the total as well
+        warn(f'check: {len(stale)} of {len(known.union(stale))} use-cases no longer describe '
+             'the code. '
              'Fix the citation, or set the status to "outdated" until someone does.')
         if lock is not None:
             warn('check: after re-reading a use-case whose code changed, record it with --seal.')
