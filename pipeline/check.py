@@ -461,7 +461,7 @@ def compare_html(html, ucs):
     then = {uc['name']: uc.get('sum') for uc in json.loads(found.group(1))['ucs']}
     now = {uc['name']: told(uc) for uc in ucs}
     different = [n for n in list(now) + [n for n in then if n not in now]
-                 if now.get(n) != then.get(n)]
+                 if n not in now or now[n] != then.get(n)]      # an old map has no digest
     if not different and list(now) != list(then):
         different = [n for n, m in zip(now, then) if n != m]
     return different
