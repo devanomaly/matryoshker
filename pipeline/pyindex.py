@@ -67,8 +67,10 @@ class Entity:
     for a `super(...)` in a method of `name`, the class the search starts past.
     `rest` lists the attributes left over after the last one that could be resolved:
     `Task.delay` on a class with no `delay` of its own is the class with rest ('delay',).
-    `typed` marks an instance known by an annotation alone: the object may be of any
-    subclass, where one made in sight (`Book()`) is of that class and no other.
+    `typed` marks an answer that goes by a class where the object may say otherwise: an
+    instance known by an annotation alone, which may be of any subclass where one made in
+    sight (`Book()`) is of that class and no other, and a method its object may hold
+    another value for (`_held_instead`).
     Two answers are the same thing (`key`) when all of that but `rest` and `typed` is: one
     inherited method read on objects of two classes is two, since what it goes on to call
     on its own object depends on the class.
@@ -904,6 +906,8 @@ class PyIndex:
         The method itself comes first, wherever the MRO declares it, then every method it
         calls through `self` or `super()`, each looked up from the class of the instance. A
         method that is only named (`on_commit(self.notify)`) is not run here; a property is.
+        One the object may hold another value for (`_own_values`) is left out with all it
+        would call, unless `super()` or a named base reached it.
         `outside(base, method)` lists what `method` calls on the object when `base`, a class
         declared outside the extraction, has it, and None when it does not.
         """
@@ -923,8 +927,9 @@ class PyIndex:
                     break
                 info = self.class_info(*owner)
                 if info and called in info.methods:
-                    found.append((owner[0], f'{owner[1]}.{called}'))
-                    todo += self._self_calls(owner, info.methods[called], path, name)
+                    if any(start) or not self._own_values((path, name), owner, called):
+                        found.append((owner[0], f'{owner[1]}.{called}'))
+                        todo += self._self_calls(owner, info.methods[called], path, name)
                     break
                 if info and called in info.attrs:
                     break
@@ -1051,10 +1056,8 @@ class PyIndex:
     def _dispatched(self, base, found, path, node):
         """`found`, what an attribute of `base` is, unless the object decides.
 
-        A method of its classes is hidden on an object that was given the name itself
-        (`self.go = other` in one of their methods) once that has run, and whether it has
-        is not in the source: no answer, and the method and what was given are put on
-        record. A property takes the assignment itself and goes on answering.
+        A method the object may hold another value for (`_held_instead`) is the answer
+        with that doubt on it (`typed`): it is named there, and not known to run.
 
         An object known by its annotation may be of a subclass. When one of those gives
         the name a meaning of its own, which one holds is not in the source: the answer is
@@ -1065,13 +1068,8 @@ class PyIndex:
             return found
         attr, here = node.attr, (base.path, base.name)
         owner = self.find_method(*here, attr) if found.kind == 'method' else None
-        if owner and not takes_assignment(self.class_info(*owner).methods[attr]) and any(
-                info and attr in info.self_attrs
-                for info in (self.class_info(*cls) for cls in self.mro(*here))):
-            given = self._once(here + (attr,), lambda: self._find_held(base, attr))
-            if given is not None and not given.rest:
-                self._agreed([found, given], path, node, source_text(node))
-            return None
+        if owner and self._held_instead(here, owner, attr, path, node):
+            return Entity('method', *owner, attr, found.owner, typed=True)
         if not base.typed:
             return found
         holders = []
@@ -1084,6 +1082,39 @@ class PyIndex:
         self.ambiguous[path, node.lineno, source_text(node)] = [
             f'{file}:{cls}.{node.attr}' for file, cls in holders]
         return base.with_rest(node.attr)
+
+    def _own_values(self, cls, owner, attr):
+        """What an object of `cls` may hold under `attr` in place of the method `owner`
+        declares: every value a method of its classes assigns to `self.<attr>`, as a
+        report names it, by its declaration or else as it is written.
+
+        Once such an assignment has run the method is hidden on that object, and whether
+        it has where the method is read is not in the source. A property takes the
+        assignment itself, so nothing hides it.
+        """
+        given = [(path, value) for path, name in self.mro(*cls)
+                 for info in [self.class_info(path, name)] if info
+                 for _, value in info.self_attrs.get(attr, [])]
+        if given and takes_assignment(self.class_info(*owner).methods[attr]):
+            return []
+        named = []
+        for path, value in given:
+            entity = self._once((id(value), attr), lambda: self.resolve_expr(path, value))
+            declared = entity is not None and not entity.rest and \
+                entity.kind in ('class', 'function', 'method')
+            named.append(entity.told if declared else source_text(value))
+        return named
+
+    def _held_instead(self, cls, owner, attr, path, node):
+        """Whether an object of `cls` may hold another value for the method `owner.attr`
+        (`_own_values`). The place it is read at, `node` of the file `path`, is then put
+        on record with the method, by the class it was read on, and those values."""
+        given = self._own_values(cls, owner, attr)
+        if given:
+            place = (path, node.lineno, source_text(node))
+            self.ambiguous[place] = list(dict.fromkeys(
+                self.ambiguous.get(place, []) + [f'{cls[0]}:{cls[1]}.{attr}'] + given))
+        return bool(given)
 
     def _holder(self, path, name, attr):
         """The nearest class of the MRO that says what `attr` is, in any way."""
@@ -1130,7 +1161,7 @@ class PyIndex:
             if called.kind == 'class':
                 return Entity('instance', called.path, called.name)
             if called.kind in ('function', 'method'):
-                fn = self.function_node(called)
+                fn = None if called.typed else self.function_node(called)
                 typed = fn is not None and fn.returns is not None and \
                     self._annotation(called.path, fn.returns)
                 return typed or called.with_rest('()')
@@ -1327,7 +1358,7 @@ class CallCollector:
             if entity.rest:
                 entity = None
         if entity is not None:
-            self._emit(caller, entity, node.lineno, self._unproven(entity), own,
+            self._emit(caller, entity, node, self._unproven(entity), own,
                        self.index.own_read(self.path, func, node.args))
         self._beneath(func, caller, owner, inside)
         type_test = isinstance(func, ast.Name) and func.id in self.TYPE_TESTS
@@ -1345,8 +1376,11 @@ class CallCollector:
         it has a decorator, by what a queue adds to it (`task.delay()`). A class stays
         called through anything but Python's data about it. `f().x()` did call `f`. An
         object known by its annotation, asked for something its classes declare and the
-        source does not settle, is named too: `via` keeps what was asked of it.
+        source does not settle, is named too: `via` keeps what was asked of it. So is a
+        method its object may hold another value for.
         """
+        if entity.kind == 'method' and entity.typed:
+            return 'ref'
         first = entity.rest[0] if entity.rest else '()'
         if entity.kind in ('function', 'method') and first != '()':
             if '()' not in entity.rest[1:2] and len(entity.rest) > 1:
@@ -1367,7 +1401,7 @@ class CallCollector:
                     entity.kind in ('class', 'function', 'method'):
                 # a local alias (`task = SolveTask`) was already recorded where it was made
                 if not (inside and isinstance(node, ast.Name) and self._is_alias(node)):
-                    self._emit(caller, entity, node.lineno, 'ref', owner if inside else None,
+                    self._emit(caller, entity, node, 'ref', owner if inside else None,
                                self.index.own_read(self.path, node))
                 return
         self._beneath(node, caller, owner, inside)
@@ -1398,16 +1432,27 @@ class CallCollector:
                 return entity, '.'.join(reversed(names))
         return None, ''
 
-    def _emit(self, caller, entity, line, kind, own, mine):
+    def _emit(self, caller, entity, node, kind, own, mine):
+        """The edges of one call or reference, `node`, of what `entity` is."""
+        line = node.lineno
         if mine and own and (entity.kind in ('method', 'super')
                              or entity.rest and own == (entity.path, entity.name)):
             # self.go(), super().go(): what runs is the `go` the class of the object finds,
-            # so there is one edge per method it may be, each saying for which classes
+            # so there is one edge per method it may be, each saying for which classes.
+            # self.go() leads there only for the classes whose object holds nothing else
+            # under the name, and is a mention when that is none of them.
             attr, start = mine
+            read, everyone = getattr(node, 'func', node), [own] + self.index.descendants(*own)
             for target, classes in self.index.own_targets(own, start, attr).items():
-                if not is_property(self.index.class_info(*target).methods[attr]):
-                    self._add(caller, target[0], f'{target[1]}.{attr}', line, kind, '', classes,
-                              'super' if any(start) else 'self')
+                if is_property(self.index.class_info(*target).methods[attr]):
+                    continue
+                unsure = [] if any(start) else [
+                    cls for cls in classes or everyone
+                    if self.index._held_instead(cls, target, attr, self.path, read)]
+                sure = [cls for cls in classes or everyone if cls not in unsure]
+                self._add(caller, target[0], f'{target[1]}.{attr}', line, kind if sure else 'ref',
+                          '', sure if unsure and sure else classes,
+                          'super' if any(start) else 'self')
             return
         if entity.kind not in ('class', 'function', 'method', 'instance'):
             return
