@@ -244,7 +244,7 @@ def report_gaps(index):
         spots = [f'{path}:{line} {name} ({" or ".join(sorted(targets))})'
                  for (path, line, name), targets in sorted(index.ambiguous.items())]
         rest = f', +{len(spots) - 5}' if len(spots) > 5 else ''
-        warn(f'calls: {len(spots)} names may mean several declarations, so they have no edge: '
+        warn(f'calls: {len(spots)} names may mean several declarations, so no call is drawn: '
              f'{", ".join(spots[:5])}{rest}')
     if index.interrupted:
         warn(f'calls: {index.interrupted} names go through too many modules to follow, '
