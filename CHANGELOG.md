@@ -74,8 +74,9 @@ All notable changes to this project are documented in this file.
   (`del A.run`); a call on an attribute of a function is a mention; an absolute import
   leads only where Python would look (new config key `python_roots`). One inherited method
   read on an object of either of two classes (`Left().go if flag else Right().go`) is a
-  mention too, and is reported with both. A method the object may hold another value for
-  (`self.go = other` in a method of its class) has no edge and is reported.
+  mention too, and is reported with both. So is a method the object may hold another value
+  for (`self.go = other` in a method of its class), reported with that value; a `self.go()`
+  keeps its edge for the classes that assign nothing.
 - **Python edges follow the object and the start of the program.** `super(Class, self)` and
   a named base start where Python does; `on` tells classes of the same name apart by file; a
   nested function its host does not call leaves mentions, except one given to Django's
